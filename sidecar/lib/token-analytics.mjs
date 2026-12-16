@@ -1,0 +1,3006 @@
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { redactTitleCredentials } from './hub-diag.mjs';
+
+let cachedDatabaseSyncPromise = null;
+
+async function loadDatabaseSync() {
+  if (!cachedDatabaseSyncPromise) {
+    cachedDatabaseSyncPromise = import('node:sqlite')
+      .then((mod) => (typeof mod?.DatabaseSync === 'function' ? mod.DatabaseSync : null))
+      .catch(() => null);
+  }
+  return cachedDatabaseSyncPromise;
+}
+
+export const VALID_TOKEN_RANGES = Object.freeze(['today', '7d', '30d', '90d', 'all']);
+export const VALID_TOKEN_SCOPES = Object.freeze(['all', 'gpt', 'opc']);
+
+export function normalizeTokenScope(raw) {
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return VALID_TOKEN_SCOPES.includes(value) ? value : 'all';
+}
+
+export function normalizeDateList(raw) {
+  const items = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(',')
+      : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of items) {
+    const s = String(item || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s) && !seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  }
+  out.sort();
+  return out;
+}
+
+const GMT8_OFFSET_MS = 8 * 3600 * 1000;
+const DAY_MS = 24 * 3600 * 1000;
+const HEATMAP_WEEKS = 26;
+const HEATMAP_DAYS = HEATMAP_WEEKS * 7;
+const MAX_RECENT_SESSIONS = 30;
+const MAX_SCAN_DEPTH = 8;
+const CLI_TIMEOUT_MS = 6000;
+const CODEX_INDEX_VERSION = 3;
+const UNKNOWN_PROJECT = '未标注项目';
+const ALL_PLATFORM_KEYS = ['agy', 'gpt', 'opc', 'opc-go', 'opc-zen'];
+const EXT_PLATFORM_KEYS = ['gpt', 'opc', 'opc-go', 'opc-zen'];
+
+const PLATFORM_LABELS = {
+  agy: 'AGY',
+  gpt: 'GPT',
+  opc: 'OPC',
+  'opc-go': 'OPC · Go',
+  'opc-zen': 'OPC · Zen',
+};
+
+const DEFAULT_OPENCODE_DB_PATH = path.join(
+  os.homedir(),
+  '.local',
+  'share',
+  'opencode',
+  'opencode.db',
+);
+
+const PRICING_TABLE = [
+  { pattern: /^gpt-6/i, input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 1.25 },
+  { pattern: /^gpt-5/i, input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 1.25 },
+  { pattern: /^(o3|o4)(\b|-|$)/i, input: 2, output: 8, cacheRead: 0.5, cacheWrite: 2 },
+  { pattern: /^deepseek/i, input: 0.27, output: 1.1, cacheRead: 0.07, cacheWrite: 0.27 },
+];
+const DEFAULT_PRICING = { input: 1, output: 4, cacheRead: 0.25, cacheWrite: 1 };
+
+function num(value) {
+  if (value === null || value === undefined || value === '') return 0;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function nonNeg(value) {
+  return Math.max(0, num(value));
+}
+
+function roundCost(value) {
+  return Math.round(nonNeg(value) * 1e6) / 1e6;
+}
+
+function clampRate(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(1, n));
+}
+
+function firstDefined(...values) {
+  for (const v of values) {
+    if (v !== undefined && v !== null && v !== '') return v;
+  }
+  return undefined;
+}
+
+function basenameAny(rawPath) {
+  const text = String(rawPath ?? '').trim().replace(/[\\/]+$/, '');
+  if (!text) return '';
+  const parts = text.split(/[\\/]+/);
+  return parts[parts.length - 1] || '';
+}
+
+function safeProjectName(cwd) {
+  return basenameAny(cwd) || UNKNOWN_PROJECT;
+}
+
+function makeProjectKey(rawPath, fallbackName) {
+  const normalized = String(rawPath ?? '').trim().replace(/[\\/]+$/, '').toLowerCase();
+  if (!normalized) {
+    return `name:${String(fallbackName || UNKNOWN_PROJECT).toLowerCase()}`;
+  }
+  const digest = crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 8);
+  return `dir:${digest}`;
+}
+
+function sanitizeId(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return '';
+  const base = basenameAny(text);
+  return base.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 128);
+}
+
+function safeToIso(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return null;
+  return new Date(ms).toISOString();
+}
+
+function sanitizeErrorReason(raw, fallback = 'unavailable') {
+  if (typeof raw !== 'string') return fallback;
+  const text = raw.trim();
+  if (!text) return fallback;
+  if (/^[a-z0-9_.:-]{1,64}$/i.test(text) && !/^sk-/i.test(text)) {
+    return text;
+  }
+  if (/timeout/i.test(text)) return 'timeout';
+  return fallback;
+}
+
+function resolvePricing(model) {
+  const name = String(model || '').trim().toLowerCase();
+  for (const entry of PRICING_TABLE) {
+    if (entry.pattern.test(name)) return entry;
+  }
+  return DEFAULT_PRICING;
+}
+
+function estimateCostUsd(model, usage) {
+  const pricing = resolvePricing(model);
+  const input = nonNeg(usage?.input);
+  const cacheRead = nonNeg(usage?.cacheRead);
+  const cacheWrite = nonNeg(usage?.cacheWrite);
+  const output = nonNeg(usage?.output);
+  const reasoning = usage?.reasoningSeparate ? nonNeg(usage?.reasoning) : 0;
+  const billableOutput = output + reasoning;
+  const cost =
+    (input * pricing.input +
+      cacheRead * pricing.cacheRead +
+      cacheWrite * pricing.cacheWrite +
+      billableOutput * pricing.output) /
+    1_000_000;
+  return roundCost(cost);
+}
+
+export function normalizeTokenRange(raw) {
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (value === '1d') return 'today';
+  return VALID_TOKEN_RANGES.includes(value) ? value : '30d';
+}
+
+export function toGmt8DateKey(ms) {
+  let numeric = typeof ms === 'number' ? ms : Number(ms);
+  if (!Number.isFinite(numeric)) {
+    if (typeof ms === 'string' && ms.trim()) {
+      const parsed = Date.parse(ms);
+      if (!Number.isFinite(parsed)) return '';
+      numeric = parsed;
+    } else {
+      return '';
+    }
+  }
+  const d = new Date(numeric + GMT8_OFFSET_MS);
+  if (Number.isNaN(d.getTime())) return '';
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function dateKeyToStartMs(dateKey) {
+  return Date.parse(`${dateKey}T00:00:00+08:00`);
+}
+
+function addDaysToKey(dateKey, delta) {
+  return toGmt8DateKey(dateKeyToStartMs(dateKey) + delta * DAY_MS);
+}
+
+function buildRangeContext(rangeRaw, nowMs, datesRaw = []) {
+  const range = normalizeTokenRange(rangeRaw);
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const todayKey = toGmt8DateKey(now);
+  const spans = { today: 1, '7d': 7, '30d': 30, '90d': 90, all: null };
+  const span = spans[range];
+  const startKey = span ? addDaysToKey(todayKey, -(span - 1)) : null;
+  const selectedDates = normalizeDateList(datesRaw);
+  const selectedDateSet = new Set(selectedDates);
+  const hasDateFilter = selectedDateSet.size > 0;
+  const inRangeDateKey = (dateKey) => {
+    if (!dateKey) return false;
+    if (hasDateFilter) return selectedDateSet.has(dateKey);
+    if (!startKey) return true;
+    return dateKey >= startKey && dateKey <= todayKey;
+  };
+  return { range, now, todayKey, startKey, span, selectedDates, selectedDateSet, hasDateFilter, inRangeDateKey };
+}
+
+export function classifyOpenCodeProvider(providerId) {
+  const raw = String(providerId ?? '').trim().toLowerCase();
+  if (!raw) return null;
+  if (raw === 'opencode-go') {
+    return { platform: 'opc', tier: 'opc-go', label: 'OPC · Go' };
+  }
+  if (raw === 'opencode' || raw === 'opencode-zen') {
+    return { platform: 'opc', tier: 'opc-zen', label: 'OPC · Zen' };
+  }
+  return null;
+}
+
+export function computeCacheHitRate({ input, cacheRead, cacheWrite } = {}) {
+  const i = nonNeg(input);
+  const r = nonNeg(cacheRead);
+  const w = nonNeg(cacheWrite);
+  const inputVolume = i + r + w;
+  if (!(inputVolume > 0)) return 0;
+  const rate = r / inputVolume;
+  if (!Number.isFinite(rate)) return 0;
+  return Math.max(0, Math.min(1, rate));
+}
+
+function calcWeightedTokens({ input = 0, cacheRead = 0, billableOutput = 0 } = {}) {
+  return Math.round(nonNeg(input) + nonNeg(cacheRead) * 0.1 + nonNeg(billableOutput) * 6);
+}
+
+function createKpiAccum() {
+  return {
+    input: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 0,
+    billableOutput: 0,
+    reasoning: 0,
+    weighted: 0,
+    totalTokens: 0,
+    netTokens: 0,
+    calls: 0,
+    costUsd: 0,
+    fallbackRateWeighted: 0,
+    fallbackWeight: 0,
+  };
+}
+
+function addRecordToAccum(acc, record) {
+  const calls = record.calls === undefined ? 1 : nonNeg(record.calls);
+  const input = nonNeg(record.input);
+  const cacheRead = nonNeg(record.cacheRead);
+  const output = nonNeg(record.output);
+  const reasoning = nonNeg(record.reasoning);
+  const billableOut = nonNeg(firstDefined(record.billableOutput, output + (record.reasoningSeparate ? reasoning : 0)));
+  const weighted =
+    record.weighted !== undefined && Number.isFinite(Number(record.weighted))
+      ? nonNeg(record.weighted)
+      : calcWeightedTokens({ input, cacheRead, billableOutput: billableOut });
+  acc.input += input;
+  acc.cacheRead += cacheRead;
+  acc.cacheWrite += nonNeg(record.cacheWrite);
+  acc.output += output;
+  acc.billableOutput += billableOut;
+  acc.reasoning += reasoning;
+  acc.weighted += weighted;
+  acc.totalTokens += nonNeg(record.totalTokens);
+  acc.netTokens += nonNeg(record.netTokens);
+  acc.calls += calls;
+  acc.costUsd += nonNeg(record.costUsd);
+}
+
+function addKpiToAccum(acc, kpi) {
+  if (!kpi || typeof kpi !== 'object') return;
+  const input = nonNeg(kpi.input);
+  const cacheRead = nonNeg(kpi.cacheRead);
+  const output = nonNeg(kpi.output);
+  const reasoning = nonNeg(kpi.reasoning);
+  const billableOut = nonNeg(firstDefined(kpi.billableOutput, output + (kpi.outIncludesThinking ? 0 : reasoning)));
+  const weighted =
+    kpi.weighted !== undefined && Number.isFinite(Number(kpi.weighted))
+      ? nonNeg(kpi.weighted)
+      : calcWeightedTokens({ input, cacheRead, billableOutput: billableOut });
+  acc.input += input;
+  acc.cacheRead += cacheRead;
+  acc.cacheWrite += nonNeg(kpi.cacheWrite);
+  acc.output += output;
+  acc.billableOutput += billableOut;
+  acc.reasoning += reasoning;
+  acc.weighted += weighted;
+  acc.totalTokens += nonNeg(kpi.totalTokens);
+  acc.netTokens += nonNeg(kpi.netTokens);
+  acc.calls += nonNeg(kpi.calls);
+  acc.costUsd += nonNeg(kpi.costUsd);
+  const volume = input + cacheRead + nonNeg(kpi.cacheWrite);
+  const weight = nonNeg(kpi.totalTokens);
+  if (volume <= 0 && weight > 0 && kpi.cacheHitRate !== undefined) {
+    acc.fallbackRateWeighted += clampRate(kpi.cacheHitRate) * weight;
+    acc.fallbackWeight += weight;
+  }
+}
+
+function finalizeKpi(acc) {
+  const volume = acc.input + acc.cacheRead + acc.cacheWrite;
+  const cacheHitRate =
+    volume > 0
+      ? computeCacheHitRate({ input: acc.input, cacheRead: acc.cacheRead, cacheWrite: acc.cacheWrite })
+      : acc.fallbackWeight > 0
+        ? clampRate(acc.fallbackRateWeighted / acc.fallbackWeight)
+        : 0;
+  return {
+    weighted: Math.round(acc.weighted),
+    total: acc.totalTokens,
+    billable: acc.netTokens,
+    totalTokens: acc.totalTokens,
+    netTokens: acc.netTokens,
+    input: acc.input,
+    cacheRead: acc.cacheRead,
+    cacheWrite: acc.cacheWrite,
+    output: acc.output,
+    billableOutput: acc.billableOutput,
+    outputTokens: acc.billableOutput,
+    reasoning: acc.reasoning,
+    calls: acc.calls,
+    costUsd: roundCost(acc.costUsd),
+    cacheHitRate,
+  };
+}
+
+function zeroKpi() {
+  return finalizeKpi(createKpiAccum());
+}
+
+function normalizeAgyKpi(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const tokens = src.tokens && typeof src.tokens === 'object' ? src.tokens : {};
+  const nestCache = tokens.cache && typeof tokens.cache === 'object' ? tokens.cache : {};
+  const input = nonNeg(
+    firstDefined(src.input, src.inputTokens, src.input_tokens, src.uncachedInput, tokens.input),
+  );
+  const cacheRead = nonNeg(
+    firstDefined(
+      src.cacheRead,
+      src.cache_read,
+      src.cacheReadTokens,
+      src.cachedInputTokens,
+      src.cached_input_tokens,
+      tokens.cacheRead,
+      tokens.cache_read,
+      nestCache.read,
+    ),
+  );
+  const cacheWrite = nonNeg(
+    firstDefined(
+      src.cacheWrite,
+      src.cache_write,
+      src.cacheWriteTokens,
+      tokens.cacheWrite,
+      tokens.cache_write,
+      nestCache.write,
+    ),
+  );
+  const output = nonNeg(firstDefined(src.output, src.outputTokens, src.output_tokens, tokens.output));
+  const reasoning = nonNeg(
+    firstDefined(
+      src.reasoning,
+      src.reasoningTokens,
+      src.reasoning_tokens,
+      src.thinking,
+      src.thinkingTokens,
+      tokens.reasoning,
+    ),
+  );
+  let totalTokens = nonNeg(
+    firstDefined(src.totalTokens, src.total_tokens, src.total, src.totalThroughput, tokens.total),
+  );
+  let netTokens = nonNeg(
+    firstDefined(
+      src.netTokens,
+      src.net_tokens,
+      src.net,
+      src.billableTokens,
+      src.billable,
+      src.activeTokens,
+      tokens.net,
+    ),
+  );
+  const outIncludesThinking = src.outIncludesThinking ?? true;
+  const billableOutput = nonNeg(firstDefined(src.billableOutput, output + (outIncludesThinking ? 0 : reasoning)));
+  const componentTotal = input + cacheRead + cacheWrite + billableOutput;
+  if (totalTokens === 0 && componentTotal > 0) totalTokens = componentTotal;
+  const componentNet = input + billableOutput;
+  if (netTokens === 0 && componentNet > 0) netTokens = componentNet;
+  const calls = nonNeg(
+    firstDefined(src.calls, src.callCount, src.requests, src.prompts, src.turns, src.sessions, 0),
+  );
+  const costUsd = roundCost(
+    nonNeg(firstDefined(src.costUsd, src.cost_usd, src.cost, src.equivalentCostUsd, 0)),
+  );
+  const explicitRate = firstDefined(src.cacheHitRate, src.cache_hit_rate, src.cacheHit, src.hitRate);
+  const volume = input + cacheRead + cacheWrite;
+  let cacheHitRate = 0;
+  if (volume > 0) {
+    cacheHitRate = computeCacheHitRate({ input, cacheRead, cacheWrite });
+  } else if (
+    explicitRate !== undefined &&
+    Number.isFinite(Number(explicitRate))
+  ) {
+    let r = Number(explicitRate);
+    if (r > 1 && r <= 100) r /= 100;
+    cacheHitRate = clampRate(r);
+  }
+  const explicitWeighted = firstDefined(src.weighted, src.weightedTokens, tokens.weighted);
+  const weighted =
+    explicitWeighted !== undefined && Number.isFinite(Number(explicitWeighted))
+      ? Math.round(nonNeg(explicitWeighted))
+      : calcWeightedTokens({ input, cacheRead, billableOutput });
+  return {
+    weighted,
+    total: totalTokens,
+    billable: netTokens,
+    totalTokens,
+    netTokens,
+    input,
+    cacheRead,
+    cacheWrite,
+    output,
+    billableOutput,
+    outputTokens: billableOutput,
+    reasoning,
+    calls,
+    costUsd,
+    cacheHitRate,
+  };
+}
+
+function makePlatformBucket() {
+  return { weighted: 0, totalTokens: 0, netTokens: 0, calls: 0 };
+}
+
+function makePlatformMap(keys) {
+  const out = {};
+  for (const key of keys) out[key] = makePlatformBucket();
+  return out;
+}
+
+function createHeatmapGrid(ctx, keys) {
+  const days = [];
+  for (let i = HEATMAP_DAYS - 1; i >= 0; i -= 1) {
+    const date = addDaysToKey(ctx.todayKey, -i);
+    const inRange = ctx.inRangeDateKey(date);
+    const month = Number(date.slice(5, 7));
+    const dayOfMonth = Number(date.slice(8, 10));
+    days.push({
+      date,
+      month,
+      dayOfMonth,
+      dayOfWeek: new Date(`${date}T00:00:00Z`).getUTCDay(),
+      inRange,
+      weighted: 0,
+      total: 0,
+      billable: 0,
+      totalTokens: 0,
+      netTokens: 0,
+      input: 0,
+      cacheRead: 0,
+      output: 0,
+      thinking: 0,
+      calls: 0,
+      costUsd: 0,
+      topProject: '',
+      _projTotals: new Map(),
+      byPlatform: makePlatformMap(keys),
+    });
+  }
+  return { weeks: HEATMAP_WEEKS, days };
+}
+
+function addRecordToHeatmapDay(day, record, platformKeys) {
+  const calls = record.calls === undefined ? 1 : nonNeg(record.calls);
+  const input = nonNeg(record.input);
+  const cacheRead = nonNeg(record.cacheRead);
+  const output = nonNeg(record.output);
+  const reasoning = nonNeg(record.reasoning);
+  const weighted =
+    record.weighted !== undefined && Number.isFinite(Number(record.weighted))
+      ? nonNeg(record.weighted)
+      : calcWeightedTokens({
+          input,
+          cacheRead,
+          billableOutput: firstDefined(record.billableOutput) !== undefined ? record.billableOutput : output + reasoning,
+        });
+  day.weighted += weighted;
+  day.total += nonNeg(record.totalTokens);
+  day.billable += nonNeg(record.netTokens);
+  day.totalTokens += nonNeg(record.totalTokens);
+  day.netTokens += nonNeg(record.netTokens);
+  day.input += input;
+  day.cacheRead += cacheRead;
+  day.output += output;
+  day.thinking += reasoning;
+  day.calls += calls;
+  day.costUsd = roundCost(day.costUsd + nonNeg(record.costUsd));
+  if (record.projectName && record.projectName !== UNKNOWN_PROJECT && day._projTotals) {
+    day._projTotals.set(
+      record.projectName,
+      (day._projTotals.get(record.projectName) || 0) + weighted,
+    );
+  }
+  for (const key of platformKeys) {
+    if (!day.byPlatform[key]) day.byPlatform[key] = makePlatformBucket();
+    day.byPlatform[key].weighted += weighted;
+    day.byPlatform[key].totalTokens += nonNeg(record.totalTokens);
+    day.byPlatform[key].netTokens += nonNeg(record.netTokens);
+    day.byPlatform[key].calls += calls;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Codex (.jsonl) collector                                            */
+/* ------------------------------------------------------------------ */
+
+function collectJsonlFiles(dir, depth = 0, acc = []) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return acc;
+  }
+  for (const entry of entries) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (depth < MAX_SCAN_DEPTH) collectJsonlFiles(fullPath, depth + 1, acc);
+      continue;
+    }
+    if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.jsonl')) continue;
+    try {
+      const stat = fs.statSync(fullPath);
+      acc.push({ file: fullPath, size: stat.size, mtimeMs: stat.mtimeMs });
+    } catch {
+      // Skip unreadable file.
+    }
+  }
+  return acc;
+}
+
+function parseTimestampMs(raw, fallbackMs) {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw < 1e12 ? raw * 1000 : raw;
+  }
+  if (typeof raw === 'string') {
+    const text = raw.trim();
+    if (text) {
+      if (/^\d+(\.\d+)?$/.test(text)) {
+        const n = Number(text);
+        if (Number.isFinite(n) && n > 0) return n < 1e12 ? n * 1000 : n;
+      }
+      const parsed = Date.parse(text);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return fallbackMs;
+}
+
+function readUsageNumber(usage, keys) {
+  if (!usage || typeof usage !== 'object') return 0;
+  for (const key of keys) {
+    if (usage[key] !== undefined && usage[key] !== null && usage[key] !== '') {
+      return nonNeg(usage[key]);
+    }
+  }
+  return 0;
+}
+
+function looksLikeUsage(value) {
+  if (!value || typeof value !== 'object') return false;
+  return [
+    'input_tokens',
+    'inputTokens',
+    'cached_input_tokens',
+    'cachedInputTokens',
+    'output_tokens',
+    'outputTokens',
+    'total_tokens',
+    'totalTokens',
+  ].some((key) => value[key] !== undefined && value[key] !== null);
+}
+
+function normalizeCodexUsage(usage, { lastUsageIncludesReasoning } = {}) {
+  const rawInput = readUsageNumber(usage, ['input_tokens', 'inputTokens']);
+  const cacheRead = readUsageNumber(usage, ['cached_input_tokens', 'cachedInputTokens']);
+  const cacheWrite = readUsageNumber(usage, [
+    'cache_write_input_tokens',
+    'cacheWriteInputTokens',
+    'cache_creation_input_tokens',
+    'cacheCreationInputTokens',
+  ]);
+  const rawOutput = readUsageNumber(usage, ['output_tokens', 'outputTokens']);
+  const reasoning = readUsageNumber(usage, ['reasoning_output_tokens', 'reasoningOutputTokens']);
+  const reportedTotal = readUsageNumber(usage, ['total_tokens', 'totalTokens']);
+
+  let input;
+  if (
+    reportedTotal > 0 &&
+    rawInput + cacheRead + cacheWrite + rawOutput === reportedTotal
+  ) {
+    input = rawInput;
+  } else if (rawInput >= cacheRead + cacheWrite) {
+    input = rawInput - cacheRead - cacheWrite;
+  } else {
+    input = rawInput;
+  }
+
+  const sumWithReasoning = input + cacheRead + cacheWrite + rawOutput + reasoning;
+  const sumWithoutReasoning = input + cacheRead + cacheWrite + rawOutput;
+  const reasoningSeparate =
+    lastUsageIncludesReasoning === false ||
+    (reportedTotal > 0 && sumWithReasoning === reportedTotal);
+
+  const output = rawOutput;
+  const totalTokens = reasoningSeparate ? sumWithReasoning : sumWithoutReasoning;
+  const netTokens = reasoningSeparate ? input + output + reasoning : input + output;
+
+  return {
+    input,
+    cacheRead,
+    cacheWrite,
+    output,
+    reasoning,
+    totalTokens,
+    netTokens,
+    reasoningSeparate,
+  };
+}
+
+const DELTA_FIELDS = [
+  'input_tokens',
+  'cached_input_tokens',
+  'cache_write_input_tokens',
+  'cache_creation_input_tokens',
+  'output_tokens',
+  'reasoning_output_tokens',
+  'total_tokens',
+];
+
+function computeTotalDelta(current) {
+  if (!current || typeof current !== 'object') return null;
+  const cur = {};
+  for (const field of DELTA_FIELDS) cur[field] = nonNeg(current[field]);
+  return cur;
+}
+
+function deltaUsage(current, previous) {
+  const delta = {};
+  let any = false;
+  for (const field of DELTA_FIELDS) {
+    const diff = Math.max(0, nonNeg(current[field]) - nonNeg(previous?.[field]));
+    delta[field] = diff;
+    if (diff > 0) any = true;
+  }
+  return any ? delta : null;
+}
+
+function cleanCodexTitle(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  s = s.replace(/<(environment_context|user_instructions|permissions|INSTRUCTIONS|system_reminder)[\s\S]*?<\/\1>/gi, '\n');
+  s = s.replace(/<[^>]+>/g, ' ');
+  const firstLine = s
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .find(Boolean);
+  if (!firstLine) return '';
+  const title = redactTitleCredentials(firstLine);
+  return title.length > 72 ? `${title.slice(0, 71)}…` : title;
+}
+
+function extractUserTitleFromMessagePayload(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  if (typeof payload.message === 'string') return cleanCodexTitle(payload.message);
+  if (typeof payload.text === 'string') return cleanCodexTitle(payload.text);
+  if (Array.isArray(payload.content)) {
+    for (const part of payload.content) {
+      const candidate = cleanCodexTitle(part?.text || part?.input_text || '');
+      if (candidate) return candidate;
+    }
+  }
+  return '';
+}
+
+function parseCodexSessionFile(filePath, fallbackMtimeMs) {
+  let text = '';
+  try {
+    text = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+  } catch {
+    return { ok: false, records: [], sessionId: sanitizeId(path.basename(filePath, path.extname(filePath))) };
+  }
+
+  let currentCwd = '';
+  let currentModel = '';
+  let finalCwd = '';
+  let sessionId = '';
+  let sessionTitle = '';
+  let hasToolCall = false;
+  const tokenUsageEntries = [];
+  const tokenCountEntries = [];
+  const prevTotalBySeq = { current: null };
+
+  const lines = text.split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let record;
+    try {
+      record = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (!record || typeof record !== 'object') continue;
+    const type = record.type;
+    const payload =
+      record.payload && typeof record.payload === 'object' ? record.payload : {};
+
+    if (type === 'response_item' && (payload.type === 'custom_tool_call' || payload.type === 'function_call')) {
+      hasToolCall = true;
+    }
+    if (!sessionTitle && type === 'event_msg' && payload.type === 'user_message') {
+      sessionTitle = extractUserTitleFromMessagePayload(payload);
+    }
+    if (!sessionTitle && type === 'response_item' && payload.type === 'message' && payload.role === 'user') {
+      sessionTitle = extractUserTitleFromMessagePayload(payload);
+    }
+
+    if (type === 'session_meta') {
+      const meta = payload.meta && typeof payload.meta === 'object' ? payload.meta : {};
+      const cwd = firstDefined(payload.cwd, meta.cwd, payload.working_directory);
+      if (typeof cwd === 'string' && cwd.trim()) {
+        currentCwd = cwd.trim();
+        finalCwd = currentCwd;
+      }
+      const id = firstDefined(payload.id, payload.session_id, meta.id);
+      if (typeof id === 'string' && id.trim()) sessionId = sanitizeId(id);
+      const model = firstDefined(payload.model, meta.model);
+      if (typeof model === 'string' && model.trim()) currentModel = model.trim();
+    } else if (type === 'turn_context') {
+      if (typeof payload.cwd === 'string' && payload.cwd.trim()) {
+        currentCwd = payload.cwd.trim();
+        finalCwd = currentCwd;
+      }
+      const model = firstDefined(payload.model, payload.model_name);
+      if (typeof model === 'string' && model.trim()) currentModel = model.trim();
+    } else if (typeof payload.cwd === 'string' && payload.cwd.trim() && !currentCwd) {
+      currentCwd = payload.cwd.trim();
+      finalCwd = currentCwd;
+    }
+
+    if (type === 'token_usage_record') {
+      const usage =
+        payload.usage && typeof payload.usage === 'object'
+          ? payload.usage
+          : payload.token_usage && typeof payload.token_usage === 'object'
+            ? payload.token_usage
+            : looksLikeUsage(payload)
+              ? payload
+              : null;
+      if (!usage || !looksLikeUsage(usage)) continue;
+      const ts = parseTimestampMs(
+        firstDefined(record.timestamp, payload.timestamp, record.ts, payload.ts),
+        fallbackMtimeMs,
+      );
+      const model = String(
+        firstDefined(payload.model, payload.modelID, payload.model_id, currentModel, 'unknown'),
+      ).trim() || 'unknown';
+      const cwd =
+        typeof payload.cwd === 'string' && payload.cwd.trim()
+          ? payload.cwd.trim()
+          : currentCwd;
+      const costRaw = nonNeg(
+        firstDefined(
+          payload.costUsd,
+          payload.cost_usd,
+          payload.cost,
+          usage.costUsd,
+          usage.cost_usd,
+          usage.cost,
+          0,
+        ),
+      );
+      const includesReasoningFalse =
+        payload.last_usage_includes_reasoning === false ||
+        usage.last_usage_includes_reasoning === false;
+      tokenUsageEntries.push({
+        ts,
+        usage,
+        model,
+        cwd,
+        costRaw,
+        lastUsageIncludesReasoning: includesReasoningFalse ? false : undefined,
+      });
+      continue;
+    }
+
+    if (type === 'event_msg' && payload.type === 'token_count') {
+      const info =
+        payload.info && typeof payload.info === 'object' ? payload.info : payload;
+      const ts = parseTimestampMs(
+        firstDefined(record.timestamp, payload.timestamp, record.ts, payload.ts),
+        fallbackMtimeMs,
+      );
+      const model = String(
+        firstDefined(payload.model, info.model, currentModel, 'unknown'),
+      ).trim() || 'unknown';
+      const includesReasoningFalse =
+        payload.last_usage_includes_reasoning === false ||
+        info.last_usage_includes_reasoning === false ||
+        info.last_token_usage?.last_usage_includes_reasoning === false;
+
+      const last = info.last_token_usage;
+      const curTotal =
+        info.total_token_usage && typeof info.total_token_usage === 'object'
+          ? computeTotalDelta(info.total_token_usage)
+          : null;
+      const prevTotal = prevTotalBySeq.current;
+      const sameTotal =
+        Boolean(curTotal && prevTotal) &&
+        DELTA_FIELDS.every((field) => curTotal[field] === prevTotal[field]);
+
+      if (curTotal) {
+        prevTotalBySeq.current = curTotal;
+      }
+
+      if (sameTotal) {
+        continue;
+      }
+
+      if (last && typeof last === 'object' && looksLikeUsage(last)) {
+        tokenCountEntries.push({
+          ts,
+          usage: last,
+          model,
+          cwd: currentCwd,
+          lastUsageIncludesReasoning: includesReasoningFalse ? false : undefined,
+        });
+      } else if (curTotal) {
+        const delta = deltaUsage(curTotal, prevTotal);
+        if (delta) {
+          tokenCountEntries.push({
+            ts,
+            usage: delta,
+            model,
+            cwd: currentCwd,
+            lastUsageIncludesReasoning: includesReasoningFalse ? false : undefined,
+          });
+        }
+      }
+    }
+  }
+
+  const chosen = tokenUsageEntries.length > 0 ? tokenUsageEntries : tokenCountEntries;
+  const finalProject = safeProjectName(finalCwd || currentCwd);
+  const fallbackSessionId = sanitizeId(path.basename(filePath, path.extname(filePath)));
+  const resolvedSessionId = sessionId || fallbackSessionId || 'session';
+  const records = [];
+  for (const entry of chosen) {
+    const normalized = normalizeCodexUsage(entry.usage, {
+      lastUsageIncludesReasoning: entry.lastUsageIncludesReasoning,
+    });
+    if (
+      normalized.totalTokens === 0 &&
+      normalized.netTokens === 0 &&
+      normalized.input === 0 &&
+      normalized.output === 0 &&
+      normalized.cacheRead === 0 &&
+      normalized.cacheWrite === 0
+    ) {
+      continue;
+    }
+    const rawCwd = entry.cwd || finalCwd || currentCwd;
+    const projectName = safeProjectName(rawCwd) || finalProject;
+    const projectKey = makeProjectKey(rawCwd, projectName);
+    const costUsd =
+      entry.costRaw > 0
+        ? roundCost(entry.costRaw)
+        : estimateCostUsd(entry.model, {
+            input: normalized.input,
+            cacheRead: normalized.cacheRead,
+            cacheWrite: normalized.cacheWrite,
+            output: normalized.output,
+            reasoning: normalized.reasoning,
+            reasoningSeparate: normalized.reasoningSeparate,
+          });
+    const resolvedProjectName =
+      projectName === UNKNOWN_PROJECT && finalProject !== UNKNOWN_PROJECT ? finalProject : projectName;
+    const billableOutput =
+      normalized.output + (normalized.reasoningSeparate ? normalized.reasoning : 0);
+    const weighted = calcWeightedTokens({
+      input: normalized.input,
+      cacheRead: normalized.cacheRead,
+      billableOutput,
+    });
+    const scenario = hasToolCall ? 'tools' : 'chat';
+    records.push({
+      ts: entry.ts,
+      platform: 'gpt',
+      tier: 'gpt',
+      pool: 'GPT',
+      model: entry.model,
+      projectKey,
+      projectName: resolvedProjectName,
+      sessionId: resolvedSessionId,
+      title: sessionTitle || `Codex · ${resolvedProjectName}`,
+      parentId: '',
+      isSubagent: false,
+      scenario,
+      input: normalized.input,
+      cacheRead: normalized.cacheRead,
+      cacheWrite: normalized.cacheWrite,
+      output: normalized.output,
+      reasoning: normalized.reasoning,
+      billableOutput,
+      weighted,
+      totalTokens: normalized.totalTokens,
+      netTokens: normalized.netTokens,
+      costUsd,
+      calls: 1,
+    });
+  }
+
+  return { ok: true, records, sessionId: resolvedSessionId };
+}
+
+function readCodexCache(cachePath) {
+  try {
+    const raw = fs.readFileSync(cachePath, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      parsed.version === CODEX_INDEX_VERSION &&
+      parsed.files &&
+      typeof parsed.files === 'object'
+    ) {
+      return parsed;
+    }
+  } catch {
+    // Missing/corrupt cache: rebuild from logs.
+  }
+  return null;
+}
+
+function writeCodexCache(cachePath, dataDir, payload) {
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    const tmpPath = `${cachePath}.${process.pid}.${Date.now()}.${Math.random()
+      .toString(36)
+      .slice(2)}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload), 'utf8');
+    try {
+      fs.renameSync(tmpPath, cachePath);
+    } catch (err) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup failure
+      }
+      throw err;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function collectCodexTokenAnalytics({ codexDir, dataDir, nowMs } = {}) {
+  const dir = codexDir || path.join(os.homedir(), '.codex');
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const sessionsDir = path.join(dir, 'sessions');
+  const files = collectJsonlFiles(sessionsDir).sort((a, b) =>
+    a.file < b.file ? -1 : a.file > b.file ? 1 : 0,
+  );
+
+  const cachePath = dataDir ? path.join(dataDir, 'token-index-codex.json') : null;
+  const cached = cachePath ? readCodexCache(cachePath) : null;
+  const cachedFiles =
+    cached && cached.files && typeof cached.files === 'object' ? cached.files : {};
+  const nextFiles = {};
+  const records = [];
+  let parsedFiles = 0;
+  let cacheHits = 0;
+  let changed = !cached;
+
+  for (const { file, size, mtimeMs } of files) {
+    const prev = cachedFiles[file];
+    let entry;
+    if (
+      prev &&
+      Number(prev.size) === size &&
+      Number(prev.mtimeMs) === mtimeMs &&
+      Array.isArray(prev.records)
+    ) {
+      entry = prev;
+      cacheHits += 1;
+      nextFiles[file] = entry;
+      records.push(...entry.records);
+    } else {
+      const parsed = parseCodexSessionFile(file, mtimeMs);
+      if (parsed.ok) {
+        parsedFiles += 1;
+        changed = true;
+        entry = {
+          size,
+          mtimeMs,
+          sessionId: parsed.sessionId,
+          records: parsed.records,
+        };
+        nextFiles[file] = entry;
+        records.push(...entry.records);
+      } else if (prev && Array.isArray(prev.records)) {
+        nextFiles[file] = prev;
+        records.push(...prev.records);
+      }
+    }
+  }
+
+  for (const key of Object.keys(cachedFiles)) {
+    if (!Object.prototype.hasOwnProperty.call(nextFiles, key)) {
+      changed = true;
+      break;
+    }
+  }
+
+  let cachePersisted = Boolean(cached);
+  if (cachePath && changed) {
+    const wrote = writeCodexCache(cachePath, dataDir, {
+      version: CODEX_INDEX_VERSION,
+      updatedAt: new Date(now).toISOString(),
+      files: nextFiles,
+    });
+    if (wrote) cachePersisted = true;
+  }
+
+  records.sort((a, b) => a.ts - b.ts);
+  return {
+    available: true,
+    source: 'codex',
+    reason: null,
+    parsedFiles,
+    cacheHits,
+    filesScanned: files.length,
+    cachePersisted,
+    records,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* OpenCode collector (read-only SQLite + CLI fallback)                */
+/* ------------------------------------------------------------------ */
+
+function quoteForCmd(arg) {
+  if (/^[A-Za-z0-9_\-./:=]+$/.test(arg)) return arg;
+  return `"${arg.replace(/"/g, '""')}"`;
+}
+
+function defaultExecImpl(args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const isWindows = process.platform === 'win32';
+    const command = isWindows ? process.env.ComSpec || 'cmd.exe' : 'opencode';
+    const commandArgs = isWindows
+      ? ['/d', '/s', '/c', ['opencode', ...args].map(quoteForCmd).join(' ')]
+      : args;
+    execFile(
+      command,
+      commandArgs,
+      { timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+      (error, stdout) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        resolve(String(stdout || ''));
+      },
+    );
+  });
+}
+
+function parseJsonLoose(raw) {
+  if (raw && typeof raw === 'object') return raw;
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    const objStart = text.indexOf('{');
+    const objEnd = text.lastIndexOf('}');
+    const arrStart = text.indexOf('[');
+    const arrEnd = text.lastIndexOf(']');
+    if (objStart !== -1 && objEnd > objStart) {
+      try {
+        return JSON.parse(text.slice(objStart, objEnd + 1));
+      } catch {
+        // try array slice below
+      }
+    }
+    if (arrStart !== -1 && arrEnd > arrStart) {
+      try {
+        return JSON.parse(text.slice(arrStart, arrEnd + 1));
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+function normalizeOpenCodeTokens(tokens) {
+  const t = tokens && typeof tokens === 'object' ? tokens : {};
+  const cacheObj = t.cache && typeof t.cache === 'object' ? t.cache : {};
+  const scalarCache = typeof t.cache === 'number' ? nonNeg(t.cache) : undefined;
+  const input = nonNeg(firstDefined(t.input, t.inputTokens, t.input_tokens));
+  const cacheRead = nonNeg(
+    firstDefined(
+      cacheObj.read,
+      cacheObj.cacheRead,
+      cacheObj.readTokens,
+      scalarCache,
+      t.cacheRead,
+      t.cache_read,
+      t.cachedInputTokens,
+      t.cached_input_tokens,
+    ),
+  );
+  const cacheWrite = nonNeg(
+    firstDefined(
+      cacheObj.write,
+      cacheObj.cacheWrite,
+      cacheObj.writeTokens,
+      t.cacheWrite,
+      t.cache_write,
+      t.cacheCreationInputTokens,
+      t.cache_creation_input_tokens,
+    ),
+  );
+  const output = nonNeg(firstDefined(t.output, t.outputTokens, t.output_tokens));
+  const reasoning = nonNeg(firstDefined(t.reasoning, t.reasoningTokens, t.reasoning_tokens));
+  return {
+    input,
+    cacheRead,
+    cacheWrite,
+    output,
+    reasoning,
+    totalTokens: input + cacheRead + cacheWrite + output + reasoning,
+    netTokens: input + output + reasoning,
+  };
+}
+
+function normalizeTimestampMs(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw <= 0) return Number.NaN;
+    return raw < 1e12 ? raw * 1000 : raw;
+  }
+  if (typeof raw === 'bigint') {
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? (n < 1e12 ? n * 1000 : n) : Number.NaN;
+  }
+  if (typeof raw === 'string') {
+    const text = raw.trim();
+    if (!text) return Number.NaN;
+    if (/^\d+(\.\d+)?$/.test(text)) {
+      const n = Number(text);
+      if (!Number.isFinite(n) || n <= 0) return Number.NaN;
+      return n < 1e12 ? n * 1000 : n;
+    }
+    const parsed = Date.parse(text);
+    return Number.isFinite(parsed) ? parsed : Number.NaN;
+  }
+  return Number.NaN;
+}
+
+function getTableColumnMap(db, tableName) {
+  const map = new Map();
+  try {
+    const rows = db.prepare(`PRAGMA table_info(${JSON.stringify(tableName)})`).all();
+    for (const row of rows) {
+      const name = String(row.name ?? row['name'] ?? '');
+      if (name) map.set(name.toLowerCase(), name);
+    }
+  } catch {
+    // Ignore missing table or PRAGMA failure.
+  }
+  return map;
+}
+
+function getTableNames(db) {
+  const set = new Set();
+  const rows = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all();
+  for (const row of rows) {
+    const name = row.name ?? row['name'];
+    if (name) set.add(String(name));
+  }
+  return set;
+}
+
+function colRef(alias, cols, key) {
+  const actual = cols.get(key.toLowerCase());
+  if (!actual) return null;
+  return `${alias}."${String(actual).replace(/"/g, '""')}"`;
+}
+
+function parseSessionModel(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'object') return raw;
+  const text = String(raw).trim();
+  if (!text) return null;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch {
+    // Not JSON; maybe "provider/model".
+  }
+  const slash = text.indexOf('/');
+  if (slash > 0) {
+    return { providerID: text.slice(0, slash), id: text.slice(slash + 1) };
+  }
+  return { id: text };
+}
+
+function pickProviderId(...candidates) {
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return c.trim();
+  }
+  return '';
+}
+
+function classifyOpenCodeScenario(d, isSubagent) {
+  if (isSubagent) return 'subagent';
+  const mode = String(firstDefined(d?.mode, d?.agent, '')).trim().toLowerCase();
+  if (mode.includes('plan') || mode.includes('architect')) return 'planning';
+  if (mode.includes('compact') || mode.includes('memory')) return 'memory';
+  if (mode.includes('chat') || mode.includes('ask')) return 'chat';
+  if (mode.includes('build') || mode.includes('code') || mode.includes('tool')) return 'tools';
+  return 'tools';
+}
+
+function buildOpenCodeRecord({ d, row, sessionModel, cls, ts }) {
+  const tokens = normalizeOpenCodeTokens(d.tokens);
+  const modelID =
+    String(
+      firstDefined(
+        d.model?.id,
+        d.model?.modelID,
+        d.modelID,
+        d.modelId,
+        d.model_id,
+        sessionModel?.id,
+        sessionModel?.modelID,
+        'unknown',
+      ),
+    ).trim() || 'unknown';
+  const cwd =
+    (typeof row.directory === 'string' && row.directory) ||
+    (typeof d.path?.cwd === 'string' && d.path.cwd) ||
+    '';
+  const projectName = safeProjectName(cwd);
+  const projectKey = makeProjectKey(cwd, projectName);
+  const sessionId = sanitizeId(row.session_id ?? row.sessionId ?? '') || 'session';
+  const rawParentId = sanitizeId(row.parent_id ?? row.parentId ?? '');
+  const isSubagent = Boolean(rawParentId);
+  const rawTitle = typeof row.session_title === 'string' ? redactTitleCredentials(row.session_title.trim()) : '';
+  const title = rawTitle ? (rawTitle.length > 80 ? `${rawTitle.slice(0, 79)}…` : rawTitle) : `OpenCode · ${projectName}`;
+  const rawCost = nonNeg(firstDefined(d.cost, d.costUsd, d.cost_usd));
+  const costUsd =
+    rawCost > 0
+      ? roundCost(rawCost)
+      : estimateCostUsd(modelID, {
+          input: tokens.input,
+          cacheRead: tokens.cacheRead,
+          cacheWrite: tokens.cacheWrite,
+          output: tokens.output,
+          reasoning: tokens.reasoning,
+          reasoningSeparate: true,
+        });
+  const billableOutput = tokens.output + tokens.reasoning;
+  const weighted = calcWeightedTokens({
+    input: tokens.input,
+    cacheRead: tokens.cacheRead,
+    billableOutput,
+  });
+  return {
+    ts,
+    platform: 'opc',
+    tier: cls.tier,
+    pool: cls.label,
+    providerID: String(d.providerID ?? d.model?.providerID ?? d.providerID ?? '').trim().toLowerCase(),
+    model: modelID,
+    projectKey,
+    projectName,
+    sessionId,
+    title,
+    parentId: rawParentId,
+    isSubagent,
+    scenario: classifyOpenCodeScenario(d, isSubagent),
+    input: tokens.input,
+    cacheRead: tokens.cacheRead,
+    cacheWrite: tokens.cacheWrite,
+    output: tokens.output,
+    reasoning: tokens.reasoning,
+    billableOutput,
+    weighted,
+    totalTokens: tokens.totalTokens,
+    netTokens: tokens.netTokens,
+    costUsd,
+    calls: 1,
+  };
+}
+
+function readOpenCodeSqliteRecords(DatabaseSyncCtor, dbPath) {
+  const db = new DatabaseSyncCtor(dbPath, { open: true, readOnly: true });
+  try {
+    const tables = getTableNames(db);
+    const hasSessionMessage = tables.has('session_message');
+    const hasMessage = tables.has('message');
+    if (!hasSessionMessage && !hasMessage) {
+      throw new Error('schema_unavailable');
+    }
+
+    const records = [];
+    const seenIds = new Set();
+
+    if (hasSessionMessage) {
+      const mCols = getTableColumnMap(db, 'session_message');
+      const hasSessionV2 = tables.has('session_v2');
+      const sCols = hasSessionV2 ? getTableColumnMap(db, 'session_v2') : new Map();
+      if (mCols.has('data')) {
+        const selectParts = [];
+        const idExpr = colRef('m', mCols, 'id');
+        const sessionIdExpr = colRef('m', mCols, 'session_id');
+        const timeExpr = colRef('m', mCols, 'time_created');
+        if (idExpr) selectParts.push(`${idExpr} AS id`);
+        if (sessionIdExpr) selectParts.push(`${sessionIdExpr} AS session_id`);
+        if (timeExpr) selectParts.push(`${timeExpr} AS time_created`);
+        selectParts.push(`${colRef('m', mCols, 'data')} AS data`);
+        if (hasSessionV2) {
+          const dirExpr = colRef('s', sCols, 'directory');
+          if (dirExpr) selectParts.push(`${dirExpr} AS directory`);
+          const titleExpr = colRef('s', sCols, 'title');
+          if (titleExpr) selectParts.push(`${titleExpr} AS session_title`);
+          const parentExpr = colRef('s', sCols, 'parent_id') || colRef('s', sCols, 'parentId');
+          if (parentExpr) selectParts.push(`${parentExpr} AS parent_id`);
+          const modelExpr = colRef('s', sCols, 'model');
+          if (modelExpr) selectParts.push(`${modelExpr} AS session_model`);
+          const providerExpr = colRef('s', sCols, 'provider_id') || colRef('s', sCols, 'providerID');
+          if (providerExpr) selectParts.push(`${providerExpr} AS session_provider_id`);
+          const sessionModelIdExpr =
+            colRef('s', sCols, 'model_id') || colRef('s', sCols, 'modelID');
+          if (sessionModelIdExpr) selectParts.push(`${sessionModelIdExpr} AS session_model_id`);
+        }
+        const typeWhere = mCols.has('type') ? " WHERE m.type = 'assistant'" : '';
+        const join = hasSessionV2 ? ' LEFT JOIN session_v2 s ON s.id = m.session_id' : '';
+        const sql = `SELECT ${selectParts.join(', ')} FROM session_message m${join}${typeWhere}`;
+        const rows = db.prepare(sql).all();
+        for (const row of rows) {
+          const d = parseJsonLoose(row.data);
+          if (!d || typeof d !== 'object' || !d.tokens || typeof d.tokens !== 'object') continue;
+          const id = row.id !== undefined && row.id !== null ? String(row.id) : '';
+          if (id && seenIds.has(id)) continue;
+          const sessionModel = parseSessionModel(row.session_model) || {
+            providerID: row.session_provider_id ?? undefined,
+            id: row.session_model_id ?? undefined,
+          };
+          const providerID = pickProviderId(
+            d.model?.providerID,
+            d.model?.providerId,
+            d.providerID,
+            d.providerId,
+            sessionModel?.providerID,
+            sessionModel?.providerId,
+          );
+          const cls = classifyOpenCodeProvider(providerID);
+          if (!cls) continue;
+          const ts = normalizeTimestampMs(row.time_created);
+          if (!Number.isFinite(ts)) continue;
+          if (id) seenIds.add(id);
+          const record = buildOpenCodeRecord({ d, row, sessionModel, cls, ts });
+          record.providerID = providerID.toLowerCase();
+          records.push(record);
+        }
+      }
+    }
+
+    if (hasMessage) {
+      const mCols = getTableColumnMap(db, 'message');
+      const hasSession = tables.has('session');
+      const sCols = hasSession ? getTableColumnMap(db, 'session') : new Map();
+      if (mCols.has('data')) {
+        const selectParts = [];
+        const idExpr = colRef('m', mCols, 'id');
+        const sessionIdExpr = colRef('m', mCols, 'session_id');
+        const timeExpr = colRef('m', mCols, 'time_created');
+        if (idExpr) selectParts.push(`${idExpr} AS id`);
+        if (sessionIdExpr) selectParts.push(`${sessionIdExpr} AS session_id`);
+        if (timeExpr) selectParts.push(`${timeExpr} AS time_created`);
+        selectParts.push(`${colRef('m', mCols, 'data')} AS data`);
+        if (hasSession) {
+          const dirExpr = colRef('s', sCols, 'directory');
+          if (dirExpr) selectParts.push(`${dirExpr} AS directory`);
+          const titleExpr = colRef('s', sCols, 'title');
+          if (titleExpr) selectParts.push(`${titleExpr} AS session_title`);
+          const parentExpr = colRef('s', sCols, 'parent_id') || colRef('s', sCols, 'parentId');
+          if (parentExpr) selectParts.push(`${parentExpr} AS parent_id`);
+          const modelExpr = colRef('s', sCols, 'model');
+          if (modelExpr) selectParts.push(`${modelExpr} AS session_model`);
+          const providerExpr = colRef('s', sCols, 'provider_id') || colRef('s', sCols, 'providerID');
+          if (providerExpr) selectParts.push(`${providerExpr} AS session_provider_id`);
+          const sessionModelIdExpr =
+            colRef('s', sCols, 'model_id') || colRef('s', sCols, 'modelID');
+          if (sessionModelIdExpr) selectParts.push(`${sessionModelIdExpr} AS session_model_id`);
+        }
+        const join = hasSession ? ' LEFT JOIN session s ON s.id = m.session_id' : '';
+        const sql = `SELECT ${selectParts.join(', ')} FROM message m${join}`;
+        const rows = db.prepare(sql).all();
+        for (const row of rows) {
+          const d = parseJsonLoose(row.data);
+          if (!d || typeof d !== 'object') continue;
+          if (d.role !== 'assistant') continue;
+          if (!d.tokens || typeof d.tokens !== 'object') continue;
+          const id = row.id !== undefined && row.id !== null ? String(row.id) : '';
+          if (id && seenIds.has(id)) continue;
+          const sessionModel = parseSessionModel(row.session_model) || {
+            providerID: row.session_provider_id ?? undefined,
+            id: row.session_model_id ?? undefined,
+          };
+          const providerID = pickProviderId(
+            d.providerID,
+            d.providerId,
+            d.model?.providerID,
+            d.model?.providerId,
+            sessionModel?.providerID,
+            sessionModel?.providerId,
+          );
+          const cls = classifyOpenCodeProvider(providerID);
+          if (!cls) continue;
+          const ts = normalizeTimestampMs(row.time_created);
+          if (!Number.isFinite(ts)) continue;
+          if (id) seenIds.add(id);
+          const record = buildOpenCodeRecord({ d, row, sessionModel, cls, ts });
+          record.providerID = providerID.toLowerCase();
+          records.push(record);
+        }
+      }
+    }
+
+    records.sort((a, b) => a.ts - b.ts);
+    return records;
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // ignore close failure
+    }
+  }
+}
+
+function rangeToCliDays(range) {
+  switch (range) {
+    case 'today':
+      return 0;
+    case '7d':
+      return 7;
+    case '30d':
+      return 30;
+    case '90d':
+      return 90;
+    case 'all':
+      return 36500;
+    default:
+      return 30;
+  }
+}
+
+function parseCliOpenCodeRecords(raw, nowMs) {
+  const parsed = parseJsonLoose(raw);
+  if (!parsed) throw new Error('invalid_cli_output');
+  const models = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed.models)
+      ? parsed.models
+      : null;
+  if (!models) throw new Error('invalid_cli_output');
+
+  const records = [];
+  let unidentifiedProviderCount = 0;
+  for (const entry of models) {
+    if (!entry || typeof entry !== 'object') continue;
+    const modelObj =
+      entry.model && typeof entry.model === 'object' ? entry.model : null;
+    let providerRaw =
+      firstDefined(
+        entry.providerID,
+        entry.providerId,
+        entry.provider_id,
+        typeof entry.provider === 'string' ? entry.provider : undefined,
+        modelObj?.providerID,
+        modelObj?.providerId,
+        modelObj?.provider,
+      ) ?? entry.provider;
+    if (providerRaw && typeof providerRaw === 'object') {
+      providerRaw = firstDefined(
+        providerRaw.providerID,
+        providerRaw.providerId,
+        providerRaw.id,
+        providerRaw.name,
+        '',
+      );
+    }
+    let modelID =
+      firstDefined(
+        entry.modelID,
+        entry.modelId,
+        entry.model_id,
+        modelObj?.id,
+        modelObj?.modelID,
+        typeof entry.model === 'string' ? entry.model : undefined,
+        entry.id,
+        entry.name,
+        '',
+      ) || '';
+    if ((!providerRaw || String(providerRaw).trim() === '') && typeof modelID === 'string' && modelID.includes('/')) {
+      const slash = modelID.indexOf('/');
+      providerRaw = modelID.slice(0, slash);
+      modelID = modelID.slice(slash + 1);
+    }
+    if (!providerRaw || String(providerRaw).trim() === '') {
+      unidentifiedProviderCount += 1;
+      continue;
+    }
+    const cls = classifyOpenCodeProvider(providerRaw);
+    if (!cls) continue;
+
+    let tokens;
+    const rawTokens = firstDefined(entry.tokens, entry.token);
+    if (rawTokens && typeof rawTokens === 'object') {
+      tokens = normalizeOpenCodeTokens(rawTokens);
+    } else if (typeof rawTokens === 'number') {
+      const total = nonNeg(rawTokens);
+      tokens = {
+        input: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 0,
+        reasoning: 0,
+        totalTokens: total,
+        netTokens: total,
+      };
+    } else if (
+      entry.input !== undefined ||
+      entry.output !== undefined ||
+      entry.cacheRead !== undefined ||
+      entry.reasoning !== undefined
+    ) {
+      tokens = normalizeOpenCodeTokens(entry);
+    } else {
+      tokens = normalizeOpenCodeTokens({});
+    }
+
+    const rawCost = nonNeg(firstDefined(entry.cost, entry.costUsd, entry.cost_usd));
+    const modelName = String(modelID || 'unknown').trim() || 'unknown';
+    const costUsd =
+      rawCost > 0
+        ? roundCost(rawCost)
+        : estimateCostUsd(modelName, {
+            input: tokens.input,
+            cacheRead: tokens.cacheRead,
+            cacheWrite: tokens.cacheWrite,
+            output: tokens.output,
+            reasoning: tokens.reasoning,
+            reasoningSeparate: true,
+          });
+    const callsRaw = firstDefined(entry.calls, entry.requests, entry.prompts, entry.steps, entry.count);
+    const calls = callsRaw === undefined ? 1 : nonNeg(callsRaw);
+    if (tokens.totalTokens === 0 && tokens.netTokens === 0) continue;
+    records.push({
+      ts: nowMs,
+      platform: 'opc',
+      tier: cls.tier,
+      providerID: String(providerRaw).trim().toLowerCase(),
+      model: modelName,
+      projectKey: makeProjectKey('', UNKNOWN_PROJECT),
+      projectName: UNKNOWN_PROJECT,
+      sessionId: 'cli-stats',
+      isRangeAggregate: true,
+      input: tokens.input,
+      cacheRead: tokens.cacheRead,
+      cacheWrite: tokens.cacheWrite,
+      output: tokens.output,
+      reasoning: tokens.reasoning,
+      billableOutput: tokens.output + tokens.reasoning,
+      totalTokens: tokens.totalTokens,
+      netTokens: tokens.netTokens,
+      costUsd,
+      calls,
+    });
+  }
+  return { records, unidentifiedProviderCount };
+}
+
+export async function collectOpenCodeTokenAnalytics({
+  openCodeDbPath,
+  execImpl,
+  range,
+  nowMs,
+} = {}) {
+  const rangeNorm = normalizeTokenRange(range);
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const dbPath = openCodeDbPath || DEFAULT_OPENCODE_DB_PATH;
+
+  let sqliteFailureReason = null;
+  if (dbPath && fs.existsSync(dbPath)) {
+    const DatabaseSyncCtor = await loadDatabaseSync();
+    if (!DatabaseSyncCtor) {
+      sqliteFailureReason = 'sqlite_unsupported';
+    } else {
+      try {
+        const records = readOpenCodeSqliteRecords(DatabaseSyncCtor, dbPath);
+        return {
+          available: true,
+          source: 'sqlite',
+          reason: null,
+          message: null,
+          records,
+        };
+      } catch (err) {
+        sqliteFailureReason = sanitizeErrorReason(
+          err?.code === 'ERR_SQLITE_ERROR' || /sqlite|database/i.test(String(err?.message || ''))
+            ? 'sqlite_read_failed'
+            : String(err?.message || ''),
+          /schema_unavailable/.test(String(err?.message || '')) ? 'schema_unavailable' : 'sqlite_read_failed',
+        );
+      }
+    }
+  } else {
+    sqliteFailureReason = 'db_missing';
+  }
+
+  try {
+    const runner = typeof execImpl === 'function' ? execImpl : defaultExecImpl;
+    const args = ['stats', '--days', String(rangeToCliDays(rangeNorm)), '--models', '--json'];
+    const raw = await Promise.resolve().then(() => runner(args, CLI_TIMEOUT_MS));
+    const { records, unidentifiedProviderCount } = parseCliOpenCodeRecords(raw, now);
+    if (records.length === 0 && unidentifiedProviderCount > 0) {
+      return {
+        available: false,
+        source: 'unavailable',
+        reason: 'cli_provider_missing',
+        message: 'OpenCode CLI 输出缺少 providerID，无法安全归类 OPC · Go / OPC · Zen。',
+        records: [],
+      };
+    }
+    return {
+      available: true,
+      source: 'cli',
+      reason: sqliteFailureReason,
+      message: null,
+      records,
+    };
+  } catch (err) {
+    const reason = sanitizeErrorReason(
+      String(err?.message || err?.name || ''),
+      sanitizeErrorReason(sqliteFailureReason, 'cli_unavailable'),
+    );
+    return {
+      available: false,
+      source: 'unavailable',
+      reason,
+      message: 'OpenCode 统计暂不可用（SQLite 与 CLI 均无法读取）。',
+      records: [],
+    };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* AGY hosted token analytics probe                                    */
+/* ------------------------------------------------------------------ */
+
+function emptyAgyAnalytics(ctx) {
+  return {
+    kpi: zeroKpi(),
+    heatmap: finalizeHeatmapGrid(createHeatmapGrid(ctx, ALL_PLATFORM_KEYS)),
+    daily: [],
+    pools: [],
+    models: [],
+    scenarios: [],
+    projects: [],
+    topConversations: [],
+  };
+}
+
+function buildAgyUnavailable(reason, ctx) {
+  return {
+    available: false,
+    source: 'unavailable',
+    reason: sanitizeErrorReason(reason, 'unavailable'),
+    message: 'AGY 托管统计暂不可用，当前展示 GPT 与 OPC 数据。',
+    ...emptyAgyAnalytics(ctx),
+  };
+}
+
+function extractAgyHeatmapDays(rawHeatmap) {
+  if (Array.isArray(rawHeatmap)) return rawHeatmap;
+  if (rawHeatmap && typeof rawHeatmap === 'object') {
+    if (Array.isArray(rawHeatmap.days)) return rawHeatmap.days;
+    if (Array.isArray(rawHeatmap.items)) return rawHeatmap.items;
+    // Object map keyed by date: { '2026-12-15': {...}, ... }
+    return Object.entries(rawHeatmap)
+      .filter(([, value]) => value && typeof value === 'object')
+      .map(([date, value]) => ({ date, ...value }));
+  }
+  return [];
+}
+
+function normalizeAgyDayDate(entry) {
+  const raw = firstDefined(entry?.date, entry?.day, entry?.key);
+  if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) {
+    return raw.trim();
+  }
+  if (raw !== undefined && raw !== null && raw !== '') {
+    return toGmt8DateKey(raw);
+  }
+  return '';
+}
+
+function normalizeAgyDayMetrics(entry) {
+  const tokensObj =
+    entry && entry.tokens && typeof entry.tokens === 'object' ? entry.tokens : {};
+  const input = nonNeg(firstDefined(entry?.input, entry?.inputTokens, tokensObj.input, 0));
+  const cacheRead = nonNeg(firstDefined(entry?.cacheRead, entry?.cacheReadTokens, tokensObj.cacheRead, 0));
+  const output = nonNeg(firstDefined(entry?.output, entry?.outputTokens, tokensObj.output, 0));
+  const thinking = nonNeg(firstDefined(entry?.thinking, entry?.thinkingTokens, entry?.reasoning, 0));
+  const totalTokens = nonNeg(
+    firstDefined(
+      entry?.totalTokens,
+      entry?.total_tokens,
+      entry?.total,
+      entry?.value,
+      tokensObj.total,
+    ),
+  );
+  const netTokens = nonNeg(
+    firstDefined(
+      entry?.netTokens,
+      entry?.net_tokens,
+      entry?.net,
+      entry?.billableTokens,
+      entry?.billable,
+      entry?.activeTokens,
+      tokensObj.net,
+    ),
+  );
+  const explicitWeighted = firstDefined(entry?.weighted, entry?.weightedTokens, tokensObj.weighted);
+  const weighted =
+    explicitWeighted !== undefined && Number.isFinite(Number(explicitWeighted))
+      ? Math.round(nonNeg(explicitWeighted))
+      : calcWeightedTokens({ input, cacheRead, billableOutput: output });
+  const calls = nonNeg(firstDefined(entry?.calls, entry?.requests, entry?.count, entry?.prompts, 0));
+  const costUsd = roundCost(nonNeg(firstDefined(entry?.costUsd, entry?.cost_usd, entry?.cost, 0)));
+  const topProject = typeof entry?.topProject === 'string' ? entry.topProject.trim() : '';
+  return { input, cacheRead, output, thinking, weighted, totalTokens, netTokens, calls, costUsd, topProject };
+}
+
+function mapAgyHeatmap(rawHeatmap, ctx) {
+  const grid = createHeatmapGrid(ctx, ALL_PLATFORM_KEYS);
+  const byDate = new Map(grid.days.map((day) => [day.date, day]));
+  const daily = [];
+  for (const entry of extractAgyHeatmapDays(rawHeatmap)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const dateKey = normalizeAgyDayDate(entry);
+    if (!dateKey) continue;
+    const metrics = normalizeAgyDayMetrics(entry);
+    if (metrics.calls > 0 || metrics.totalTokens > 0 || metrics.weighted > 0 || metrics.netTokens > 0) {
+      daily.push({ date: dateKey, ...metrics });
+    }
+    const day = byDate.get(dateKey);
+    if (!day) continue;
+    day.weighted += metrics.weighted;
+    day.total += metrics.totalTokens;
+    day.billable += metrics.netTokens;
+    day.totalTokens += metrics.totalTokens;
+    day.netTokens += metrics.netTokens;
+    day.input += metrics.input;
+    day.cacheRead += metrics.cacheRead;
+    day.output += metrics.output;
+    day.thinking += metrics.thinking;
+    day.calls += metrics.calls;
+    day.costUsd = roundCost(day.costUsd + metrics.costUsd);
+    if (metrics.topProject && day._projTotals) {
+      day._projTotals.set(
+        metrics.topProject,
+        (day._projTotals.get(metrics.topProject) || 0) + (metrics.weighted || metrics.totalTokens || 1),
+      );
+    }
+    day.byPlatform.agy.weighted += metrics.weighted;
+    day.byPlatform.agy.totalTokens += metrics.totalTokens;
+    day.byPlatform.agy.netTokens += metrics.netTokens;
+    day.byPlatform.agy.calls += metrics.calls;
+  }
+  return { heatmap: finalizeHeatmapGrid(grid), daily };
+}
+
+function finalizeHeatmapGrid(grid) {
+  for (const day of grid.days) {
+    if (day._projTotals instanceof Map) {
+      let bestName = '';
+      let bestVal = -1;
+      for (const [name, val] of day._projTotals.entries()) {
+        if (val > bestVal) {
+          bestVal = val;
+          bestName = name;
+        }
+      }
+      day.topProject = bestName;
+      delete day._projTotals;
+    }
+  }
+  return grid;
+}
+
+function mapAgyModels(rawModels) {
+  const map = new Map();
+  let entries = [];
+  if (Array.isArray(rawModels)) entries = rawModels;
+  else if (rawModels && typeof rawModels === 'object') {
+    entries = Object.entries(rawModels).map(([name, value]) =>
+      value && typeof value === 'object' ? { name, ...value } : { name, totalTokens: value },
+    );
+  }
+  for (const item of entries) {
+    if (!item || typeof item !== 'object') continue;
+    const name =
+      String(
+        firstDefined(item.model, item.modelID, item.name, item.id, 'unknown'),
+      ).trim() || 'unknown';
+    const rawPool = String(item.pool || '').trim();
+    const pool = rawPool ? `AGY · ${rawPool}` : 'AGY';
+    const kpi = normalizeAgyKpi(item);
+    const key = `${name}\u0000${pool}`;
+    let acc = map.get(key);
+    if (!acc) {
+      acc = { model: name, pool, acc: createKpiAccum() };
+      map.set(key, acc);
+    }
+    addKpiToAccum(acc.acc, kpi);
+  }
+  return Array.from(map.values())
+    .map(({ model, pool, acc }) => ({
+      platform: 'agy',
+      tier: 'agy',
+      label: PLATFORM_LABELS.agy,
+      pool,
+      model,
+      ...finalizeKpi(acc),
+    }))
+    .sort((a, b) => b.totalTokens - a.totalTokens || b.calls - a.calls);
+}
+
+function mapAgyScenarios(rawScenarios) {
+  if (!Array.isArray(rawScenarios)) return [];
+  return rawScenarios
+    .filter((item) => item && typeof item === 'object' && item.scenario)
+    .map((item) => ({
+      scenario: String(item.scenario),
+      ...normalizeAgyKpi(item),
+    }));
+}
+
+function mapAgyPools(rawPools) {
+  if (!Array.isArray(rawPools)) return [];
+  return rawPools
+    .filter((item) => item && typeof item === 'object' && item.pool)
+    .map((item) => ({
+      pool: `AGY · ${String(item.pool).trim()}`,
+      rawPool: String(item.pool).trim(),
+      platform: 'agy',
+      label: `AGY · ${String(item.pool).trim()}`,
+      ...normalizeAgyKpi(item),
+    }));
+}
+
+function mapAgyConversations(rawConversations) {
+  if (!Array.isArray(rawConversations)) return [];
+  return rawConversations
+    .filter((c) => c && typeof c === 'object')
+    .map((c) => {
+      const kpi = normalizeAgyKpi(c);
+      const subs = Array.isArray(c.subagents)
+        ? c.subagents.map((sub) => ({
+            id: sanitizeId(sub.id) || 'sub',
+            title: redactTitleCredentials(String(sub.title || 'Subagent')).slice(0, 80),
+            project: safeProjectName(sub.project),
+            platform: 'agy',
+            pool: 'AGY',
+            topModel: String(sub.topModel || ''),
+            lastTs: Number(sub.lastTs) || 0,
+            isSubagent: true,
+            ...normalizeAgyKpi(sub),
+          }))
+        : [];
+      const totalWithSubagents = nonNeg(c.totalWithSubagents) || kpi.total + subs.reduce((s, x) => s + x.total, 0);
+      const weightedWithSubagents = nonNeg(c.weightedWithSubagents) || kpi.weighted + subs.reduce((s, x) => s + x.weighted, 0);
+      const billableWithSubagents = nonNeg(c.billableWithSubagents) || kpi.billable + subs.reduce((s, x) => s + x.billable, 0);
+      const callsWithSubagents = nonNeg(c.callsWithSubagents) || kpi.calls + subs.reduce((s, x) => s + x.calls, 0);
+      const costWithSubagents = roundCost(nonNeg(c.costWithSubagents) || kpi.costUsd + subs.reduce((s, x) => s + x.costUsd, 0));
+      return {
+        id: sanitizeId(c.id) || 'agy-conv',
+        title: redactTitleCredentials(String(c.title || 'AGY 会话')).slice(0, 80),
+        project: safeProjectName(c.project),
+        projectKey: String(c.projectKey || makeProjectKey('', safeProjectName(c.project))),
+        platform: 'agy',
+        pool: 'AGY',
+        container: String(c.container || ''),
+        topModel: String(c.topModel || ''),
+        lastTs: Number(c.lastTs) || 0,
+        isSubagent: Boolean(c.isSubagent),
+        ...kpi,
+        totalWithSubagents,
+        weightedWithSubagents,
+        billableWithSubagents,
+        callsWithSubagents,
+        costWithSubagents,
+        subagents: subs,
+      };
+    });
+}
+
+const agyProjectKeys = new WeakMap();
+
+function mapAgyProjects(rawProjects, upstreamKeys) {
+  const map = new Map();
+  let entries = [];
+  if (Array.isArray(rawProjects)) entries = rawProjects;
+  else if (rawProjects && typeof rawProjects === 'object') {
+    entries = Object.entries(rawProjects).map(([name, value]) =>
+      value && typeof value === 'object' ? { name, ...value } : { name, totalTokens: value },
+    );
+  }
+  for (const item of entries) {
+    if (!item || typeof item !== 'object') continue;
+    const rawName = firstDefined(
+      item.projectName,
+      item.project,
+      item.name,
+      item.path,
+      item.directory,
+      item.cwd,
+    );
+    const projectName = safeProjectName(rawName);
+    const upstreamKey = firstDefined(item.key, item.projectKey, item.rawKey, item.directory, item.path, rawName);
+    const rawKeySource = firstDefined(item.path, item.directory, item.cwd, item.key, item.projectKey, item.rawKey);
+    const projectKey =
+      rawKeySource && String(rawKeySource).trim() !== '__none__'
+        ? makeProjectKey(rawKeySource, projectName)
+        : makeProjectKey('', projectName);
+    if (upstreamKey !== undefined) upstreamKeys.set(projectKey, String(upstreamKey));
+    const kpi = normalizeAgyKpi(item);
+    let entry = map.get(projectKey);
+    if (!entry) {
+      entry = { projectKey, projectName, conversations: nonNeg(item.conversations), acc: createKpiAccum() };
+      map.set(projectKey, entry);
+    } else {
+      entry.conversations += nonNeg(item.conversations);
+    }
+    addKpiToAccum(entry.acc, kpi);
+  }
+  return Array.from(map.values())
+    .map(({ projectKey, projectName, conversations, acc }) => ({
+      projectKey,
+      projectName,
+      conversations,
+      ...finalizeKpi(acc),
+    }))
+    .sort((a, b) => b.totalTokens - a.totalTokens || b.calls - a.calls);
+}
+
+export async function probeAgyTokenAnalytics({
+  embedManager,
+  range,
+  dates = [],
+  pool = '',
+  model = '',
+  project = '',
+  force,
+  nowMs,
+} = {}) {
+  const ctx = buildRangeContext(range, nowMs, dates);
+  const rangeNorm = ctx.range;
+
+  let tokenStatus = null;
+  if (embedManager && typeof embedManager.getStatus === 'function') {
+    try {
+      tokenStatus = embedManager.getStatus()?.token || null;
+    } catch {
+      return buildAgyUnavailable('proxy_error', ctx);
+    }
+  }
+
+  if (
+    !embedManager ||
+    typeof embedManager.proxyApi !== 'function' ||
+    tokenStatus?.installed === false
+  ) {
+    const reason =
+      tokenStatus?.installed === false
+        ? sanitizeErrorReason(tokenStatus.unavailableReason, 'plugin_not_installed')
+        : 'proxy_unavailable';
+    return buildAgyUnavailable(reason, ctx);
+  }
+
+  const qs = new URLSearchParams();
+  qs.set('scope', 'all');
+  qs.set('range', rangeNorm);
+  if (rangeNorm === 'all') qs.set('days', '0');
+  if (ctx.selectedDates.length > 0) qs.set('dates', ctx.selectedDates.join(','));
+  if (pool && String(pool).startsWith('AGY · ')) qs.set('pool', String(pool).slice(6));
+  if (model) qs.set('model', model);
+  let upstreamKeys = agyProjectKeys.get(embedManager);
+  if (!upstreamKeys) {
+    upstreamKeys = new Map();
+    agyProjectKeys.set(embedManager, upstreamKeys);
+  }
+  const projectFilter = String(project || '').trim();
+  if (/^dir:[a-f0-9]{8}$/.test(projectFilter) && !upstreamKeys.has(projectFilter)) {
+    // Discover AGY's identifier using the same range and filters when the mapping is cold.
+    const catalog = await probeAgyTokenAnalytics({
+      embedManager, range: rangeNorm, dates: ctx.selectedDates, pool, model, force, nowMs: ctx.now,
+    });
+    if (!catalog.available) return catalog;
+    if (!upstreamKeys.has(projectFilter)) {
+      return { available: true, source: 'proxy', reason: null, message: null, ...emptyAgyAnalytics(ctx) };
+    }
+  }
+  if (projectFilter) qs.set('project', upstreamKeys.get(projectFilter) ?? projectFilter);
+  if (force) qs.set('force', '1');
+  const apiPath = `/api/analytics?${qs.toString()}`;
+
+  let proxied;
+  try {
+    proxied = await embedManager.proxyApi('token', apiPath, { method: 'GET' });
+  } catch {
+    return buildAgyUnavailable('proxy_error', ctx);
+  }
+
+  let parsed = null;
+  if (proxied && typeof proxied === 'object') {
+    if (proxied.body !== undefined && proxied.body !== null) {
+      const rawText = Buffer.isBuffer(proxied.body)
+        ? proxied.body.toString('utf8')
+        : String(proxied.body);
+      parsed = parseJsonLoose(rawText);
+    } else if (
+      proxied.kpi ||
+      proxied.heatmap ||
+      proxied.models ||
+      proxied.projects ||
+      proxied.data
+    ) {
+      parsed = proxied;
+    }
+  }
+
+  const status = Number(proxied?.status);
+  const statusOk =
+    proxied?.status === undefined ||
+    (Number.isFinite(status) && status >= 200 && status < 300);
+
+  if (!statusOk) {
+    const reason = sanitizeErrorReason(
+      parsed?.reason || parsed?.error || `http_${proxied?.status || 503}`,
+      'upstream_error',
+    );
+    return buildAgyUnavailable(reason, ctx);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return buildAgyUnavailable('invalid_response', ctx);
+  }
+  if (
+    parsed.available === false ||
+    parsed.ok === false ||
+    parsed.status === 'error' ||
+    parsed.status === 'unavailable'
+  ) {
+    const reason = sanitizeErrorReason(parsed.reason || parsed.error || parsed.status || 'unavailable', 'unavailable');
+    return buildAgyUnavailable(reason, ctx);
+  }
+
+  const root =
+    parsed.data &&
+    typeof parsed.data === 'object' &&
+    !Array.isArray(parsed.data) &&
+    !parsed.kpi &&
+    !parsed.heatmap &&
+    !parsed.models &&
+    !parsed.projects
+      ? parsed.data
+      : parsed;
+
+  const hasValidShape =
+    Boolean(root.kpi && typeof root.kpi === 'object' && !Array.isArray(root.kpi)) ||
+    Array.isArray(root.heatmap) ||
+    Array.isArray(root.heatmapDays) ||
+    Array.isArray(root.models) ||
+    Array.isArray(root.projects) ||
+    root.totalTokens !== undefined ||
+    root.total_tokens !== undefined ||
+    root.netTokens !== undefined;
+  if (!hasValidShape) {
+    return buildAgyUnavailable(
+      sanitizeErrorReason(root.reason || root.error || 'invalid_response', 'invalid_response'),
+      ctx,
+    );
+  }
+
+  const kpiSource =
+    root.kpi && typeof root.kpi === 'object'
+      ? root.kpi
+      : root.totalTokens !== undefined || root.total_tokens !== undefined || root.netTokens !== undefined
+        ? root
+        : {};
+  const kpi = normalizeAgyKpi(kpiSource);
+  const rawHeatmap = firstDefined(root.heatmap, root.heatmapDays);
+  const { heatmap, daily } = mapAgyHeatmap(rawHeatmap, ctx);
+  const models = mapAgyModels(root.models);
+  const pools = mapAgyPools(root.pools);
+  const scenarios = mapAgyScenarios(root.scenarios);
+  const projects = mapAgyProjects(root.projects, upstreamKeys);
+  const topConversations = mapAgyConversations(root.topConversations);
+
+  return {
+    available: true,
+    source: 'proxy',
+    reason: null,
+    message: null,
+    kpi: {
+      ...kpi,
+      conversations: nonNeg(kpiSource.conversations),
+      subagentConversations: nonNeg(kpiSource.subagentConversations),
+      projectCount: nonNeg(kpiSource.projectCount),
+      activeDays: nonNeg(kpiSource.activeDays),
+      streakDays: nonNeg(kpiSource.streakDays),
+    },
+    heatmap,
+    daily,
+    pools,
+    models,
+    scenarios,
+    projects,
+    topConversations,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Hub aggregation                                                     */
+/* ------------------------------------------------------------------ */
+
+function filterRecordsByRange(records, ctx) {
+  const out = [];
+  const requiresSpecificDates = ctx.hasDateFilter || ctx.range === 'today';
+  for (const record of records) {
+    if (!record || typeof record !== 'object') continue;
+    if (record.isRangeAggregate && requiresSpecificDates) continue;
+    if (ctx.inRangeDateKey(toGmt8DateKey(record.ts))) out.push(record);
+  }
+  return out;
+}
+
+function aggregateRecords(records) {
+  const acc = createKpiAccum();
+  for (const record of records) addRecordToAccum(acc, record);
+  return finalizeKpi(acc);
+}
+
+function buildHeatmapFromRecords(records, ctx, keys, agyHeatmapDays) {
+  const grid = createHeatmapGrid(ctx, keys);
+  const byDate = new Map(grid.days.map((day) => [day.date, day]));
+  const gridStartKey = grid.days[0]?.date || ctx.todayKey;
+  const gridEndKey = ctx.todayKey;
+  for (const record of records) {
+    if (!record || record.isRangeAggregate) continue;
+    const dateKey = toGmt8DateKey(record.ts);
+    if (!dateKey || dateKey < gridStartKey || dateKey > gridEndKey) continue;
+    const day = byDate.get(dateKey);
+    if (!day) continue;
+    const platformKeys = record.platform === 'opc' ? ['opc', record.tier] : [record.platform];
+    const keptKeys = platformKeys.filter((key) => Object.prototype.hasOwnProperty.call(day.byPlatform, key));
+    addRecordToHeatmapDay(day, record, keptKeys);
+  }
+  if (Array.isArray(agyHeatmapDays) && dayHasAgy(keys)) {
+    for (const agyDay of agyHeatmapDays) {
+      if (!agyDay || typeof agyDay !== 'object') continue;
+      const day = byDate.get(agyDay.date);
+      if (!day) continue;
+      const weighted = nonNeg(agyDay.weighted);
+      const totalTokens = nonNeg(agyDay.totalTokens);
+      const netTokens = nonNeg(agyDay.netTokens);
+      const input = nonNeg(agyDay.input);
+      const cacheRead = nonNeg(agyDay.cacheRead);
+      const output = nonNeg(agyDay.output);
+      const thinking = nonNeg(agyDay.thinking);
+      const calls = nonNeg(agyDay.calls);
+      const costUsd = nonNeg(agyDay.costUsd);
+      if (totalTokens === 0 && netTokens === 0 && calls === 0 && costUsd === 0 && weighted === 0) continue;
+      day.weighted += weighted;
+      day.total += totalTokens;
+      day.billable += netTokens;
+      day.totalTokens += totalTokens;
+      day.netTokens += netTokens;
+      day.input += input;
+      day.cacheRead += cacheRead;
+      day.output += output;
+      day.thinking += thinking;
+      day.calls += calls;
+      day.costUsd = roundCost(day.costUsd + costUsd);
+      if (agyDay.topProject && day._projTotals) {
+        day._projTotals.set(
+          agyDay.topProject,
+          (day._projTotals.get(agyDay.topProject) || 0) + (weighted || totalTokens || 1),
+        );
+      }
+      const agyBucket = agyDay.byPlatform?.agy || { weighted, totalTokens, netTokens, calls };
+      day.byPlatform.agy.weighted += nonNeg(agyBucket.weighted);
+      day.byPlatform.agy.totalTokens += nonNeg(agyBucket.totalTokens);
+      day.byPlatform.agy.netTokens += nonNeg(agyBucket.netTokens);
+      day.byPlatform.agy.calls += nonNeg(agyBucket.calls);
+    }
+  }
+  return finalizeHeatmapGrid(grid);
+}
+
+function dayHasAgy(keys) {
+  return keys.includes('agy');
+}
+
+function buildModelRanking(records, extraModels = []) {
+  const map = new Map();
+  const ensure = (platform, tier, model) => {
+    const key = `${platform}\u0000${tier}\u0000${model}`;
+    let item = map.get(key);
+    if (!item) {
+      item = {
+        platform,
+        tier,
+        label: PLATFORM_LABELS[tier] || PLATFORM_LABELS[platform] || platform,
+        model,
+        acc: createKpiAccum(),
+      };
+      map.set(key, item);
+    }
+    return item.acc;
+  };
+  for (const record of records) {
+    if (!record) continue;
+    const acc = ensure(record.platform, record.tier, String(record.model || 'unknown'));
+    addRecordToAccum(acc, record);
+  }
+  for (const entry of extraModels) {
+    if (!entry || typeof entry !== 'object') continue;
+    const acc = ensure(
+      String(entry.platform || 'agy'),
+      String(entry.tier || entry.platform || 'agy'),
+      String(entry.model || 'unknown'),
+    );
+    addKpiToAccum(acc, normalizeAgyKpi(entry));
+  }
+  return Array.from(map.values())
+    .map(({ acc, ...meta }) => ({ ...meta, ...finalizeKpi(acc) }))
+    .sort(
+      (a, b) =>
+        b.totalTokens - a.totalTokens ||
+        b.calls - a.calls ||
+        String(a.model).localeCompare(String(b.model)),
+    );
+}
+
+function buildProjectRanking(records, extraProjects = []) {
+  const map = new Map();
+  const ensure = (projectKey, projectName) => {
+    let item = map.get(projectKey);
+    if (!item) {
+      item = { projectKey, projectName, acc: createKpiAccum() };
+      map.set(projectKey, item);
+    }
+    return item.acc;
+  };
+  for (const record of records) {
+    if (!record) continue;
+    const projectName = safeProjectName(record.projectName);
+    const projectKey = record.projectKey || makeProjectKey('', projectName);
+    addRecordToAccum(ensure(projectKey, projectName), record);
+  }
+  for (const entry of extraProjects) {
+    if (!entry || typeof entry !== 'object') continue;
+    const projectName = safeProjectName(entry.projectName);
+    const projectKey = entry.projectKey || makeProjectKey('', projectName);
+    addKpiToAccum(ensure(projectKey, projectName), normalizeAgyKpi(entry));
+  }
+  const items = Array.from(map.values()).map(({ projectKey, projectName, acc }) => ({
+    projectKey,
+    projectName,
+    ...finalizeKpi(acc),
+  }));
+  const nameCounts = new Map();
+  for (const item of items) {
+    nameCounts.set(item.projectName, (nameCounts.get(item.projectName) || 0) + 1);
+  }
+  for (const item of items) {
+    if ((nameCounts.get(item.projectName) || 0) > 1 && item.projectKey.startsWith('dir:')) {
+      item.projectName = `${item.projectName} · ${item.projectKey.slice(4, 8)}`;
+    }
+    delete item.projectKey;
+  }
+  return items.sort(
+    (a, b) =>
+      b.totalTokens - a.totalTokens ||
+      b.calls - a.calls ||
+      String(a.projectName).localeCompare(String(b.projectName)),
+  );
+}
+
+function buildRecentSessions(records) {
+  const map = new Map();
+  for (const record of records) {
+    if (!record || record.isRangeAggregate) continue;
+    const sessionId = sanitizeId(record.sessionId) || 'session';
+    const tierKey = record.tier || record.platform;
+    const key = `${tierKey}:${sessionId}`;
+    let item = map.get(key);
+    if (!item) {
+      item = {
+        sessionId,
+        platform: record.platform,
+        tier: record.tier,
+        label: PLATFORM_LABELS[record.tier] || PLATFORM_LABELS[record.platform] || record.platform,
+        model: String(record.model || 'unknown'),
+        projectName: safeProjectName(record.projectName),
+        latestTs: Number.NEGATIVE_INFINITY,
+        acc: createKpiAccum(),
+      };
+      map.set(key, item);
+    }
+    addRecordToAccum(item.acc, record);
+    const ts = Number.isFinite(Number(record.ts)) ? Number(record.ts) : 0;
+    if (ts >= item.latestTs) {
+      item.latestTs = ts;
+      item.model = String(record.model || 'unknown');
+      item.tier = record.tier;
+      item.label = PLATFORM_LABELS[record.tier] || PLATFORM_LABELS[record.platform] || record.platform;
+      item.projectName = safeProjectName(record.projectName);
+    }
+  }
+  return Array.from(map.values())
+    .map(({ acc, latestTs, ...rest }) => ({
+      ...rest,
+      updatedAt: safeToIso(latestTs) || new Date(0).toISOString(),
+      ...finalizeKpi(acc),
+    }))
+    .sort(
+      (a, b) =>
+        Date.parse(b.updatedAt) - Date.parse(a.updatedAt) ||
+        b.totalTokens - a.totalTokens ||
+        String(a.sessionId).localeCompare(String(b.sessionId)),
+    )
+    .slice(0, MAX_RECENT_SESSIONS);
+}
+
+function withLabel(key, kpi) {
+  return {
+    key,
+    label: PLATFORM_LABELS[key] || key,
+    ...kpi,
+  };
+}
+
+function cloneAgyKpi(agy) {
+  const k = agy && typeof agy.kpi === 'object' ? agy.kpi : zeroKpi();
+  return {
+    weighted: nonNeg(k.weighted),
+    total: nonNeg(k.totalTokens),
+    billable: nonNeg(k.netTokens),
+    totalTokens: nonNeg(k.totalTokens),
+    netTokens: nonNeg(k.netTokens),
+    input: nonNeg(k.input),
+    cacheRead: nonNeg(k.cacheRead),
+    cacheWrite: nonNeg(k.cacheWrite),
+    output: nonNeg(k.output),
+    billableOutput: nonNeg(k.billableOutput),
+    outputTokens: nonNeg(k.billableOutput),
+    reasoning: nonNeg(k.reasoning),
+    calls: nonNeg(k.calls),
+    costUsd: roundCost(nonNeg(k.costUsd)),
+    cacheHitRate: clampRate(k.cacheHitRate),
+  };
+}
+
+function recordPoolLabel(record) {
+  if (record.pool) return record.pool;
+  if (record.platform === 'gpt') return 'GPT';
+  if (record.tier === 'opc-go') return 'OPC · Go';
+  if (record.tier === 'opc-zen') return 'OPC · Zen';
+  return PLATFORM_LABELS[record.tier] || PLATFORM_LABELS[record.platform] || String(record.platform || '');
+}
+
+function buildViewScenarios(records, extraScenarios = []) {
+  const map = new Map();
+  const ensure = (scenario) => {
+    let acc = map.get(scenario);
+    if (!acc) {
+      acc = createKpiAccum();
+      map.set(scenario, acc);
+    }
+    return acc;
+  };
+  for (const record of records) {
+    if (!record) continue;
+    const scenario = record.isSubagent ? 'subagent' : (record.scenario || 'tools');
+    addRecordToAccum(ensure(scenario), record);
+  }
+  for (const entry of extraScenarios) {
+    if (!entry || typeof entry !== 'object' || !entry.scenario) continue;
+    addKpiToAccum(ensure(String(entry.scenario)), normalizeAgyKpi(entry));
+  }
+  return Array.from(map.entries())
+    .map(([scenario, acc]) => ({ scenario, ...finalizeKpi(acc) }))
+    .sort((a, b) => b.weighted - a.weighted || b.total - a.total);
+}
+
+function buildViewPools(records, extraPools = []) {
+  const map = new Map();
+  const ensure = (pool, platform) => {
+    let item = map.get(pool);
+    if (!item) {
+      item = { pool, platform, label: pool, acc: createKpiAccum() };
+      map.set(pool, item);
+    }
+    return item.acc;
+  };
+  for (const record of records) {
+    if (!record) continue;
+    addRecordToAccum(ensure(recordPoolLabel(record), record.platform), record);
+  }
+  for (const entry of extraPools) {
+    if (!entry || typeof entry !== 'object' || !entry.pool) continue;
+    addKpiToAccum(
+      ensure(String(entry.pool), String(entry.platform || 'agy')),
+      normalizeAgyKpi(entry),
+    );
+  }
+  return Array.from(map.values())
+    .map(({ acc, ...meta }) => ({ ...meta, ...finalizeKpi(acc) }))
+    .sort((a, b) => b.weighted - a.weighted || b.total - a.total);
+}
+
+function buildViewProjects(records, extraProjects = []) {
+  const map = new Map();
+  const rootSets = new Map();
+  const ensure = (projectKey, projectName) => {
+    let item = map.get(projectKey);
+    if (!item) {
+      item = { projectKey, projectName, conversations: 0, acc: createKpiAccum() };
+      map.set(projectKey, item);
+      rootSets.set(projectKey, new Set());
+    }
+    return item;
+  };
+  for (const record of records) {
+    if (!record) continue;
+    const projectName = safeProjectName(record.projectName);
+    const projectKey = record.projectKey || makeProjectKey('', projectName);
+    const item = ensure(projectKey, projectName);
+    addRecordToAccum(item.acc, record);
+    if (!record.isRangeAggregate && record.sessionId) {
+      const root = record.parentId || record.sessionId;
+      rootSets.get(projectKey).add(`${record.platform || record.tier}:${root}`);
+    }
+  }
+  for (const entry of extraProjects) {
+    if (!entry || typeof entry !== 'object') continue;
+    const projectName = safeProjectName(entry.projectName);
+    const projectKey = entry.projectKey || makeProjectKey('', projectName);
+    const item = ensure(projectKey, projectName);
+    item.conversations += nonNeg(entry.conversations);
+    addKpiToAccum(item.acc, normalizeAgyKpi(entry));
+  }
+  const items = Array.from(map.values()).map(({ projectKey, projectName, conversations, acc }) => ({
+    key: projectKey,
+    projectKey,
+    name: projectName,
+    projectName,
+    conversations: conversations + (rootSets.get(projectKey)?.size || 0),
+    ...finalizeKpi(acc),
+  }));
+  const nameCounts = new Map();
+  for (const item of items) {
+    nameCounts.set(item.name, (nameCounts.get(item.name) || 0) + 1);
+  }
+  for (const item of items) {
+    if ((nameCounts.get(item.name) || 0) > 1 && item.key.startsWith('dir:')) {
+      const disambiguated = `${item.name} · ${item.key.slice(4, 8)}`;
+      item.name = disambiguated;
+      item.projectName = disambiguated;
+    }
+  }
+  return items.sort(
+    (a, b) =>
+      b.weighted - a.weighted ||
+      b.total - a.total ||
+      String(a.name).localeCompare(String(b.name)),
+  );
+}
+
+function buildViewConversations(records, extraConversations = []) {
+  const convMap = new Map();
+  for (const record of records) {
+    if (!record || record.isRangeAggregate) continue;
+    const cid = sanitizeId(record.sessionId) || 'session';
+    const platformKey = record.platform || record.tier;
+    const tierKey = record.tier || record.platform;
+    const key = `${platformKey}:${cid}`;
+    let item = convMap.get(key);
+    if (!item) {
+      item = {
+        id: cid,
+        key,
+        parentId: record.parentId ? `${platformKey}:${sanitizeId(record.parentId)}` : '',
+        rawParentId: record.parentId || '',
+        isSubagent: Boolean(record.isSubagent),
+        title: String(record.title || `${PLATFORM_LABELS[tierKey] || tierKey} · ${safeProjectName(record.projectName)}`),
+        project: safeProjectName(record.projectName),
+        projectKey: record.projectKey || makeProjectKey('', safeProjectName(record.projectName)),
+        platform: record.platform,
+        pool: recordPoolLabel(record),
+        lastTs: 0,
+        topModel: '',
+        modelCounts: new Map(),
+        acc: createKpiAccum(),
+      };
+      convMap.set(key, item);
+    }
+    addRecordToAccum(item.acc, record);
+    const tsSec = Math.floor((Number(record.ts) || 0) / 1000);
+    if (tsSec >= item.lastTs) item.lastTs = tsSec;
+    const mName = String(record.model || 'unknown');
+    item.modelCounts.set(mName, (item.modelCounts.get(mName) || 0) + nonNeg(record.totalTokens));
+  }
+
+  const finalized = new Map();
+  for (const [key, item] of convMap.entries()) {
+    let bestModel = '';
+    let bestVal = -1;
+    for (const [m, v] of item.modelCounts.entries()) {
+      if (v > bestVal) {
+        bestVal = v;
+        bestModel = m;
+      }
+    }
+    const kpi = finalizeKpi(item.acc);
+    finalized.set(key, {
+      id: item.id,
+      _key: key,
+      parentId: item.parentId,
+      isSubagent: item.isSubagent,
+      title: item.title,
+      project: item.project,
+      projectKey: item.projectKey,
+      platform: item.platform,
+      pool: item.pool,
+      lastTs: item.lastTs,
+      topModel: bestModel || 'unknown',
+      ...kpi,
+    });
+  }
+
+  const childrenByParent = new Map();
+  for (const rec of finalized.values()) {
+    if (rec.parentId && finalized.has(rec.parentId)) {
+      let arr = childrenByParent.get(rec.parentId);
+      if (!arr) {
+        arr = [];
+        childrenByParent.set(rec.parentId, arr);
+      }
+      arr.push(rec);
+    }
+  }
+
+  const roots = [];
+  for (const rec of finalized.values()) {
+    if (rec.parentId && finalized.has(rec.parentId)) continue;
+    const kids = (childrenByParent.get(rec._key) || [])
+      .map(({ _key, ...rest }) => rest)
+      .sort((a, b) => b.weighted - a.weighted || b.total - a.total);
+    const { _key, ...cleanRec } = rec;
+    roots.push({
+      ...cleanRec,
+      totalWithSubagents: cleanRec.total + kids.reduce((s, k) => s + k.total, 0),
+      weightedWithSubagents: cleanRec.weighted + kids.reduce((s, k) => s + k.weighted, 0),
+      billableWithSubagents: cleanRec.billable + kids.reduce((s, k) => s + k.billable, 0),
+      callsWithSubagents: cleanRec.calls + kids.reduce((s, k) => s + k.calls, 0),
+      costWithSubagents: roundCost(cleanRec.costUsd + kids.reduce((s, k) => s + k.costUsd, 0)),
+      subagents: kids.slice(0, 25),
+    });
+  }
+
+  for (const agyConv of extraConversations) {
+    if (!agyConv || typeof agyConv !== 'object') continue;
+    roots.push(agyConv);
+  }
+
+  return roots
+    .sort((a, b) => b.weightedWithSubagents - a.weightedWithSubagents || b.totalWithSubagents - a.totalWithSubagents)
+    .slice(0, 80);
+}
+
+function buildTokenView({
+  scope,
+  ctx,
+  filters,
+  gptAllRecords,
+  opcAllRecords,
+  agy,
+}) {
+  const baseRecords =
+    scope === 'gpt'
+      ? gptAllRecords
+      : scope === 'opc'
+        ? opcAllRecords
+        : [...gptAllRecords, ...opcAllRecords];
+
+  const filterPool = String(filters.pool || '').trim();
+  const filterModel = String(filters.model || '').trim();
+  const filterProject = String(filters.project || '').trim();
+  const filterTier = String(filters.tier || '').trim().toLowerCase();
+
+  const matchesTier = (r) => !filterTier || filterTier === 'all' || r.tier === filterTier;
+  const matchesPool = (r) => !filterPool || recordPoolLabel(r) === filterPool;
+  const matchesModel = (r) => !filterModel || r.model === filterModel;
+  const matchesProject = (r) =>
+    !filterProject || r.projectKey === filterProject || r.projectName === filterProject;
+
+  const tierScopedRecords = baseRecords.filter(matchesTier);
+  const nonDateRecords = tierScopedRecords.filter(
+    (r) => matchesPool(r) && matchesModel(r) && matchesProject(r),
+  );
+  const rangeAllRecords = filterRecordsByRange(tierScopedRecords, ctx);
+  const poolScopeRecords = rangeAllRecords.filter((r) => matchesProject(r));
+  const modelScopeRecords = rangeAllRecords.filter((r) => matchesPool(r) && matchesProject(r));
+  const projectScopeRecords = rangeAllRecords.filter((r) => matchesPool(r) && matchesModel(r));
+  const matchedRangeRecords = filterRecordsByRange(nonDateRecords, ctx);
+
+  const includeAgy =
+    scope === 'all' &&
+    Boolean(agy?.available) &&
+    (!filterTier || filterTier === 'all') &&
+    (!filterPool || filterPool.startsWith('AGY'));
+
+  const agyHeatmapDays = includeAgy && Array.isArray(agy?.heatmap?.days) ? agy.heatmap.days : null;
+  const heatmapKeys =
+    scope === 'gpt'
+      ? ['gpt']
+      : scope === 'opc'
+        ? ['opc', 'opc-go', 'opc-zen']
+        : ALL_PLATFORM_KEYS;
+  const heatmap = buildHeatmapFromRecords(nonDateRecords, ctx, heatmapKeys, agyHeatmapDays);
+
+  const agyKpi = includeAgy ? cloneAgyKpi(agy) : null;
+  const acc = createKpiAccum();
+  for (const r of matchedRangeRecords) addRecordToAccum(acc, r);
+  if (agyKpi) addKpiToAccum(acc, agyKpi);
+  const baseKpi = finalizeKpi(acc);
+
+  const convRootSet = new Set();
+  const subConvSet = new Set();
+  const projKeySet = new Set();
+  const dailyRangeTotals = new Map();
+  const addToDay = (date, { weighted, totalTokens, netTokens, calls = 1, costUsd }) => {
+    let day = dailyRangeTotals.get(date);
+    if (!day) {
+      day = { date, weighted: 0, total: 0, billable: 0, calls: 0, costUsd: 0 };
+      dailyRangeTotals.set(date, day);
+    }
+    day.weighted += nonNeg(weighted);
+    day.total += nonNeg(totalTokens);
+    day.billable += nonNeg(netTokens);
+    day.calls += nonNeg(calls);
+    day.costUsd = roundCost(day.costUsd + nonNeg(costUsd));
+  };
+
+  for (const r of matchedRangeRecords) {
+    if (r.isRangeAggregate) continue;
+    const root = r.parentId || r.sessionId;
+    convRootSet.add(`${r.platform || r.tier}:${root}`);
+    if (r.isSubagent) subConvSet.add(`${r.platform || r.tier}:${r.sessionId}`);
+    if (r.projectKey && r.projectName !== UNKNOWN_PROJECT) {
+      projKeySet.add(r.projectKey);
+    }
+    const date = toGmt8DateKey(r.ts);
+    if (date) addToDay(date, r);
+  }
+
+  if (includeAgy) {
+    for (const day of agy.daily) {
+      if (ctx.inRangeDateKey(day.date)) addToDay(day.date, day);
+    }
+    for (const project of agy.projects) {
+      if (matchesProject(project) && project.projectName !== UNKNOWN_PROJECT &&
+          (project.calls > 0 || project.totalTokens > 0 || project.weighted > 0 || project.conversations > 0)) {
+        projKeySet.add(project.projectKey);
+      }
+    }
+  }
+
+  const peakByMetric = { weighted: null, total: null, billable: null, calls: null };
+  const peakMetrics = Object.keys(peakByMetric);
+  let earliestDateKey = null;
+  for (const day of dailyRangeTotals.values()) {
+    if (!earliestDateKey || day.date < earliestDateKey) earliestDateKey = day.date;
+    for (const metric of peakMetrics) {
+      const peak = peakByMetric[metric];
+      if (!peak || day[metric] > peak[metric] || (day[metric] === peak[metric] && day.total > peak.total)) {
+        peakByMetric[metric] = day;
+      }
+    }
+  }
+
+  // Compute streak over the 26w daily array
+  const activeAnyDaySet = new Set(
+    heatmap.days.filter((d) => d.calls > 0 || d.total > 0 || d.weighted > 0).map((d) => d.date),
+  );
+  let streakDays = 0;
+  let cursorKey = activeAnyDaySet.has(ctx.todayKey) ? ctx.todayKey : addDaysToKey(ctx.todayKey, -1);
+  while (streakDays < 365 && activeAnyDaySet.has(cursorKey)) {
+    streakDays += 1;
+    cursorKey = addDaysToKey(cursorKey, -1);
+  }
+  if (includeAgy && agy?.kpi?.streakDays > streakDays) {
+    streakDays = agy.kpi.streakDays;
+  }
+
+  const activeDays = Math.max(dailyRangeTotals.size, includeAgy && !ctx.hasDateFilter ? nonNeg(agy.kpi.activeDays) : 0);
+  const historyDays = earliestDateKey
+    ? (dateKeyToStartMs(ctx.todayKey) - dateKeyToStartMs(earliestDateKey)) / DAY_MS + 1
+    : 1;
+  const windowDays = ctx.hasDateFilter
+    ? ctx.selectedDates.length
+    : ctx.span || Math.max(activeDays, historyDays, 1);
+
+  const pools = buildViewPools(poolScopeRecords, includeAgy ? agy?.pools || [] : []);
+  const models = buildModelRanking(modelScopeRecords, includeAgy ? agy?.models || [] : []);
+  const scenarios = buildViewScenarios(matchedRangeRecords, includeAgy ? agy?.scenarios || [] : []);
+  const projects = buildViewProjects(projectScopeRecords, includeAgy ? agy?.projects || [] : []);
+  const topConversations = buildViewConversations(
+    matchedRangeRecords,
+    includeAgy ? agy?.topConversations || [] : [],
+  );
+
+  const conversationsCount =
+    convRootSet.size + (includeAgy ? nonNeg(agy?.kpi?.conversations) : 0);
+  const subagentConversationsCount =
+    subConvSet.size + (includeAgy ? nonNeg(agy?.kpi?.subagentConversations) : 0);
+
+  return {
+    scope,
+    range: ctx.range,
+    filters: {
+      dates: ctx.selectedDates,
+      pool: filterPool || null,
+      model: filterModel || null,
+      project: filterProject || null,
+      tier: filterTier || null,
+    },
+    kpi: {
+      weighted: baseKpi.weighted,
+      total: baseKpi.total,
+      billable: baseKpi.billable,
+      totalTokens: baseKpi.totalTokens,
+      netTokens: baseKpi.netTokens,
+      calls: baseKpi.calls,
+      inputTokens: baseKpi.input,
+      cacheReadTokens: baseKpi.cacheRead,
+      cacheWriteTokens: baseKpi.cacheWrite,
+      outputTokens: baseKpi.billableOutput,
+      thinkingTokens: baseKpi.reasoning,
+      costUsd: baseKpi.costUsd,
+      cacheHitRate: baseKpi.cacheHitRate,
+      activeDays,
+      windowDays,
+      streakDays,
+      peakDay: peakByMetric.weighted,
+      peakByMetric,
+      conversations: conversationsCount,
+      subagentConversations: subagentConversationsCount,
+      projectCount: projKeySet.size,
+    },
+    daily: heatmap.days,
+    heatmap,
+    pools,
+    models,
+    scenarios,
+    projects,
+    topConversations,
+  };
+}
+
+export async function collectHubTokenAnalytics({
+  codexDir,
+  dataDir,
+  openCodeDbPath,
+  embedManager,
+  execImpl,
+  range,
+  scope,
+  dates,
+  pool,
+  model,
+  project,
+  tier,
+  force,
+  nowMs,
+} = {}) {
+  const scopeNorm = normalizeTokenScope(scope);
+  const ctx = buildRangeContext(range, nowMs, dates);
+  const now = ctx.now;
+
+  const [codex, opc, agy] = await Promise.all([
+    scopeNorm !== 'opc'
+      ? Promise.resolve().then(() => collectCodexTokenAnalytics({ codexDir, dataDir, nowMs: now }))
+      : null,
+    scopeNorm !== 'gpt'
+      ? collectOpenCodeTokenAnalytics({ openCodeDbPath, execImpl, range: ctx.range, nowMs: now })
+      : null,
+    scopeNorm === 'all'
+      ? probeAgyTokenAnalytics({ embedManager, range: ctx.range, dates: ctx.selectedDates, pool, model, project, force, nowMs: now })
+      : null,
+  ]);
+
+  const gptAllRecords = Array.isArray(codex?.records) ? codex.records : [];
+  const opcAllRecords = Array.isArray(opc?.records) ? opc.records : [];
+  const allRecords = [...gptAllRecords, ...opcAllRecords];
+
+  const gptRangeRecords = filterRecordsByRange(gptAllRecords, ctx);
+  const opcRangeRecords = filterRecordsByRange(opcAllRecords, ctx);
+  const extRangeRecords = [...gptRangeRecords, ...opcRangeRecords];
+
+  const agyKpi = cloneAgyKpi(agy);
+  const gptKpi = aggregateRecords(gptRangeRecords);
+  const opcKpi = aggregateRecords(opcRangeRecords);
+  const extAccum = createKpiAccum();
+  for (const record of extRangeRecords) addRecordToAccum(extAccum, record);
+  const extKpi = finalizeKpi(extAccum);
+  const summaryAccum = createKpiAccum();
+  for (const record of extRangeRecords) addRecordToAccum(summaryAccum, record);
+  addKpiToAccum(summaryAccum, agyKpi);
+  const summaryKpi = finalizeKpi(summaryAccum);
+
+  const goRecords = opcRangeRecords.filter((r) => r.tier === 'opc-go');
+  const zenRecords = opcRangeRecords.filter((r) => r.tier === 'opc-zen');
+  const goKpi = aggregateRecords(goRecords);
+  const zenKpi = aggregateRecords(zenRecords);
+
+  const tiers = {
+    'opc-go': {
+      platform: 'opc',
+      tier: 'opc-go',
+      label: PLATFORM_LABELS['opc-go'],
+      ...goKpi,
+    },
+    'opc-zen': {
+      platform: 'opc',
+      tier: 'opc-zen',
+      label: PLATFORM_LABELS['opc-zen'],
+      ...zenKpi,
+    },
+  };
+
+  const opcSplit = {
+    totalTokens: opcKpi.totalTokens,
+    netTokens: opcKpi.netTokens,
+    calls: opcKpi.calls,
+    costUsd: opcKpi.costUsd,
+    cacheHitRate: opcKpi.cacheHitRate,
+    go: {
+      tier: 'opc-go',
+      label: PLATFORM_LABELS['opc-go'],
+      ...goKpi,
+    },
+    zen: {
+      tier: 'opc-zen',
+      label: PLATFORM_LABELS['opc-zen'],
+      ...zenKpi,
+    },
+  };
+
+  const agyHeatmapDays = Array.isArray(agy?.heatmap?.days) ? agy.heatmap.days : [];
+  const summaryHeatmap = buildHeatmapFromRecords(
+    allRecords,
+    ctx,
+    ALL_PLATFORM_KEYS,
+    agyHeatmapDays,
+  );
+  const extHeatmap = buildHeatmapFromRecords(allRecords, ctx, EXT_PLATFORM_KEYS, null);
+
+  const summaryModels = buildModelRanking(extRangeRecords, agy?.models || []);
+  const extModels = buildModelRanking(extRangeRecords, []);
+  const summaryProjects = buildProjectRanking(extRangeRecords, agy?.projects || []);
+  const extProjects = buildProjectRanking(extRangeRecords, []);
+  const recentSessions = buildRecentSessions(extRangeRecords);
+
+  const summaryPlatforms = {
+    agy: withLabel('agy', agyKpi),
+    gpt: withLabel('gpt', gptKpi),
+    opc: withLabel('opc', opcKpi),
+  };
+  const extPlatforms = {
+    gpt: withLabel('gpt', gptKpi),
+    opc: withLabel('opc', opcKpi),
+  };
+
+  const view = buildTokenView({
+    scope: scopeNorm,
+    ctx,
+    filters: { dates: ctx.selectedDates, pool, model, project, tier },
+    gptAllRecords,
+    opcAllRecords,
+    agy,
+  });
+
+  return {
+    ok: true,
+    scope: scopeNorm,
+    range: ctx.range,
+    generatedAt: safeToIso(now) || new Date().toISOString(),
+    timezone: 'GMT+8',
+    sources: {
+      agy: {
+        available: Boolean(agy?.available),
+        source: agy?.source || 'unavailable',
+        reason: agy?.reason ?? null,
+        message: agy?.message ?? null,
+      },
+      gpt: {
+        available: Boolean(codex?.available),
+        source: codex?.source || 'codex',
+        reason: codex?.reason ?? null,
+        parsedFiles: codex?.parsedFiles ?? 0,
+        cacheHits: codex?.cacheHits ?? 0,
+        filesScanned: codex?.filesScanned ?? 0,
+        cachePersisted: Boolean(codex?.cachePersisted),
+      },
+      opc: {
+        available: Boolean(opc?.available),
+        source: opc?.source || 'unavailable',
+        reason: opc?.reason ?? null,
+        message: opc?.message ?? null,
+      },
+    },
+    view,
+    summary: {
+      kpi: summaryKpi,
+      platforms: summaryPlatforms,
+      tiers,
+      heatmap: summaryHeatmap,
+      models: summaryModels,
+      projects: summaryProjects,
+    },
+    ext: {
+      kpi: extKpi,
+      platforms: extPlatforms,
+      tiers,
+      opcSplit,
+      heatmap: extHeatmap,
+      models: extModels,
+      projects: extProjects,
+      recentSessions,
+    },
+  };
+}

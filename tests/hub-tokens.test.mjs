@@ -1,0 +1,612 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+
+import { createQuotaServer, startQuotaSidecar } from '../sidecar/server.mjs';
+
+const HOUR = 3600 * 1000;
+const DAY = 24 * HOUR;
+const NOW = Date.parse('2026-12-15T12:00:00.000Z'); // 2026-12-15 20:00 GMT+8
+const TODAY_KEY = '2026-12-15';
+const FAKE_KEY = 'sk-hub-tokens-secret-must-not-leak';
+
+function jsonl(entries) {
+  return entries.map((e) => JSON.stringify(e)).join('\n') + '\n';
+}
+
+async function startStubHttpServer(t, handler) {
+  const server = http.createServer(handler);
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const { port } = server.address();
+  return { server, baseUrl: `http://127.0.0.1:${port}` };
+}
+
+function buildTestOpenCodeDb(dbPath) {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, title TEXT);
+      CREATE TABLE session_message (
+        id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT
+      );
+      CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT);
+      CREATE TABLE message (
+        id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT
+      );
+    `);
+
+    db.prepare('INSERT INTO session_v2 (id, directory, title) VALUES (?, ?, ?)').run(
+      'opc-ses-v2',
+      'D:\\Work\\hub-v2',
+      'V2 Work',
+    );
+    db.prepare('INSERT INTO session (id, directory, title) VALUES (?, ?, ?)').run(
+      'opc-ses-v1',
+      'D:\\Work\\hub-v1',
+      'V1 Work',
+    );
+
+    const insV2 = db.prepare(
+      'INSERT INTO session_message (id, session_id, type, time_created, data) VALUES (?, ?, ?, ?, ?)',
+    );
+    const insV1 = db.prepare(
+      'INSERT INTO message (id, session_id, time_created, data) VALUES (?, ?, ?, ?)',
+    );
+
+    // Today: OPC · Zen
+    insV2.run(
+      'msg-zen-today',
+      'opc-ses-v2',
+      'assistant',
+      Date.parse('2026-12-15T06:00:00.000Z'),
+      JSON.stringify({
+        model: { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' },
+        tokens: { input: 200, output: 50, reasoning: 20, cache: { read: 700, write: 100 } },
+        cost: 0,
+      }),
+    );
+
+    // 5 days ago: OPC · Go
+    insV2.run(
+      'msg-go-5d',
+      'opc-ses-v2',
+      'assistant',
+      Date.parse('2026-12-10T06:00:00.000Z'),
+      JSON.stringify({
+        model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash' },
+        tokens: { input: 300, output: 100, reasoning: 40, cache: { read: 1200, write: 0 } },
+        cost: 0,
+      }),
+    );
+
+    // 45 days ago (in 90d, out of 30d): OPC · Go in v1 table
+    insV1.run(
+      'msg-go-45d',
+      'opc-ses-v1',
+      Date.parse('2026-10-31T06:00:00.000Z'),
+      JSON.stringify({
+        role: 'assistant',
+        providerID: 'opencode-go',
+        modelID: 'deepseek-v4-flash',
+        tokens: { input: 400, output: 80, reasoning: 0, cache: { read: 800, write: 0 } },
+        cost: 0.02,
+      }),
+    );
+
+    // 120 days ago (only in all): OPC · Zen in v1 table
+    insV1.run(
+      'msg-zen-120d',
+      'opc-ses-v1',
+      Date.parse('2026-08-17T06:00:00.000Z'),
+      JSON.stringify({
+        role: 'assistant',
+        providerID: 'opencode-zen',
+        modelID: 'deepseek-v4.1-flash-free',
+        tokens: { input: 500, output: 120, reasoning: 0, cache: { read: 500, write: 0 } },
+        cost: 0,
+      }),
+    );
+
+    // MiniMax rows in BOTH v2 and v1 MUST BE STRICTLY EXCLUDED.
+    insV2.run(
+      'msg-minimax-v2',
+      'opc-ses-v2',
+      'assistant',
+      Date.parse('2026-12-15T07:00:00.000Z'),
+      JSON.stringify({
+        model: { providerID: 'minimax-cn-coding-plan', id: 'MiniMax-M3' },
+        tokens: { input: 90000, output: 9000, reasoning: 0, cache: { read: 0, write: 0 } },
+        cost: 5.5,
+      }),
+    );
+    insV1.run(
+      'msg-minimax-v1',
+      'opc-ses-v1',
+      Date.parse('2026-12-14T07:00:00.000Z'),
+      JSON.stringify({
+        role: 'assistant',
+        providerID: 'minimax',
+        modelID: 'MiniMax-M2.7',
+        tokens: { input: 80000, output: 8000, reasoning: 0, cache: { read: 0, write: 0 } },
+        cost: 4.5,
+      }),
+    );
+  } finally {
+    db.close();
+  }
+}
+
+function buildTestCodexDir(codexDir) {
+  const writeSession = (rel, entries) => {
+    const full = path.join(codexDir, 'sessions', rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, jsonl(entries), 'utf8');
+  };
+
+  // Today: has both token_usage_record AND event_msg:token_count (must not double count)
+  writeSession('2026/12/today.jsonl', [
+    { timestamp: '2026-12-15T01:00:00.000Z', type: 'session_meta', payload: { id: 'gpt-today', cwd: 'C:\\repo\\alpha' } },
+    {
+      timestamp: '2026-12-15T01:05:00.000Z',
+      type: 'token_usage_record',
+      payload: {
+        model: 'gpt-6.3-astra',
+        usage: {
+          input_tokens: 1000,
+          cached_input_tokens: 600,
+          cache_write_input_tokens: 0,
+          output_tokens: 100,
+          reasoning_output_tokens: 20,
+          total_tokens: 1100,
+        },
+      },
+    },
+    {
+      timestamp: '2026-12-15T01:05:01.000Z',
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        info: {
+          last_token_usage: {
+            input_tokens: 999999,
+            cached_input_tokens: 0,
+            output_tokens: 999999,
+            total_tokens: 1999998,
+          },
+        },
+      },
+    },
+  ]);
+
+  // 20 days ago (in 30d, out of 7d)
+  writeSession('2026/11/20d.jsonl', [
+    { timestamp: '2026-11-25T10:00:00.000Z', type: 'session_meta', payload: { id: 'gpt-20d', cwd: 'C:\\repo\\beta' } },
+    {
+      timestamp: '2026-11-25T10:02:00.000Z',
+      type: 'token_usage_record',
+      payload: {
+        model: 'gpt-6.2-sol',
+        usage: {
+          input_tokens: 500,
+          cached_input_tokens: 200,
+          cache_write_input_tokens: 50,
+          output_tokens: 150,
+          reasoning_output_tokens: 30,
+          total_tokens: 650,
+        },
+      },
+    },
+  ]);
+}
+
+async function createTokensHarness(t, opts = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eqb-hub-tok-'));
+  t.after(() => {
+    try {
+      fs.rmSync(root, { recursive: true, force: true });
+    } catch {}
+  });
+  const dataDir = path.join(root, 'data');
+  const codexDir = path.join(root, 'codex-secret-root');
+  const dbPath = opts.missingDb
+    ? path.join(root, 'missing-opencode.db')
+    : path.join(root, 'opencode-secret.db');
+
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dataDir, 'secrets.local.json'),
+    JSON.stringify({ opencodeGoApiKey: FAKE_KEY }),
+    'utf8',
+  );
+
+  buildTestCodexDir(codexDir);
+  if (opts.corruptDb) {
+    fs.writeFileSync(dbPath, 'not a sqlite file', 'utf8');
+  } else if (!opts.missingDb) {
+    buildTestOpenCodeDb(dbPath);
+  }
+
+  const agyRequests = [];
+  let embedBackends;
+  if (opts.agyUnavailable) {
+    embedBackends = { token: false };
+  } else {
+    const stub = await startStubHttpServer(t, (req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      agyRequests.push(url.pathname + url.search);
+      if (url.pathname === '/api/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (url.pathname === '/api/analytics') {
+        const range = url.searchParams.get('range') || '30d';
+        const scale = range === 'today' ? 1 : range === '7d' ? 2 : range === '30d' ? 3 : 4;
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            range,
+            kpi: {
+              totalTokens: 1000 * scale,
+              inputTokens: 200 * scale,
+              cacheReadTokens: 700 * scale,
+              outputTokens: 100 * scale,
+              thinkingTokens: 40 * scale,
+              billableTokens: 300 * scale,
+              costUsd: 0.25 * scale,
+              calls: 5 * scale,
+              cacheHitRate: 700 / 900,
+            },
+            heatmap: [
+              {
+                date: TODAY_KEY,
+                total: 1000,
+                billable: 300,
+                input: 200,
+                cacheRead: 700,
+                output: 100,
+                thinking: 40,
+                calls: 5,
+                costUsd: 0.25,
+              },
+            ],
+            models: [
+              {
+                model: 'Gemini 4 Neon (High)',
+                total: 1000 * scale,
+                billable: 300 * scale,
+                input: 200 * scale,
+                cacheRead: 700 * scale,
+                output: 100 * scale,
+                thinking: 40 * scale,
+                calls: 5 * scale,
+                costUsd: 0.25 * scale,
+              },
+            ],
+            projects: [
+              {
+                key: 'external-quota-bar',
+                name: 'external-quota-bar',
+                total: 1000 * scale,
+                billable: 300 * scale,
+                input: 200 * scale,
+                cacheRead: 700 * scale,
+                output: 100 * scale,
+                thinking: 40 * scale,
+                calls: 5 * scale,
+                costUsd: 0.25 * scale,
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+    });
+    embedBackends = { token: { baseUrl: stub.baseUrl } };
+  }
+
+  return { root, dataDir, codexDir, dbPath, embedBackends, agyRequests };
+}
+
+test('GET /api/hub/tokens aggregates AGY, Codex incremental cache, and OpenCode Go/Zen SQLite with zero MiniMax', async (t) => {
+  const h = await createTokensHarness(t);
+  const server = createQuotaServer({
+    port: 0,
+    dataDir: h.dataDir,
+    codexDir: h.codexDir,
+    openCodeDbPath: h.dbPath,
+    embedBackends: h.embedBackends,
+    nowFn: () => NOW,
+    cacheTtlMs: 60000,
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  // 1. Default 30d request: parses Codex logs cleanly (no cache hits yet)
+  const r30 = await fetch(`${baseUrl}/api/hub/tokens?range=30d`).then((r) => r.json());
+  assert.equal(r30.ok, true);
+  assert.equal(r30.range, '30d');
+  assert.equal(r30.timezone, 'GMT+8');
+  assert.equal(r30.sources.agy.available, true);
+  assert.equal(r30.sources.gpt.available, true);
+  assert.equal(r30.sources.gpt.parsedFiles, 2);
+  assert.equal(r30.sources.gpt.cacheHits, 0);
+  assert.equal(r30.sources.opc.available, true);
+  assert.equal(r30.sources.opc.source, 'sqlite');
+
+  // Assert zero MiniMax & zero secrets/raw root paths anywhere in payload
+  const raw30 = JSON.stringify(r30);
+  assert.equal(raw30.toLowerCase().includes('minimax'), false);
+  assert.equal(raw30.includes(FAKE_KEY), false);
+  assert.equal(raw30.includes(h.root), false);
+
+  // Verify 30d numbers:
+  // AGY (scale=3): total=3000, net=900, calls=15
+  // GPT (today + 20d): (400+600+100=1100, net=400+100=500) + (250+200+50+150=650, net=250+150=400) => total=1750, net=900, calls=2
+  // OPC (today zen + 5d go): zen(200+700+100+50+20=1070, net=270) + go(300+1200+100+40=1640, net=440) => opc total=2710, net=710, calls=2
+  assert.equal(r30.summary.platforms.agy.totalTokens, 3000);
+  assert.equal(r30.summary.platforms.agy.netTokens, 900);
+  assert.equal(r30.summary.platforms.gpt.totalTokens, 1750);
+  assert.equal(r30.summary.platforms.gpt.netTokens, 900);
+  assert.equal(r30.summary.platforms.opc.totalTokens, 2710);
+  assert.equal(r30.summary.platforms.opc.netTokens, 710);
+  assert.equal(r30.ext.opcSplit.go.totalTokens, 1640);
+  assert.equal(r30.ext.opcSplit.zen.totalTokens, 1070);
+  assert.equal(r30.ext.opcSplit.totalTokens, 2710);
+  assert.equal(r30.summary.kpi.totalTokens, 3000 + 1750 + 2710);
+  assert.equal(r30.summary.kpi.netTokens, 900 + 900 + 710);
+  assert.equal(r30.ext.kpi.totalTokens, 1750 + 2710);
+  assert.equal(r30.ext.kpi.netTokens, 900 + 710);
+  assert.ok(r30.summary.kpi.cacheHitRate >= 0 && r30.summary.kpi.cacheHitRate <= 1);
+  assert.ok(r30.ext.kpi.cacheHitRate >= 0 && r30.ext.kpi.cacheHitRate <= 1);
+  assert.equal(r30.summary.heatmap.weeks, 26);
+  assert.equal(r30.summary.heatmap.days.length, 182);
+  assert.equal(r30.ext.recentSessions.length, 4);
+  assert.equal(r30.ext.recentSessions.some((s) => s.sessionId === 'opc-ses-v2' && s.tier === 'opc-go' && s.totalTokens === 1640), true);
+  assert.equal(r30.ext.recentSessions.some((s) => s.sessionId === 'opc-ses-v2' && s.tier === 'opc-zen' && s.totalTokens === 1070), true);
+
+  // 2. Second request with force=1 bypasses route cache & verifies Codex on-disk incremental index cache hits!
+  const r30Force = await fetch(`${baseUrl}/api/hub/tokens?range=30d&force=1`).then((r) => r.json());
+  assert.equal(r30Force.sources.gpt.parsedFiles, 0);
+  assert.equal(r30Force.sources.gpt.cacheHits, 2);
+
+  // 3. Monotonic time-range checks across today / 7d / 30d / 90d / all
+  const rToday = await fetch(`${baseUrl}/api/hub/tokens?range=today`).then((r) => r.json());
+  const r7 = await fetch(`${baseUrl}/api/hub/tokens?range=7d`).then((r) => r.json());
+  const r90 = await fetch(`${baseUrl}/api/hub/tokens?range=90d`).then((r) => r.json());
+  const rAll = await fetch(`${baseUrl}/api/hub/tokens?range=all`).then((r) => r.json());
+
+  assert.equal(rToday.ext.kpi.totalTokens, 1100 + 1070);
+  assert.equal(r7.ext.kpi.totalTokens, 1100 + 1070 + 1640);
+  assert.equal(r90.ext.opcSplit.go.totalTokens, 1640 + 1280);
+  assert.equal(rAll.ext.opcSplit.zen.totalTokens, 1070 + 1120);
+  assert.ok(h.agyRequests.some((u) => u.includes('range=all&days=0')));
+
+  assert.ok(rToday.summary.kpi.totalTokens <= r7.summary.kpi.totalTokens);
+  assert.ok(r7.summary.kpi.totalTokens <= r30.summary.kpi.totalTokens);
+  assert.ok(r30.summary.kpi.totalTokens <= r90.summary.kpi.totalTokens);
+  assert.ok(r90.summary.kpi.totalTokens <= rAll.summary.kpi.totalTokens);
+  assert.equal(JSON.stringify(rAll).toLowerCase().includes('minimax'), false);
+});
+
+test('GET /api/hub/tokens degrades gracefully when AGY proxy is unavailable or OpenCode DB falls back to CLI', async (t) => {
+  const h = await createTokensHarness(t, { agyUnavailable: true, corruptDb: true });
+  const server = createQuotaServer({
+    port: 0,
+    dataDir: h.dataDir,
+    codexDir: h.codexDir,
+    openCodeDbPath: h.dbPath,
+    embedBackends: h.embedBackends,
+    nowFn: () => NOW,
+    execImpl: () =>
+      JSON.stringify({
+        models: [
+          {
+            model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash' },
+            steps: 5,
+            tokens: { input: 100, output: 20, reasoning: 10, cache: { read: 500, write: 0 } },
+            cost: 0,
+          },
+          {
+            model: { providerID: 'minimax', id: 'MiniMax-M3' },
+            steps: 99,
+            tokens: { input: 99999, output: 9999, reasoning: 0, cache: { read: 0, write: 0 } },
+            cost: 10,
+          },
+        ],
+      }),
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const { port } = server.address();
+
+  const res = await fetch(`http://127.0.0.1:${port}/api/hub/tokens?range=30d`);
+  assert.equal(res.status, 200);
+  const cliHub = await res.json();
+  assert.equal(cliHub.ok, true);
+  assert.equal(cliHub.sources.agy.available, false);
+  assert.equal(cliHub.sources.opc.available, true);
+  assert.equal(cliHub.sources.opc.source, 'cli');
+  assert.equal(cliHub.ext.opcSplit.go.totalTokens, 630);
+  assert.equal(cliHub.ext.opcSplit.zen.totalTokens, 0);
+  assert.equal(cliHub.ext.heatmap.days[181].byPlatform.opc.totalTokens, 0);
+  assert.equal(cliHub.ext.recentSessions.some((s) => s.sessionId === 'cli-stats'), false);
+  assert.equal(JSON.stringify(cliHub).toLowerCase().includes('minimax'), false);
+  assert.equal(JSON.stringify(cliHub).includes(FAKE_KEY), false);
+});
+
+test('GET /api/hub/tokens skips unselected sources and keeps the response shape', async (t) => {
+  const h = await createTokensHarness(t, { missingDb: true });
+  let cliCalls = 0;
+  const server = createQuotaServer({
+    port: 0,
+    dataDir: h.dataDir,
+    codexDir: h.codexDir,
+    openCodeDbPath: h.dbPath,
+    embedBackends: h.embedBackends,
+    nowFn: () => NOW,
+    execImpl: () => {
+      cliCalls += 1;
+      return '{"models":[{"providerID":"opencode-go","modelID":"deepseek","tokens":100,"calls":2}]}';
+    },
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}/api/hub/tokens?range=30d`;
+
+  const gpt = await fetch(`${url}&scope=gpt`).then((r) => r.json());
+  const opc = await fetch(`${url}&scope=opc`).then((r) => r.json());
+  for (const result of [gpt, opc]) {
+    assert.equal(result.ok, true);
+    assert.deepEqual(Object.keys(result.sources).sort(), ['agy', 'gpt', 'opc']);
+    assert.deepEqual(Object.keys(result.summary.platforms).sort(), ['agy', 'gpt', 'opc']);
+    assert.deepEqual(Object.keys(result.ext.platforms).sort(), ['gpt', 'opc']);
+    assert.equal(result.sources.agy.available, false);
+    assert.equal(result.summary.platforms.agy.totalTokens, 0);
+  }
+  assert.equal(gpt.sources.gpt.available, true);
+  assert.equal(gpt.sources.opc.available, false);
+  assert.equal(gpt.ext.platforms.opc.calls, 0);
+  assert.equal(opc.sources.opc.source, 'cli');
+  assert.equal(opc.sources.gpt.filesScanned, 0);
+  assert.equal(opc.sources.gpt.cacheHits, 0);
+  assert.equal(opc.ext.platforms.gpt.calls, 0);
+  assert.equal(opc.view.kpi.calls, 2);
+  assert.equal(cliCalls, 1);
+  assert.equal(h.agyRequests.some((url) => url.startsWith('/api/analytics')), false);
+});
+
+test('GET /api/hub/tokens invalidates range cache across GMT+8 midnight rollover', async (t) => {
+  const h = await createTokensHarness(t);
+  let clockMs = Date.parse('2026-12-15T15:59:50.000Z'); // 23:59:50 GMT+8 on 2026-12-15
+  const server = createQuotaServer({
+    port: 0,
+    dataDir: h.dataDir,
+    codexDir: h.codexDir,
+    openCodeDbPath: h.dbPath,
+    embedBackends: { token: false },
+    nowFn: () => clockMs,
+    cacheTtlMs: 60000,
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const { port } = server.address();
+
+  const beforeMidnight = await fetch(`http://127.0.0.1:${port}/api/hub/tokens?range=today`).then((r) => r.json());
+  assert.equal(beforeMidnight.ext.kpi.totalTokens, 1100 + 1070);
+
+  // Advance 20 seconds -> crosses GMT+8 midnight into 2026-12-16 (within 60s TTL!)
+  clockMs += 20 * 1000;
+  const afterMidnight = await fetch(`http://127.0.0.1:${port}/api/hub/tokens?range=today`).then((r) => r.json());
+  assert.equal(afterMidnight.ext.kpi.totalTokens, 0);
+  assert.equal(afterMidnight.summary.heatmap.days[181].date, '2026-12-16');
+});
+
+test('startQuotaSidecar registers /api/hub/tokens on SidecarApp and UI assets expose dual token views', async (t) => {
+  const h = await createTokensHarness(t);
+  const routes = [];
+  class FakeSidecarApp {
+    page() {}
+    api(route, handler, method = 'GET') {
+      routes.push({ route, handler, method });
+    }
+    async run() {}
+    async close() {}
+  }
+
+  const handle = await startQuotaSidecar({
+    port: 0,
+    dataDir: h.dataDir,
+    codexDir: h.codexDir,
+    openCodeDbPath: h.dbPath,
+    embedBackends: h.embedBackends,
+    nowFn: () => NOW,
+    sidecarSdk: {
+      SidecarApp: FakeSidecarApp,
+      Response: class FakeResponse {
+        constructor(body, init) {
+          this.body = body;
+          this.init = init;
+        }
+      },
+    },
+  });
+  t.after(() => handle.close());
+
+  const tokenRoute = routes.find((r) => r.route === '/api/hub/tokens' && r.method === 'GET');
+  assert.ok(tokenRoute, 'SidecarApp should register GET /api/hub/tokens');
+  const sdkPayload = await tokenRoute.handler({ range: '7d', force: '1' });
+  assert.equal(sdkPayload.ok, true);
+  assert.equal(sdkPayload.range, '7d');
+  assert.equal(sdkPayload.summary.platforms.agy.totalTokens, 2000);
+  assert.equal(sdkPayload.ext.opcSplit.go.totalTokens, 1640);
+  assert.equal(sdkPayload.ext.opcSplit.zen.totalTokens, 1070);
+  assert.equal(JSON.stringify(sdkPayload).toLowerCase().includes('minimax'), false);
+
+  const sdkOpc = await tokenRoute.handler({ scope: 'opc', range: '30d', force: '1' });
+  assert.equal(sdkOpc.ok, true);
+  assert.equal(sdkOpc.view?.scope, 'opc');
+  assert.equal(sdkOpc.view?.kpi?.totalTokens, 1640 + 1070);
+  assert.ok(Array.isArray(sdkOpc.view?.daily) && sdkOpc.view.daily.length === 182);
+  assert.ok(Array.isArray(sdkOpc.view?.pools));
+  assert.ok(Array.isArray(sdkOpc.view?.scenarios));
+  assert.ok(Array.isArray(sdkOpc.view?.projects));
+  assert.ok(Array.isArray(sdkOpc.view?.topConversations));
+  assert.equal(JSON.stringify(sdkOpc).toLowerCase().includes('minimax'), false);
+
+  const sdkGpt = await tokenRoute.handler({ scope: 'gpt', range: '30d' });
+  assert.equal(sdkGpt.ok, true);
+  assert.equal(sdkGpt.view?.scope, 'gpt');
+  assert.equal(sdkGpt.view?.kpi?.totalTokens, 1750);
+
+  const uiDir = path.resolve('sidecar/ui');
+  const html = fs.readFileSync(path.join(uiDir, 'index.html'), 'utf8');
+  const js = fs.readFileSync(path.join(uiDir, 'hub.js'), 'utf8');
+  const css = fs.readFileSync(path.join(uiDir, 'hub.css'), 'utf8');
+
+  for (const needle of [
+    '今天',
+    '7天',
+    '30天',
+    '90天',
+    '全部',
+    '等效成本',
+    '总 Token',
+    '净增消耗',
+    '调用次数',
+    '贡献网格',
+    '近 14 天',
+    '模型与配额池',
+    '场景分布',
+    '项目归属',
+    '会话与子 Agent',
+    'qh-ta-heatmap-grid',
+    'qh-ta-tab-panel',
+  ]) {
+    assert.ok(html.includes(needle), `index.html missing ${needle}`);
+  }
+  for (const needle of ['/api/hub/tokens', 'opc-go', 'opc-zen', 'taRenderDailyTrend', 'taRenderBreakdown', 'taFmtMetric']) {
+    assert.ok(js.includes(needle), `hub.js missing ${needle}`);
+  }
+  for (const selector of ['html.is-pane .ta-kpi-grid', '.ta-heatmap-grid', '.ta-bar-track', '.ta-pool-pill']) {
+    assert.ok(css.includes(selector), `hub.css missing ${selector}`);
+  }
+});

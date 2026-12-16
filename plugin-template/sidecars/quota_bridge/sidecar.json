@@ -1,0 +1,30 @@
+{
+  "display_name": "额度中枢",
+  "description": "Local loopback bridge serving GPT (Codex Plus) and OPC (OpenCode) quota data and reset cards.",
+  "command": "node",
+  "args": ["server.mjs"],
+  "env": {
+    "NODE_USE_ENV_PROXY": "1",
+    "EXT_QUOTA_PORT": "48321"
+  },
+  "restart_policy": "always",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "额度中枢",
+    "views": [
+      {
+        "path": "/global",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_SIDEBAR",
+        "title": "额度中枢"
+      },
+      {
+        "path": "/pane",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "额度中枢"
+      }
+    ]
+  }
+}

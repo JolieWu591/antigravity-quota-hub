@@ -1,0 +1,15 @@
+{
+  "name": "external-quota-bar",
+  "display_name": "额度中枢 (Quota Hub)",
+  "displayName": "额度中枢 (Quota Hub)",
+  "version": "1.0.0",
+  "logo": "assets/logo.svg",
+  "description": "Local read-only Antigravity Sidecar UI & zero-conflict bottom-left quota bar unifying AGY, GPT (Codex Plus), and OPC (OpenCode) quota pace, cache-drop diagnostics, reset monitor, and token analytics.",
+  "license": "MIT",
+  "author": {
+    "name": "JolieWu591",
+    "url": "https://github.com/JolieWu591"
+  },
+  "homepage": "https://github.com/JolieWu591/antigravity-quota-hub",
+  "repository": "https://github.com/JolieWu591/antigravity-quota-hub"
+}

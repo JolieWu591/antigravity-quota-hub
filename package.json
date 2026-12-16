@@ -1,0 +1,28 @@
+{
+  "name": "external-quota-bar",
+  "version": "1.0.0",
+  "description": "Antigravity Quota Hub & zero-conflict GPT (Codex Plus) + OPC (OpenCode) companion quota bar",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "install-plugin": "node install.mjs install",
+    "uninstall-plugin": "node install.mjs uninstall",
+    "status": "node install.mjs status",
+    "verify": "node install.mjs verify"
+  },
+  "keywords": [
+    "antigravity",
+    "sidecar",
+    "quota",
+    "codex",
+    "opencode",
+    "token-analytics"
+  ],
+  "author": "JolieWu591",
+  "license": "MIT",
+  "homepage": "https://github.com/JolieWu591/antigravity-quota-hub#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JolieWu591/antigravity-quota-hub.git"
+  }
+}

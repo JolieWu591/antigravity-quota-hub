@@ -1,0 +1,1376 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+
+import {
+  DEFAULT_DIAG_THRESHOLDS,
+  analyzeConversationCalls,
+  buildAgyPoolWindows,
+  buildQuotaSourceBadge,
+  calcBarFillPct,
+  classifyDropAdvice,
+  collectCodexDiagConversations,
+  collectOpenCodeDiagConversations,
+  computeQuotaPace,
+  estimateCacheWasteUsd,
+  estimateDiagCallCost,
+  fetchAgyDiagData,
+  fmtDurSec,
+  formatCodexPlanBadge,
+  formatQuotaForecast,
+  getDiagModelContextWindow,
+  normalizeDiagScope,
+  queryHubDiagnostics,
+  resolveDiagModelPricing,
+} from '../sidecar/lib/hub-diag.mjs';
+
+const NOW = Date.parse('2026-12-15T12:00:00.000Z');
+const NOW_SEC = Math.floor(NOW / 1000);
+const DAY = 86400;
+const FAKE_KEY = 'sk-hub-diag-secret-must-not-leak';
+
+function jsonl(entries) {
+  return entries.map((e) => JSON.stringify(e)).join('\n') + '\n';
+}
+
+function makeTmpRoot(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eqb-hub-diag-'));
+  t.after(() => {
+    try {
+      fs.rmSync(root, { recursive: true, force: true });
+    } catch {}
+  });
+  return root;
+}
+
+/* ------------------------------------------------------------------ */
+/* Pure math: computeQuotaPace / fmtDurSec / calcBarFillPct            */
+/* ------------------------------------------------------------------ */
+
+test('DEFAULT_DIAG_THRESHOLDS matches chuanban-diag', () => {
+  assert.deepEqual(DEFAULT_DIAG_THRESHOLDS, {
+    maxIntervalSec: 300,
+    minContextTok: 16000,
+    minCacheRate: 0.5,
+    maxDropPct: 0.3,
+  });
+});
+
+test('fmtDurSec formats minutes, hours, days in zh/en', () => {
+  assert.equal(fmtDurSec(30), '<1分钟');
+  assert.equal(fmtDurSec(30, true), '<1m');
+  assert.equal(fmtDurSec(90), '1分钟');
+  assert.equal(fmtDurSec(3600), '1h');
+  assert.equal(fmtDurSec(5400), '1h 30m');
+  assert.equal(fmtDurSec(90000), '1天 1h');
+  assert.equal(fmtDurSec(90000, true), '1d 1h');
+  assert.equal(fmtDurSec(86400 * 2), '2天');
+  assert.equal(fmtDurSec(null), '--');
+});
+
+test('computeQuotaPace: 5h healthy mid-window with marker at 50%', () => {
+  const p = computeQuotaPace({
+    remainingFraction: 0.8,
+    resetSec: NOW_SEC + 9000,
+    windowSec: 18000,
+    nowSec: NOW_SEC,
+  });
+  assert.equal(p.status, 'healthy');
+  assert.equal(p.level, 'ok');
+  assert.equal(p.markerPct, 50);
+  assert.equal(p.timeLeftSec, 9000);
+  assert.equal(p.elapsedSec, 9000);
+  assert.equal(p.usedPct, 20);
+  assert.equal(p.projectedAtResetPct, 60);
+  assert.equal(p.exhaustInSec, 36000);
+  assert.ok(p.safePerDayPct > 0);
+  assert.ok(p.safePerHourPct > 0);
+});
+
+test('computeQuotaPace: 5h exhaust crit flags early-by seconds', () => {
+  const p = computeQuotaPace({
+    remainingFraction: 0.2,
+    resetSec: NOW_SEC + 9000,
+    windowSec: 18000,
+    nowSec: NOW_SEC,
+  });
+  assert.equal(p.status, 'exhaust');
+  assert.equal(p.level, 'crit');
+  assert.equal(p.exhaustInSec, 2250);
+  assert.equal(p.earlyBySec, 6750);
+});
+
+test('computeQuotaPace: 5h exhaust warn when burn is fast but reserve is high', () => {
+  const p = computeQuotaPace({
+    remainingFraction: 0.9,
+    resetSec: NOW_SEC + 17100,
+    windowSec: 18000,
+    nowSec: NOW_SEC,
+  });
+  assert.equal(p.status, 'exhaust');
+  assert.equal(p.level, 'warn');
+  assert.equal(p.exhaustInSec, 8100);
+  assert.equal(p.earlyBySec, 9000);
+});
+
+test('computeQuotaPace: 7d healthy and weekly exhaust crit', () => {
+  const healthy = computeQuotaPace({
+    remainingFraction: 0.6,
+    resetSec: NOW_SEC + 302400,
+    windowSec: 604800,
+    nowSec: NOW_SEC,
+  });
+  assert.equal(healthy.status, 'healthy');
+  assert.equal(healthy.level, 'ok');
+  assert.equal(healthy.markerPct, 50);
+  assert.equal(healthy.projectedAtResetPct, 20);
+
+  const crit = computeQuotaPace({
+    remainingFraction: 0.05,
+    resetSec: NOW_SEC + 302400,
+    windowSec: 604800,
+    nowSec: NOW_SEC,
+  });
+  assert.equal(crit.status, 'exhaust');
+  assert.equal(crit.level, 'crit');
+});
+
+test('computeQuotaPace: 7d weekly warn inside the first 12h', () => {
+  const p = computeQuotaPace({
+    remainingFraction: 0.9,
+    resetSec: NOW_SEC + (604800 - 3600),
+    windowSec: 604800,
+    nowSec: NOW_SEC,
+  });
+  assert.equal(p.status, 'exhaust');
+  assert.equal(p.level, 'warn');
+  assert.equal(p.elapsedSec, 3600);
+});
+
+test('computeQuotaPace: 30d monthly healthy but warn when projected <10%', () => {
+  const p = computeQuotaPace({
+    remainingFraction: 0.5,
+    resetSec: NOW_SEC + 1296000,
+    windowSec: 2592000,
+    nowSec: NOW_SEC,
+  });
+  assert.equal(p.status, 'healthy');
+  assert.equal(p.level, 'warn');
+  assert.equal(p.projectedAtResetPct, 0);
+  assert.equal(p.markerPct, 50);
+});
+
+test('computeQuotaPace: idle / resetting / exhausted / early / blocked / unknown', () => {
+  const idle = computeQuotaPace({
+    remainingFraction: 1,
+    resetSec: 0,
+    windowSec: 18000,
+    nowSec: NOW_SEC,
+  });
+  assert.equal(idle.status, 'idle');
+  assert.equal(idle.level, 'muted');
+  assert.equal(idle.markerPct, null);
+
+  const resetting = computeQuotaPace({
+    remainingFraction: 1,
+    resetSec: NOW_SEC - 10,
+    windowSec: 18000,
+    nowSec: NOW_SEC,
+  });
+  assert.equal(resetting.status, 'resetting');
+  assert.equal(resetting.markerPct, 0);
+  assert.equal(resetting.projectedAtResetPct, 100);
+
+  const exhausted = computeQuotaPace({
+    remainingFraction: 0,
+    resetSec: NOW_SEC + 1000,
+    windowSec: 18000,
+    nowSec: NOW_SEC,
+  });
+  assert.equal(exhausted.status, 'exhausted');
+  assert.equal(exhausted.level, 'crit');
+  assert.equal(exhausted.markerPct, 5.6);
+  assert.equal(exhausted.earlyBySec, 1000);
+
+  const early = computeQuotaPace({
+    remainingFraction: 1,
+    resetSec: NOW_SEC + 17800,
+    windowSec: 18000,
+    nowSec: NOW_SEC,
+  });
+  assert.equal(early.status, 'early');
+  assert.equal(early.level, 'ok');
+
+  const blocked = computeQuotaPace({
+    remainingFraction: 0.5,
+    resetSec: NOW_SEC + 9000,
+    windowSec: 18000,
+    nowSec: NOW_SEC,
+    blockedByWeekly: true,
+  });
+  assert.equal(blocked.status, 'blocked_by_weekly');
+  assert.equal(blocked.level, 'muted');
+  assert.equal(blocked.markerPct, null);
+
+  const unknown = computeQuotaPace({ remainingFraction: Number.NaN, resetSec: 0 });
+  assert.equal(unknown.status, 'unknown');
+});
+
+test('formatQuotaForecast returns exact chuanban Chinese badges', () => {
+  const badge = (p, opts) => formatQuotaForecast(p, opts)?.badge;
+  const weeklyOpts = { isWeekly: true };
+
+  assert.equal(badge({ status: 'blocked_by_weekly' }, weeklyOpts), '暂不可用');
+  assert.equal(badge({ status: 'resetting' }, weeklyOpts), '即将重置');
+  assert.equal(badge({ status: 'idle' }, weeklyOpts), '未开始');
+  assert.equal(badge({ status: 'exhausted' }, weeklyOpts), '已用完');
+  assert.equal(badge({ status: 'early' }, weeklyOpts), '刚重置');
+  assert.equal(badge({ status: 'exhaust', level: 'warn', usedPct: 10, elapsedSec: 3600, safePerDayPct: 3 }, weeklyOpts), '近期消耗较快');
+  assert.equal(
+    badge(
+      { status: 'exhaust', level: 'crit', exhaustInSec: 1000, safePerDayPct: 5 },
+      weeklyOpts,
+    ),
+    '预计提前用完',
+  );
+  assert.equal(
+    badge({ status: 'exhaust', level: 'warn', exhaustInSec: 1000, earlyBySec: 200 }, { isWeekly: false }),
+    '消耗偏快',
+  );
+  assert.equal(
+    badge({ status: 'exhaust', level: 'crit', exhaustInSec: 1000, earlyBySec: 200 }, { isWeekly: false }),
+    '预计提前用完',
+  );
+  assert.equal(badge({ status: 'healthy', level: 'warn', projectedAtResetPct: 3 }, weeklyOpts), '余量偏紧');
+  assert.equal(badge({ status: 'healthy', level: 'ok', projectedAtResetPct: 60 }, weeklyOpts), '额度充裕');
+  assert.equal(badge({ status: 'healthy', level: 'ok', projectedAtResetPct: 60 }, { isWeekly: true, en: true }), 'Plenty');
+  assert.equal(formatQuotaForecast(null), null);
+  assert.equal(formatQuotaForecast({ status: 'unknown' }), null);
+});
+
+test('calcBarFillPct clamps to [0,2..100]', () => {
+  assert.equal(calcBarFillPct(0), 0);
+  assert.equal(calcBarFillPct(-5), 0);
+  assert.equal(calcBarFillPct(1), 2);
+  assert.equal(calcBarFillPct(50), 50);
+  assert.equal(calcBarFillPct(150), 100);
+  assert.equal(calcBarFillPct(Number.NaN), 0);
+});
+
+test('normalizeDiagScope accepts only all/gpt/opc', () => {
+  assert.equal(normalizeDiagScope('GPT'), 'gpt');
+  assert.equal(normalizeDiagScope('opc'), 'opc');
+  assert.equal(normalizeDiagScope('all'), 'all');
+  assert.equal(normalizeDiagScope('nope'), 'all');
+});
+
+/* ------------------------------------------------------------------ */
+/* Pricing & context windows                                           */
+/* ------------------------------------------------------------------ */
+
+test('resolveDiagModelPricing covers GPT, o3/o4, DeepSeek, fallback', () => {
+  assert.deepEqual(resolveDiagModelPricing('gpt-6.3-astra', 'GPT'), {
+    in: 1.25,
+    cache: 0.125,
+    out: 10,
+    approx: false,
+  });
+  assert.deepEqual(resolveDiagModelPricing('gpt-5.2', 'GPT'), {
+    in: 1.25,
+    cache: 0.125,
+    out: 10,
+    approx: false,
+  });
+  assert.deepEqual(resolveDiagModelPricing('o3-mini', 'GPT'), {
+    in: 2,
+    cache: 0.5,
+    out: 8,
+    approx: false,
+  });
+  assert.deepEqual(resolveDiagModelPricing('deepseek-v4.1-flash', 'OPC · Go'), {
+    in: 0.27,
+    cache: 0.07,
+    out: 1.1,
+    approx: false,
+  });
+  assert.deepEqual(resolveDiagModelPricing('claude-sonnet-5', 'Claude'), {
+    in: 1.0,
+    cache: 0.1,
+    out: 4.0,
+    approx: true,
+  });
+  assert.deepEqual(resolveDiagModelPricing('gemini-4-neon', 'Gemini'), {
+    in: 1.0,
+    cache: 0.1,
+    out: 4.0,
+    approx: true,
+  });
+});
+
+test('estimateDiagCallCost and estimateCacheWasteUsd match 1:1 math', () => {
+  const cost = estimateDiagCallCost({
+    inTok: 1_000_000,
+    cacheRead: 1_000_000,
+    outTok: 1_000_000,
+    model: 'gpt-6.3-astra',
+    pool: 'GPT',
+  });
+  assert.equal(cost.inCostUsd, 1.25);
+  assert.equal(cost.cacheCostUsd, 0.125);
+  assert.equal(cost.outCostUsd, 10);
+  assert.equal(cost.costUsd, 11.375);
+
+  assert.equal(estimateCacheWasteUsd(1_000_000, cost.rate), 1.125);
+  assert.equal(estimateCacheWasteUsd(0, cost.rate), 0);
+  assert.equal(estimateCacheWasteUsd(-1, cost.rate), 0);
+});
+
+test('getDiagModelContextWindow maps GPT/DeepSeek/Claude/Gemini/OSS and honors session meta', () => {
+  assert.equal(getDiagModelContextWindow('gpt-6.3-astra', 'GPT'), 400000);
+  assert.equal(getDiagModelContextWindow('gpt-6.3-astra', 'GPT', { context_window: 200000 }), 200000);
+  assert.equal(getDiagModelContextWindow('deepseek-v4.1-flash', 'OPC · Go'), 128000);
+  assert.equal(getDiagModelContextWindow('claude-sonnet-5', 'Claude'), 200000);
+  assert.equal(getDiagModelContextWindow('gemini-4-neon', 'Gemini'), 1000000);
+  assert.equal(getDiagModelContextWindow('gpt-oss-120b', 'Gemini'), 128000);
+  assert.equal(getDiagModelContextWindow('unknown-model', 'GPT'), 128000);
+});
+
+/* ------------------------------------------------------------------ */
+/* classifyDropAdvice                                                  */
+/* ------------------------------------------------------------------ */
+
+test('classifyDropAdvice returns the exact Chinese diagnostics for each case', () => {
+  for (const code of ['near_ttl', 'prefix_reset', 'ctx_shift', 'partial_invalidation']) {
+    const advice = classifyDropAdvice({ diagStatus: 'cache_drop', dropHintCode: code });
+    assert.ok(advice.length > 10, `advice for ${code}`);
+  }
+  assert.match(classifyDropAdvice({ diagStatus: 'cache_drop', dropHintCode: 'near_ttl' }), /缓存有效期/);
+  assert.match(classifyDropAdvice({ diagStatus: 'cache_drop', dropHintCode: 'prefix_reset' }), /前缀/);
+  assert.match(classifyDropAdvice({ diagStatus: 'cache_drop', dropHintCode: 'ctx_shift' }), /跳变/);
+  assert.match(classifyDropAdvice({ diagStatus: 'cache_drop', dropHintCode: 'partial_invalidation' }), /部分缓存前缀失效/);
+  assert.match(classifyDropAdvice({ diagReason: 'context_expansion' }), /并非真正掉缓存/);
+  assert.match(classifyDropAdvice({ kind: 'compaction' }), /上下文压缩步骤/);
+  assert.match(classifyDropAdvice({ diagStatus: 'post_compaction' }), /预期重置/);
+  assert.equal(classifyDropAdvice({ diagStatus: 'normal' }), '');
+  assert.equal(classifyDropAdvice(null), '');
+  assert.match(
+    classifyDropAdvice({ diagStatus: 'cache_drop', dropHintCode: 'near_ttl' }, true),
+    /prompt-cache TTL/,
+  );
+});
+
+/* ------------------------------------------------------------------ */
+/* analyzeConversationCalls                                            */
+/* ------------------------------------------------------------------ */
+
+function makeCall(overrides = {}) {
+  return {
+    kind: 'regular',
+    stepIdx: 0,
+    gIdx: 0,
+    ts: NOW_SEC,
+    model: 'gpt-6.3-astra',
+    pool: 'GPT',
+    inTok: 0,
+    cacheRead: 0,
+    outTok: 0,
+    reqId: 'r',
+    ...overrides,
+  };
+}
+
+test('analyzeConversationCalls flags cold_start, model_switch and normal flow', () => {
+  const cold = analyzeConversationCalls([
+    makeCall({ stepIdx: 0, ts: NOW_SEC - 100, inTok: 1000, cacheRead: 9000, reqId: 'a' }),
+  ]);
+  assert.equal(cold.length, 1);
+  assert.equal(cold[0].diagStatus, 'cold_start');
+  assert.equal(cold[0].ctxTok, 10000);
+  assert.equal(cold[0].cacheRate, 0.9);
+  assert.equal(cold[0].approxCost, false);
+  assert.equal(cold[0].adviceZh, '');
+
+  const switched = analyzeConversationCalls([
+    makeCall({ stepIdx: 0, ts: NOW_SEC - 100, model: 'gpt-6.3-astra', reqId: 'a' }),
+    makeCall({ stepIdx: 1, ts: NOW_SEC - 40, model: 'gpt-5.2', reqId: 'b' }),
+  ]);
+  assert.equal(switched[1].diagStatus, 'model_switch');
+});
+
+test('analyzeConversationCalls detects cache_drop with lostCacheTok/wasteUsd/advice', () => {
+  const analyzed = analyzeConversationCalls([
+    makeCall({ stepIdx: 0, ts: NOW_SEC - 120, inTok: 1000, cacheRead: 19000, reqId: 'a' }),
+    makeCall({ stepIdx: 1, ts: NOW_SEC - 60, inTok: 19000, cacheRead: 1000, reqId: 'b' }),
+  ]);
+  const drop = analyzed[1];
+  assert.equal(drop.diagStatus, 'cache_drop');
+  assert.equal(drop.diagReason, 'low_and_drop');
+  assert.equal(drop.dropHintCode, 'partial_invalidation');
+  assert.equal(drop.prevCacheRate, 0.95);
+  assert.equal(drop.lostCacheTok, 19000);
+  assert.ok(Math.abs(drop.wasteUsd - 0.021375) < 1e-9);
+  assert.match(drop.adviceZh, /部分缓存前缀失效/);
+  assert.equal(drop.deltaSec, 60);
+});
+
+test('analyzeConversationCalls hint codes: near_ttl / prefix_reset / ctx_shift', () => {
+  const nearTtl = analyzeConversationCalls([
+    makeCall({ stepIdx: 0, ts: NOW_SEC - 300, inTok: 1000, cacheRead: 19000, reqId: 'a' }),
+    makeCall({ stepIdx: 1, ts: NOW_SEC - 60, inTok: 19000, cacheRead: 1000, reqId: 'b' }),
+  ]);
+  assert.equal(nearTtl[1].dropHintCode, 'near_ttl');
+
+  const prefixReset = analyzeConversationCalls([
+    makeCall({ stepIdx: 0, ts: NOW_SEC - 120, inTok: 1000, cacheRead: 19000, reqId: 'a' }),
+    makeCall({ stepIdx: 1, ts: NOW_SEC - 60, inTok: 20000, cacheRead: 0, reqId: 'b' }),
+  ]);
+  assert.equal(prefixReset[1].dropHintCode, 'prefix_reset');
+
+  const ctxShift = analyzeConversationCalls([
+    makeCall({ stepIdx: 0, ts: NOW_SEC - 120, inTok: 2000, cacheRead: 38000, reqId: 'a' }),
+    makeCall({ stepIdx: 1, ts: NOW_SEC - 60, inTok: 19000, cacheRead: 1000, reqId: 'b' }),
+  ]);
+  assert.equal(ctxShift[1].dropHintCode, 'ctx_shift');
+});
+
+test('analyzeConversationCalls marks context_expansion when no cache tokens were lost', () => {
+  const analyzed = analyzeConversationCalls([
+    makeCall({ stepIdx: 0, ts: NOW_SEC - 120, inTok: 1000, cacheRead: 19000, reqId: 'a' }),
+    makeCall({ stepIdx: 1, ts: NOW_SEC - 60, inTok: 30000, cacheRead: 20000, reqId: 'b' }),
+  ]);
+  const item = analyzed[1];
+  assert.equal(item.diagStatus, 'normal');
+  assert.equal(item.diagReason, 'context_expansion');
+  assert.equal(item.lostCacheTok, 0);
+  assert.match(item.adviceZh, /并非真正掉缓存/);
+});
+
+test('analyzeConversationCalls handles compaction calls and post_compaction markers', () => {
+  const compaction = analyzeConversationCalls([
+    makeCall({ kind: 'compaction', stepIdx: 0, ts: NOW_SEC - 200, reqId: 'c' }),
+  ]);
+  assert.equal(compaction[0].kind, 'compaction');
+  assert.equal(compaction[0].diagStatus, 'compaction');
+  assert.match(compaction[0].adviceZh, /上下文压缩步骤/);
+
+  const analyzed = analyzeConversationCalls(
+    [
+      makeCall({ stepIdx: 0, ts: NOW_SEC - 200, inTok: 1000, cacheRead: 9000, reqId: 'a' }),
+      makeCall({ stepIdx: 2, ts: NOW_SEC - 100, inTok: 1000, cacheRead: 9000, reqId: 'b' }),
+    ],
+    [{ stepIdx: 1, ts: NOW_SEC - 150 }],
+  );
+  assert.equal(analyzed[0].diagStatus, 'cold_start');
+  assert.equal(analyzed[1].diagStatus, 'post_compaction');
+  assert.match(analyzed[1].adviceZh, /预期重置/);
+});
+
+test('analyzeConversationCalls honors explicit per-call costUsd (OpenCode billing)', () => {
+  const analyzed = analyzeConversationCalls([
+    makeCall({ stepIdx: 0, ts: NOW_SEC - 60, inTok: 400, cacheRead: 800, outTok: 80, costUsd: 0.02, reqId: 'a' }),
+  ]);
+  assert.equal(analyzed[0].costUsd, 0.02);
+  assert.equal(analyzed[0].inCostUsd + analyzed[0].cacheCostUsd + analyzed[0].outCostUsd, 0.02);
+});
+
+test('queryHubDiagnostics collects GPT Codex + OPC SQLite (zero MiniMax), builds scoped cards, pins cycles, and merges AGY cleanly', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { queryHubDiagnostics } = await import('../sidecar/lib/hub-diag.mjs');
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eqb-diag-int-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const codexDir = path.join(root, 'codex-secret-path');
+  const dataDir = path.join(root, 'data');
+  const dbPath = path.join(root, 'opencode.db');
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  const codexFile = path.join(codexDir, 'sessions', '2026', '12', 'session-1.jsonl');
+  fs.mkdirSync(path.dirname(codexFile), { recursive: true });
+  fs.writeFileSync(
+    codexFile,
+    [
+      {
+        timestamp: new Date((NOW_SEC - 2000) * 1000).toISOString(),
+        type: 'session_meta',
+        payload: { id: 'gpt-conv-1', cwd: 'C:\\secret-repo\\alpha-app', context_window: 272000 },
+      },
+      {
+        timestamp: new Date((NOW_SEC - 1995) * 1000).toISOString(),
+        type: 'event_msg',
+        payload: { type: 'user_message', message: '<environment_context>ignore</environment_context>\nFix cache drop in hub' },
+      },
+      {
+        timestamp: new Date((NOW_SEC - 1800) * 1000).toISOString(),
+        type: 'token_usage_record',
+        payload: {
+          model: 'gpt-6.3-astra',
+          usage: { input_tokens: 25000, cached_input_tokens: 20000, output_tokens: 400, reasoning_output_tokens: 100, total_tokens: 25500 },
+        },
+      },
+      {
+        timestamp: new Date((NOW_SEC - 1740) * 1000).toISOString(),
+        type: 'token_usage_record',
+        payload: {
+          model: 'gpt-6.3-astra',
+          usage: { input_tokens: 24000, cached_input_tokens: 0, output_tokens: 300, reasoning_output_tokens: 50, total_tokens: 24350 },
+        },
+      },
+    ].map((e) => JSON.stringify(e)).join('\n') + '\n',
+    'utf8',
+  );
+
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, title TEXT, parent_id TEXT);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+      CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT, parent_id TEXT);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?)').run('opc-s1', 'D:\\secret-work\\proj-opc', 'OPC Cache Diag', null);
+    db.prepare('INSERT INTO session VALUES (?, ?, ?, ?)').run('opc-sub', 'D:\\secret-work\\proj-opc', 'OPC Subagent', 'opc-s1');
+    const insV2 = db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)');
+    const insV1 = db.prepare('INSERT INTO message VALUES (?, ?, ?, ?)');
+    insV2.run('opc-m1', 'opc-s1', 'assistant', (NOW_SEC - 1200) * 1000, JSON.stringify({
+      model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash' },
+      tokens: { input: 2000, cache: { read: 28000, write: 0 }, output: 400, reasoning: 100 },
+      cost: 0.02,
+      time: { created: (NOW_SEC - 1205) * 1000, completed: (NOW_SEC - 1200) * 1000 },
+    }));
+    insV2.run('opc-m2', 'opc-s1', 'assistant', (NOW_SEC - 1140) * 1000, JSON.stringify({
+      model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash' },
+      tokens: { input: 29000, cache: { read: 0, write: 0 }, output: 300, reasoning: 50 },
+      cost: 0.05,
+      time: { created: (NOW_SEC - 1146) * 1000, completed: (NOW_SEC - 1140) * 1000 },
+    }));
+    insV1.run('opc-zen-1', 'opc-sub', (NOW_SEC - 600) * 1000, JSON.stringify({
+      role: 'assistant',
+      providerID: 'opencode',
+      modelID: 'deepseek-v4.1-flash-free',
+      tokens: { input: 1000, cache: { read: 4000, write: 0 }, output: 200, reasoning: 0 },
+      cost: 0,
+    }));
+    insV1.run('opc-mm-1', 'opc-sub', (NOW_SEC - 300) * 1000, JSON.stringify({
+      role: 'assistant',
+      providerID: 'minimax',
+      modelID: 'MiniMax-M4',
+      tokens: { input: 99999, cache: { read: 0, write: 0 }, output: 9999 },
+      cost: 9.99,
+    }));
+  } finally {
+    db.close();
+  }
+
+  const gptSnapshot = {
+    ok: true,
+    planType: 'plus',
+    rem5h: 15,
+    reset5hAt: new Date((NOW_SEC + 7200) * 1000).toISOString(),
+    rem7d: 87,
+    reset7dAt: new Date((NOW_SEC + 6 * 86400) * 1000).toISOString(),
+  };
+  const opcSnapshot = {
+    ok: true,
+    go: {
+      ok: true,
+      rolling: { remPct: 81, resetsAt: new Date((NOW_SEC + 10800) * 1000).toISOString() },
+      weekly: { remPct: 92, resetsAt: new Date((NOW_SEC + 5 * 86400) * 1000).toISOString() },
+      monthly: { remPct: 94, resetsAt: new Date((NOW_SEC + 18 * 86400) * 1000).toISOString() },
+    },
+    zen: { ok: true, dailyRequests: 4, weeklyRequests: 23, monthlyRequests: 26, todayTokens: 4120000 },
+  };
+  const agyOverview = {
+    available: true,
+    upstreamSource: 'cdp',
+    tier: 'Google AI Pro',
+    pools: {
+      gemini: {
+        windows: {
+          '5h': { available: true, remPct: 82, resetAt: new Date((NOW_SEC + 10800) * 1000).toISOString() },
+          '7d': { available: true, remPct: 55, resetAt: new Date((NOW_SEC + 5 * 86400) * 1000).toISOString() },
+        },
+      },
+      claude: {
+        windows: {
+          '5h': { available: true, remPct: 100, resetAt: null },
+          '7d': { available: true, remPct: 100, resetAt: null },
+        },
+      },
+    },
+  };
+  const agyQueryPaths = [];
+  const agyEmbed = {
+    getStatus: () => ({ diag: { installed: true } }),
+    proxyApi: async (_target, apiPath) => {
+      if (apiPath === '/api/fx') {
+        return { status: 200, body: JSON.stringify({ fx: { rate: 7.12, mode: 'auto', stale: false } }) };
+      }
+      agyQueryPaths.push(apiPath);
+      return {
+        status: 200,
+        body: JSON.stringify({
+          poolWindowStats: { 'Gemini:weekly': { costUsd: 52.3, calls: 668 }, 'Gemini:5h': { costUsd: 1.39, calls: 19 } },
+          items: [{
+            cid: 'agy-1', title: 'AGY Session', projectName: 'agy-proj', projectKey: 'agy-pk',
+            source: 'desktop', model: 'Gemini 4 Neon (High)', pool: 'Gemini',
+            ts: NOW_SEC - 300, stepIdx: 1, inTok: 3000, cacheRead: 40000, outTok: 500,
+            thinkTok: 200, respTok: 300, ctxTok: 43000, totalTok: 43500,
+            cacheRate: 40000 / 43000, deltaSec: 20, diagStatus: 'normal', costUsd: 0.04,
+          }],
+        }),
+      };
+    },
+  };
+
+  const nowMs = NOW_SEC * 1000;
+  const gptDiag = await queryHubDiagnostics({
+    scope: 'gpt', rangePreset: '1h', codexDir, dataDir, openCodeDbPath: dbPath,
+    gptSnapshot, resetCards: [{ id: 'c1', status: 'active', expired: false, label: 'Card' }], nowMs,
+  });
+  assert.equal(gptDiag.scope, 'gpt');
+  assert.equal(gptDiag.quotaCards.length, 1);
+  assert.equal(gptDiag.quotaCards[0].title, 'GPT · Codex');
+  assert.equal(gptDiag.quotaCards[0].tierBadge, 'ChatGPT Plus');
+  assert.equal(gptDiag.quotaCards[0].resetCardBadge, '1 张重置卡');
+  assert.equal(gptDiag.quotaCards[0].bars.length, 2);
+  assert.equal(gptDiag.summary.totalCalls, 2);
+  assert.equal(gptDiag.summary.cacheDropCalls, 1);
+  assert.equal(gptDiag.items[0].title, 'Fix cache drop in hub');
+  assert.deepEqual(gptDiag.quotaSourceBadge, {
+    label: 'JSONL',
+    tooltip: '实时配额来源：只读扫描 Codex 本地会话日志（JSONL）',
+  });
+
+  const opcDiag = await queryHubDiagnostics({
+    scope: 'opc', rangePreset: '1h', codexDir, dataDir, openCodeDbPath: dbPath,
+    opcSnapshot, nowMs,
+  });
+  assert.equal(opcDiag.scope, 'opc');
+  assert.equal(opcDiag.quotaCards.length, 2);
+  assert.equal(opcDiag.quotaCards[0].title, 'OPC · Go');
+  assert.equal(opcDiag.quotaCards[0].tierBadge, 'OpenCode Go');
+  assert.equal(opcDiag.quotaCards[0].bars.length, 3);
+  assert.equal(opcDiag.quotaCards[1].title, 'OPC · Zen');
+  assert.equal(opcDiag.quotaCards[1].tierBadge, 'OpenCode Zen');
+  assert.equal(opcDiag.quotaCards[1].zenSummary.dailyRequests, 4);
+  assert.equal(opcDiag.summary.totalCalls, 3);
+  assert.equal(opcDiag.summary.cacheDropCalls, 1);
+  assert.equal(JSON.stringify(opcDiag).toLowerCase().includes('minimax'), false);
+  assert.deepEqual(opcDiag.quotaSourceBadge, {
+    label: 'API+CLI',
+    tooltip: '实时配额来源：OPC Go (Usage API) · OPC Zen (opencode CLI)',
+  });
+
+  const allDiag = await queryHubDiagnostics({
+    scope: 'all', rangePreset: '1h', codexDir, dataDir, openCodeDbPath: dbPath,
+    embedManager: agyEmbed, gptSnapshot, opcSnapshot, agyOverview, nowMs,
+  });
+  assert.equal(allDiag.fx.rate, 7.12);
+  assert.equal(allDiag.quotaCards.length, 5);
+  assert.equal(allDiag.quotaCards[0].weekCalls, 668);
+  assert.equal(allDiag.quotaCards[0].weekCostUsd, 52.3);
+  assert.equal(agyQueryPaths.length, 1);
+  const parsedPoolWin = JSON.parse(new URL(`http://x${agyQueryPaths[0]}`).searchParams.get('poolWindows') || '[]');
+  assert.deepEqual(parsedPoolWin, [
+    { key: 'Gemini:weekly', pool: 'Gemini', sinceSec: NOW_SEC + 5 * 86400 - 7 * 86400 },
+    { key: 'Gemini:5h', pool: 'Gemini', sinceSec: NOW_SEC + 10800 - 5 * 3600 },
+  ]);
+  assert.deepEqual(allDiag.quotaSourceBadge, {
+    label: 'CDP · JSONL · API+CLI',
+    tooltip: '实时配额来源：AGY (CDP) · GPT (Codex JSONL) · OPC Go (Usage API) · OPC Zen (opencode CLI)',
+  });
+  assert.deepEqual(
+    allDiag.quotaCards.map((c) => [c.title, c.tierBadge]),
+    [
+      ['AGY · Gemini', 'Google AI Pro'],
+      ['AGY · Claude & GPT', 'Google AI Pro'],
+      ['GPT · Codex', 'ChatGPT Plus'],
+      ['OPC · Go', 'OpenCode Go'],
+      ['OPC · Zen', 'OpenCode Zen'],
+    ],
+  );
+  assert.equal(allDiag.summary.totalCalls, 6);
+  const rawJson = JSON.stringify(allDiag);
+  assert.equal(rawJson.includes('codex-secret-path'), false);
+  assert.equal(rawJson.includes('secret-work'), false);
+  assert.equal(rawJson.includes('secret-repo'), false);
+
+  const degradedAll = await queryHubDiagnostics({
+    scope: 'all', rangePreset: '1h', codexDir, dataDir, openCodeDbPath: dbPath,
+    embedManager: { getStatus: () => ({ diag: { installed: false } }) },
+    gptSnapshot, opcSnapshot, nowMs,
+  });
+  assert.equal(degradedAll.degradedSources.includes('agy'), true);
+  assert.equal(degradedAll.summary.totalCalls, 5);
+});
+
+test('formatCodexPlanBadge and unavailable tierBadge behavior across plans', async (t) => {
+  assert.equal(formatCodexPlanBadge('plus'), 'ChatGPT Plus');
+  assert.equal(formatCodexPlanBadge('PRO'), 'ChatGPT Pro');
+  assert.equal(formatCodexPlanBadge('team'), 'ChatGPT Team');
+  assert.equal(formatCodexPlanBadge('enterprise'), 'ChatGPT Enterprise');
+  assert.equal(formatCodexPlanBadge('free'), 'ChatGPT Free');
+  assert.equal(formatCodexPlanBadge('edu'), 'ChatGPT Edu');
+  assert.equal(formatCodexPlanBadge('go'), 'ChatGPT Go');
+  assert.equal(formatCodexPlanBadge('chatgpt plus'), 'ChatGPT Plus');
+  assert.equal(formatCodexPlanBadge(''), null);
+  assert.equal(formatCodexPlanBadge(null), null);
+
+  const root = makeTmpRoot(t);
+  const dataDir = path.join(root, 'data');
+  const codexDir = path.join(root, 'codex');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(codexDir, { recursive: true });
+
+  const gptOffline = await queryHubDiagnostics({
+    scope: 'gpt', rangePreset: '1h', codexDir, dataDir,
+    openCodeDbPath: path.join(root, 'missing.db'),
+    gptSnapshot: { ok: false, planType: 'plus', error: 'no_rate_limits' },
+    nowMs: NOW,
+  });
+  assert.equal(gptOffline.quotaCards[0].tierBadge, null);
+
+  const opcOffline = await queryHubDiagnostics({
+    scope: 'opc', rangePreset: '1h', codexDir, dataDir,
+    openCodeDbPath: path.join(root, 'missing.db'),
+    opcSnapshot: { ok: false, go: { ok: false, error: 'missing_api_key' }, zen: { ok: false, error: 'offline' } },
+    nowMs: NOW,
+  });
+  assert.equal(opcOffline.quotaCards[0].tierBadge, null);
+  assert.equal(opcOffline.quotaCards[1].tierBadge, null);
+});
+
+test('UI and CSS contract: neutral .diag-badge, pool dot colors, and scope-aware tier badges', () => {
+  const hubCss = fs.readFileSync(new URL('../sidecar/ui/hub.css', import.meta.url), 'utf8');
+  const hubJs = fs.readFileSync(new URL('../sidecar/ui/hub.js', import.meta.url), 'utf8');
+
+  const diagBadgeBlock = hubCss.match(/\.diag-badge\s*\{[\s\S]*?\}/)?.[0] || '';
+  assert.ok(diagBadgeBlock.includes('var(--diag-sidebar)'), '.diag-badge should use neutral --diag-sidebar background');
+  assert.ok(diagBadgeBlock.includes('var(--diag-muted)'), '.diag-badge should use neutral --diag-muted color');
+  assert.ok(diagBadgeBlock.includes('var(--diag-border)'), '.diag-badge should use --diag-border');
+  assert.equal(diagBadgeBlock.includes('var(--diag-tint)'), false);
+  assert.equal(diagBadgeBlock.includes('var(--diag-primary)'), false);
+
+  for (const pool of ['Gemini', 'Claude', 'GPT', 'OPC · Go', 'OPC · Zen']) {
+    assert.ok(
+      hubCss.includes(`[data-pool='${pool}']`) || hubCss.includes(`[data-pool="${pool}"]`),
+      `hub.css should define .diag-pool-dot color for ${pool}`,
+    );
+  }
+
+  assert.ok(hubJs.includes("scope === 'all' ? '' :"), 'topbar tier badge should be hidden when scope === all');
+  assert.ok(hubJs.includes("scope === 'all' && card.tierBadge"), 'card tier badge should render only when scope === all');
+  assert.equal(hubJs.includes('Codex Plus'), false, 'hub.js should not hardcode Codex Plus');
+  assert.ok(hubJs.includes('data?.quotaSourceBadge'), 'hub.js should consume data?.quotaSourceBadge');
+  assert.ok(hubJs.includes('CDP · JSONL · API+CLI'), 'hub.js should include tri-platform channel fallback');
+  assert.ok(hubJs.includes("'JSONL'"), 'hub.js should include GPT JSONL channel fallback');
+  assert.ok(hubJs.includes("'API+CLI'"), 'hub.js should include OPC API+CLI channel fallback');
+  assert.ok(hubJs.includes('diag-badge-tip'), 'hub.js should apply diag-badge-tip class on source badge');
+  assert.ok(hubJs.includes('data-tip="${escapeHtml(sourceBadge.tooltip'), 'hub.js should render data-tip on source badge');
+  assert.ok(hubCss.includes('.diag-badge-tip::after'), 'hub.css should define custom CSS tooltip pseudo-element');
+  assert.ok(hubCss.includes('content: attr(data-tip)'), 'hub.css tooltip should read attr(data-tip)');
+  assert.ok(hubJs.includes('AbortController'), 'hub.js should abort superseded diag requests');
+  assert.ok(hubJs.includes('.diag-local-sec'), 'hub.js should toggle loading state on .diag-local-sec');
+  assert.ok(hubJs.includes('切换中…'), 'hub.js should display inline loading text in #qh-diag-total-meta');
+  assert.ok(hubCss.includes('.diag-local-sec.is-loading'), 'hub.css should style .diag-local-sec.is-loading');
+});
+
+test('buildAgyPoolWindows and buildQuotaSourceBadge handle all channels and fallbacks', () => {
+  const g5hReset = new Date((NOW_SEC + 3600) * 1000).toISOString();
+  const g7dReset = new Date((NOW_SEC + 4 * DAY) * 1000).toISOString();
+  const c5hReset = new Date((NOW_SEC + 7200) * 1000).toISOString();
+  const c7dReset = new Date((NOW_SEC + 6 * DAY) * 1000).toISOString();
+
+  assert.deepEqual(
+    buildAgyPoolWindows({
+      pools: {
+        gemini: {
+          windows: {
+            '5h': { available: true, resetAt: g5hReset },
+            '7d': { available: true, resetAt: g7dReset },
+          },
+        },
+        claude: {
+          windows: {
+            '5h': { available: true, resetAt: c5hReset },
+            '7d': { available: true, resetAt: c7dReset },
+          },
+        },
+      },
+    }),
+    [
+      { key: 'Gemini:weekly', pool: 'Gemini', sinceSec: NOW_SEC + 4 * DAY - 7 * DAY },
+      { key: 'Gemini:5h', pool: 'Gemini', sinceSec: NOW_SEC + 3600 - 5 * 3600 },
+      { key: 'Claude:weekly', pool: 'Claude', sinceSec: NOW_SEC + 6 * DAY - 7 * DAY },
+      { key: 'Claude:5h', pool: 'Claude', sinceSec: NOW_SEC + 7200 - 5 * 3600 },
+    ],
+  );
+  assert.deepEqual(buildAgyPoolWindows(null), []);
+
+  assert.deepEqual(
+    buildQuotaSourceBadge({ scope: 'all', agyOverview: { available: true, upstreamSource: 'cdp' } }),
+    {
+      label: 'CDP · JSONL · API+CLI',
+      tooltip: '实时配额来源：AGY (CDP) · GPT (Codex JSONL) · OPC Go (Usage API) · OPC Zen (opencode CLI)',
+    },
+  );
+  assert.deepEqual(
+    buildQuotaSourceBadge({ scope: 'all', agyOverview: { available: true, upstreamSource: 'agy-cli' } }),
+    {
+      label: 'agy CLI · JSONL · API+CLI',
+      tooltip: '实时配额来源：AGY (agy CLI) · GPT (Codex JSONL) · OPC Go (Usage API) · OPC Zen (opencode CLI)',
+    },
+  );
+  assert.deepEqual(
+    buildQuotaSourceBadge({ scope: 'all', agyOverview: { available: true, source: 'local_cache', upstreamSource: 'cache' } }),
+    {
+      label: 'Cache · JSONL · API+CLI',
+      tooltip: '实时配额来源：AGY (Cache) · GPT (Codex JSONL) · OPC Go (Usage API) · OPC Zen (opencode CLI)',
+    },
+  );
+  assert.deepEqual(
+    buildQuotaSourceBadge({ scope: 'all', agyOverview: { available: false } }),
+    {
+      label: 'AGY · JSONL · API+CLI',
+      tooltip: '实时配额来源：AGY (AGY) · GPT (Codex JSONL) · OPC Go (Usage API) · OPC Zen (opencode CLI)',
+    },
+  );
+  assert.deepEqual(buildQuotaSourceBadge({ scope: 'gpt' }), {
+    label: 'JSONL',
+    tooltip: '实时配额来源：只读扫描 Codex 本地会话日志（JSONL）',
+  });
+  assert.deepEqual(buildQuotaSourceBadge({ scope: 'opc' }), {
+    label: 'API+CLI',
+    tooltip: '实时配额来源：OPC Go (Usage API) · OPC Zen (opencode CLI)',
+  });
+});
+
+test('queryHubDiagnostics merges full AGY summary/facets beyond 200 items, paginates deep pages, filters platform=opc, and caches /api/fx', async (t) => {
+  const root = makeTmpRoot(t);
+  const codexDir = path.join(root, 'codex');
+  const dataDir = path.join(root, 'data');
+  const dbPath = path.join(root, 'opencode.db');
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  const codexFile = path.join(codexDir, 'sessions', '2026', '12', 's.jsonl');
+  fs.mkdirSync(path.dirname(codexFile), { recursive: true });
+  fs.writeFileSync(
+    codexFile,
+    jsonl([
+      {
+        timestamp: new Date((NOW_SEC - 4000) * 1000).toISOString(),
+        type: 'session_meta',
+        payload: { id: 'gpt-c1', cwd: 'C:\\work\\proj-gpt' },
+      },
+      {
+        timestamp: new Date((NOW_SEC - 3000) * 1000).toISOString(),
+        type: 'token_usage_record',
+        payload: {
+          model: 'gpt-6.3-astra',
+          usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100, total_tokens: 1100 },
+          costUsd: 0.25,
+        },
+      },
+    ]),
+    'utf8',
+  );
+
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, title TEXT, parent_id TEXT);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?)').run('opc-s1', 'D:\\work\\proj-opc', 'OPC Go Session', null);
+    db.prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?)').run('opc-s2', 'D:\\work\\proj-opc', 'OPC Zen Session', null);
+    const ins = db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)');
+    ins.run('m-go', 'opc-s1', 'assistant', (NOW_SEC - 205) * 1000, JSON.stringify({
+      model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash' },
+      tokens: { input: 1000, cache: { read: 2000, write: 0 }, output: 100, reasoning: 0 },
+      cost: 0.1,
+    }));
+    ins.run('m-zen', 'opc-s2', 'assistant', (NOW_SEC - 206) * 1000, JSON.stringify({
+      model: { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' },
+      tokens: { input: 500, cache: { read: 1500, write: 0 }, output: 50, reasoning: 0 },
+      cost: 0,
+    }));
+  } finally {
+    db.close();
+  }
+
+  const totalAgyItems = 2526;
+  const makeAgyItem = (idx) => ({
+    cid: `agy-${idx}`,
+    title: `AGY #${idx}`,
+    projectName: idx % 2 === 0 ? 'proj-alpha' : 'proj-beta',
+    projectKey: idx % 2 === 0 ? 'pk-alpha' : 'pk-beta',
+    source: idx < 30 ? 'cli' : 'desktop',
+    model: 'Gemini 4 Neon (High)',
+    pool: 'Gemini',
+    ts: NOW_SEC - idx,
+    stepIdx: 1,
+    inTok: 1000,
+    cacheRead: 9000,
+    outTok: 200,
+    thinkTok: 50,
+    respTok: 150,
+    ctxTok: 10000,
+    totalTok: 10200,
+    cacheRate: 0.9,
+    deltaSec: 10,
+    diagStatus: idx === 5 ? 'cache_drop' : 'normal',
+    costUsd: 0.05,
+  });
+
+  let fxCalls = 0;
+  const queryCalls = [];
+  const embedManager = {
+    getStatus: () => ({ diag: { installed: true } }),
+    proxyApi: async (_target, apiPath) => {
+      if (apiPath === '/api/fx') {
+        fxCalls += 1;
+        return { status: 200, body: JSON.stringify({ fx: { rate: 7.15, mode: 'auto', stale: false } }) };
+      }
+      queryCalls.push(apiPath);
+      const u = new URL(`http://x${apiPath}`);
+      const page = Math.max(1, Number(u.searchParams.get('page')) || 1);
+      const pageSize = Math.max(1, Number(u.searchParams.get('pageSize')) || 200);
+      const startIdx = (page - 1) * pageSize;
+      const items = [];
+      for (let i = startIdx; i < Math.min(totalAgyItems, startIdx + pageSize); i += 1) {
+        items.push(makeAgyItem(i + 1));
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({
+          summary: {
+            totalCalls: 2526,
+            regularCalls: 2522,
+            compactionCalls: 4,
+            compactionCostUsd: 1.28,
+            compactionTok: 1700000,
+            cacheDropCalls: 106,
+            cacheDropWasteUsd: 29.5,
+            cacheDropLostTok: 17100000,
+            postCompactionCalls: 4,
+            totalCostUsd: 186.0,
+            inTok: 52900000,
+            cacheRead: 348000000,
+            outTok: 3400000,
+            thinkTok: 500000,
+            avgCacheRate: 348000000 / (52900000 + 348000000),
+            bySource: { desktop: 2496, cli: 30, wsl: 0 },
+            forkedDuplicatesFolded: 12,
+          },
+          facets: {
+            models: ['Gemini 4 Neon (High)', 'Claude Sonnet 5.5'],
+            pools: ['Gemini', 'Claude'],
+            projects: [
+              { key: 'pk-alpha', name: 'proj-alpha', count: 2000 },
+              { key: 'pk-beta', name: 'proj-beta', count: 526 },
+            ],
+          },
+          pagination: {
+            page,
+            pageSize,
+            totalItems: 2526,
+            totalPages: Math.ceil(2526 / pageSize),
+          },
+          poolWindowStats: {},
+          items,
+        }),
+      };
+    },
+  };
+
+  const nowMs = NOW_SEC * 1000;
+  // 1. Full summary + facets + forwarding filters on page 1
+  const res1 = await queryHubDiagnostics({
+    scope: 'all',
+    rangePreset: 'all',
+    pool: 'Gemini',
+    project: 'pk-alpha',
+    model: 'Gemini 4 Neon (High)',
+    status: 'all',
+    search: 'AGY',
+    sortBy: 'time_desc',
+    page: 1,
+    pageSize: 20,
+    codexDir,
+    dataDir,
+    openCodeDbPath: dbPath,
+    embedManager,
+    nowMs,
+  });
+
+  // Note: local calls don't match search='AGY' except wait — let's test unfiltered first
+  const resAll = await queryHubDiagnostics({
+    scope: 'all',
+    rangePreset: 'all',
+    page: 1,
+    pageSize: 20,
+    codexDir,
+    dataDir,
+    openCodeDbPath: dbPath,
+    embedManager,
+    nowMs,
+  });
+
+  assert.equal(fxCalls, 1, 'FX should be cached across consecutive queries');
+  assert.equal(resAll.summary.totalCalls, 2529);
+  assert.ok(Math.abs(resAll.summary.totalCostUsd - 186.350295) < 1e-6);
+  assert.equal(resAll.summary.bySource.desktop, 2496);
+  assert.equal(resAll.summary.bySource.cli, 30);
+  assert.equal(resAll.summary.bySource.codex, 1);
+  assert.equal(resAll.summary.bySource['opc-go'], 1);
+  assert.equal(resAll.summary.bySource['opc-zen'], 1);
+  assert.equal(resAll.pagination.totalItems, 2529);
+  assert.equal(resAll.facets.models.includes('Claude Sonnet 5.5'), true);
+  assert.equal(resAll.facets.projects.find((p) => p.key === 'pk-alpha')?.count, 2000);
+
+  // Verify forwarded query params on res1
+  const qUrl = new URL(`http://x${queryCalls[0]}`);
+  assert.equal(qUrl.searchParams.get('pool'), 'Gemini');
+  assert.equal(qUrl.searchParams.get('project'), 'pk-alpha');
+  assert.equal(qUrl.searchParams.get('model'), 'Gemini 4 Neon (High)');
+  assert.equal(qUrl.searchParams.get('status'), 'all');
+  assert.equal(qUrl.searchParams.get('search'), 'AGY');
+  assert.equal(qUrl.searchParams.get('sortBy'), 'time_desc');
+
+  // 2. Deep page beyond 200 items: page 11 (items 201..220) should fetch AGY page 2 and interleave local events at ts NOW_SEC-205/-206
+  const resPage11 = await queryHubDiagnostics({
+    scope: 'all',
+    rangePreset: 'all',
+    page: 11,
+    pageSize: 20,
+    codexDir,
+    dataDir,
+    openCodeDbPath: dbPath,
+    embedManager,
+    nowMs,
+  });
+  assert.equal(resPage11.items.length, 20);
+  assert.equal(resPage11.pagination.totalItems, 2529);
+  assert.equal(resPage11.items.some((it) => it.cid === 'opc-s1'), true);
+  assert.equal(resPage11.items.some((it) => it.cid === 'opc-s2'), true);
+  assert.equal(resPage11.items.some((it) => it.cid === 'agy-201'), true);
+  assert.equal(resPage11.items.some((it) => it.cid === 'agy-210'), true);
+  assert.equal(fxCalls, 1, 'FX cache should still hold without force');
+
+  // 3. platform=opc matches both opc-go and opc-zen and excludes AGY/GPT
+  const opcFiltered = await queryHubDiagnostics({
+    scope: 'all',
+    rangePreset: 'all',
+    platform: 'opc',
+    codexDir,
+    dataDir,
+    openCodeDbPath: dbPath,
+    embedManager,
+    nowMs,
+  });
+  assert.equal(opcFiltered.summary.totalCalls, 2);
+  assert.equal(opcFiltered.items.length, 2);
+  assert.deepEqual(
+    opcFiltered.items.map((it) => it.platform).sort(),
+    ['opc-go', 'opc-zen'],
+  );
+
+  // 4. force=true bypasses FX cache
+  await queryHubDiagnostics({
+    scope: 'all',
+    rangePreset: 'all',
+    force: true,
+    codexDir,
+    dataDir,
+    openCodeDbPath: dbPath,
+    embedManager,
+    nowMs,
+  });
+  assert.equal(fxCalls, 2);
+});
+
+function writeDiagSession(t, { message = 'Quota review', usage } = {}) {
+  const root = makeTmpRoot(t);
+  const codexDir = path.join(root, 'codex');
+  const sessions = path.join(codexDir, 'sessions');
+  fs.mkdirSync(sessions, { recursive: true });
+  const timestamp = new Date(NOW - 1000).toISOString();
+  fs.writeFileSync(path.join(sessions, 'diag.jsonl'), jsonl([
+    { timestamp, type: 'session_meta', payload: { id: 'diag-codex', cwd: 'diag-project' } },
+    { timestamp, type: 'event_msg', payload: { type: 'user_message', message } },
+    { timestamp, type: 'token_usage_record', payload: { model: 'gpt-5-codex', usage: usage || { input_tokens: 100, output_tokens: 10 } } },
+  ]));
+  return { root, codexDir, nowMs: NOW };
+}
+
+test('Codex diagnostics count included reasoning once and separate reasoning once', async (t) => {
+  for (const [reportedTotal, expectedOutput] of [[140, 40], [150, 50]]) {
+    const opts = writeDiagSession(t, {
+      usage: { input_tokens: 100, output_tokens: 40, reasoning_output_tokens: 10, total_tokens: reportedTotal },
+      message: 'Review Bearer sample.token',
+    });
+    const query = { ...opts, dataDir: path.join(opts.root, 'data'), scope: 'gpt' };
+    const result = await queryHubDiagnostics(query);
+    const indexPath = path.join(query.dataDir, 'diag-index-codex.json');
+    const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+    index.version = 1;
+    const [{ conversation }] = Object.values(index.files);
+    conversation.title = 'Review Bearer sample.token';
+    conversation.resolvedCalls[0].outTok = 50;
+    fs.writeFileSync(indexPath, JSON.stringify(index));
+
+    const refreshed = await queryHubDiagnostics(query);
+    for (const response of [result, refreshed]) {
+      assert.equal(response.items[0].outTok, expectedOutput);
+      assert.equal(response.items[0].totalTok, reportedTotal);
+      assert.equal(response.items[0].title, 'Review [REDACTED]');
+      assert.equal(response.summary.thinkTok, 10);
+    }
+  }
+});
+
+test('cache writes contribute to context, throughput and estimated call spend', () => {
+  const call = makeCall({ model: 'gpt-5-codex', inTok: 1000, cacheRead: 2000, cacheWrite: 3000, outTok: 400 });
+  const [item, compaction] = analyzeConversationCalls([call, { ...call, stepIdx: 2, kind: 'compaction' }]);
+  for (const event of [item, compaction]) {
+    assert.equal(event.ctxTok, 6000);
+    assert.equal(event.totalTok, 6400);
+    assert.equal(event.cacheRate, 1 / 3);
+    assert.equal(event.cacheWrite, 3000);
+    assert.equal(event.inCostUsd, 0.005);
+    assert.equal(event.costUsd, event.inCostUsd + event.cacheCostUsd + event.outCostUsd);
+  }
+  assert.equal(estimateDiagCallCost(call).inCostUsd, 0.005);
+  const [billed] = analyzeConversationCalls([{ ...call, costUsd: 0.5 }]);
+  assert.ok(Math.abs(billed.inCostUsd - 0.5 * item.inCostUsd / item.costUsd) < 1e-12);
+});
+
+test('diagnostics weight local and upstream cache rates by input context including cache writes', async (t) => {
+  const opts = writeDiagSession(t, {
+    usage: { input_tokens: 100, cached_input_tokens: 50, cache_write_input_tokens: 50, output_tokens: 10, total_tokens: 210 },
+  });
+  const local = await queryHubDiagnostics({ ...opts, scope: 'gpt' });
+  const embedManager = {
+    proxyApi: async () => ({
+      status: 200,
+      summary: { totalCalls: 2, inTok: 100, cacheRead: 200, cacheWrite: 100, avgCacheRate: 0.6 },
+    }),
+  };
+  const combined = await queryHubDiagnostics({ ...opts, openCodeDbPath: path.join(opts.root, 'missing.db'), embedManager });
+  assert.equal(local.summary.avgCacheRate, 0.25);
+  assert.equal(combined.summary.cacheWrite, 150);
+  assert.equal(combined.summary.avgCacheRate, (50 + 0.6 * 400) / 600);
+});
+
+const DIAG_TITLE_CREDENTIALS = [
+  ['Bearer', 'Bearer sample.bearer-token'],
+  ['OpenAI key', ['sk', '12345678_suffix'].join('-')],
+  ['Anthropic key', ['sk', 'ant', 'abcdefgh_suffix'].join('-')],
+  ['GitHub token', ['ghp', '12345678abcdef'].join('_')],
+  ['Google key', ['AIza0123456789', 'sample'].join('_')],
+  ['Authorization', 'Authorization: Basic sample-header'],
+  ['api_key', 'api_key="sample api key"'],
+  ['apikey', "apikey: 'sample key'"],
+  ['secret', 'secret=sample-secret'],
+  ['token', 'token: sample-token'],
+  ['password', 'password=sample-password'],
+  ['backtick-quoted password', 'password=`sample password with spaces`'],
+  ['unterminated quoted secret', 'secret="sample secret with spaces'],
+];
+
+for (const [label, credential] of DIAG_TITLE_CREDENTIALS) {
+  test(`diagnostic conversation titles redact ${label}`, async (t) => {
+    const opts = writeDiagSession(t, { message: `Review ${credential}\nsecond line` });
+    const result = await queryHubDiagnostics({ ...opts, scope: 'gpt' });
+    assert.equal(result.items[0].title, 'Review [REDACTED]');
+  });
+}
+
+test('missing GPT and Go quota percentages remain unknown without locking the 5h bars', async (t) => {
+  const opts = writeDiagSession(t);
+  const reset = new Date(NOW + 3600000).toISOString();
+  const result = await queryHubDiagnostics({
+    ...opts,
+    openCodeDbPath: path.join(opts.root, 'missing.db'),
+    gptSnapshot: { ok: true, rem5h: '80', rem7d: null, reset5hAt: reset },
+    opcSnapshot: { go: { ok: true, rolling: { remPct: 90, resetsAt: reset }, weekly: { remPct: null }, monthly: { remPct: '' } } },
+  });
+  const gpt = result.quotaCards.find((c) => c.platform === 'gpt');
+  const go = result.quotaCards.find((c) => c.id === 'opc-go');
+  assert.deepEqual(gpt.bars.map(({ remPct, locked }) => [remPct, locked]), [[80, false], [null, false]]);
+  assert.deepEqual(go.bars.map(({ remPct, locked }) => [remPct, locked]), [[90, false], [null, false], [null, false]]);
+
+  const zero = await queryHubDiagnostics({ ...opts, scope: 'gpt', gptSnapshot: { ok: true, rem5h: 80, rem7d: 0 } });
+  assert.equal(zero.quotaCards[0].bars[0].locked, true);
+});
+
+test('GPT and Go quota windows without resets report zero spend despite local history', async (t) => {
+  const opts = writeDiagSession(t);
+  const dbPath = path.join(opts.root, 'go.db');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.prepare('INSERT INTO message VALUES (?, ?, ?, ?)').run('go-message', 'go-session', NOW - 2000, JSON.stringify({
+      role: 'assistant', providerID: 'opencode-go', modelID: 'deepseek-v4.1-flash',
+      tokens: { input: 1000, output: 100 }, cost: 0.1,
+    }));
+  } finally {
+    db.close();
+  }
+  const result = await queryHubDiagnostics({
+    ...opts,
+    openCodeDbPath: dbPath,
+    gptSnapshot: { ok: true, rem5h: 60, rem7d: 50, reset7dAt: 'invalid' },
+    opcSnapshot: { go: { ok: true, rolling: { remPct: 70 }, weekly: { remPct: 60 }, monthly: { remPct: 40 } } },
+  });
+  for (const id of ['gpt-codex-plus', 'opc-go']) {
+    const card = result.quotaCards.find((c) => c.id === id);
+    assert.ok(result.items.some((item) => item.pool === card.poolKey && item.costUsd > 0));
+    assert.equal(card.weekCalls, 0);
+    assert.equal(card.weekCostUsd, 0);
+    assert.equal(card.estTotalUsd, null);
+    assert.equal(card.estRemainUsd, null);
+    assert.ok(card.bars.every((bar) => bar.windowCalls === 0 && bar.windowSpendUsd === 0));
+  }
+});
+
+function cappedAgyDiagnostics(failedPage) {
+  const pages = [];
+  const pageSize = 30;
+  const totalItems = 95;
+  const embedManager = {
+    proxyApi: async (_target, apiPath) => {
+      if (apiPath === '/api/fx') return { status: 200 };
+      const page = Number(new URL(apiPath, 'http://test').searchParams.get('page'));
+      pages.push(page);
+      if (page === failedPage) return { status: 503 };
+      const start = (page - 1) * pageSize;
+      return {
+        status: 200,
+        pagination: { totalItems, totalPages: Math.ceil(totalItems / pageSize), pageSize: 200 },
+        summary: { totalCalls: totalItems },
+        items: Array.from({ length: Math.min(pageSize, totalItems - start) }, (_, i) => ({
+          cid: `agy-${start + i + 1}`, ts: NOW_SEC - start - i - 2, pool: 'Gemini',
+        })),
+      };
+    },
+  };
+  return { embedManager, pages };
+}
+
+test('AGY diagnostics fetch enough pages when the upstream caps page size', async (t) => {
+  const opts = writeDiagSession(t);
+  const { embedManager, pages } = cappedAgyDiagnostics();
+  const result = await queryHubDiagnostics({ ...opts, platform: 'agy', embedManager, page: 7, pageSize: 10 });
+  assert.deepEqual(pages, [1, 2, 3]);
+  assert.equal(result.items[0].cid, 'agy-61');
+  assert.equal(result.items.length, 10);
+  assert.equal(result.pagination.totalItems, 95);
+});
+
+test('failed AGY supplemental pages mark degradation and remove empty tail pages', async (t) => {
+  const opts = writeDiagSession(t);
+  const { embedManager, pages } = cappedAgyDiagnostics(2);
+  const result = await queryHubDiagnostics({
+    ...opts, openCodeDbPath: path.join(opts.root, 'missing.db'), embedManager, page: 10, pageSize: 10,
+  });
+  assert.ok(result.degradedSources.includes('agy'));
+  assert.deepEqual(pages, [1, 2, 3, 4]);
+  assert.deepEqual(result.pagination, { page: 7, pageSize: 10, totalItems: 66, totalPages: 7 });
+  assert.equal(result.items.length, 6);
+  assert.equal(result.items.at(-1).cid, 'agy-95');
+  assert.equal(result.summary.totalCalls, 96);
+});
+
+test('single-platform diagnostics reuse the last valid AGY FX without a new proxy request', async (t) => {
+  const opts = writeDiagSession(t);
+  const paths = [];
+  let upstreamFx = { rate: 7.08, mode: 'auto', stale: false };
+  const embedManager = {
+    proxyApi: async (_target, apiPath) => {
+      paths.push(apiPath);
+      return apiPath === '/api/fx' ? { status: 200, fx: upstreamFx } : { status: 200, items: [] };
+    },
+  };
+  const query = { ...opts, openCodeDbPath: path.join(opts.root, 'missing.db'), embedManager };
+  const all = await queryHubDiagnostics(query);
+  assert.equal(all.fx.rate, 7.08);
+  upstreamFx = { rate: 7.25, mode: 'fallback', stale: true };
+  await queryHubDiagnostics({ ...query, force: true });
+  const requests = paths.length;
+  for (const scope of ['gpt', 'opc']) {
+    const scoped = await queryHubDiagnostics({ ...query, scope });
+    assert.deepEqual(scoped.fx, all.fx);
+  }
+  assert.equal(paths.length, requests);
+});
+
+test('round-2 diag fixes: oc_sk_/opencodeGoApiKey redaction, respTok split, null pct pace=unknown, stale Zen card, and all-scope FX retention', async (t) => {
+  assert.equal(computeQuotaPace({ remainingFraction: null }).status, 'unknown');
+  assert.equal(computeQuotaPace({ remainingFraction: undefined }).status, 'unknown');
+  assert.equal(computeQuotaPace({ remainingFraction: '' }).status, 'unknown');
+
+  const opts = writeDiagSession(t, { message: `{"opencodeGoApiKey":"${['oc', 'sk', 'secret123456'].join('_')}"}` });
+  const diagPaths = [];
+  let fxRate = 7.08;
+  let queryFails = false;
+  const embedManager = {
+    proxyApi: async (_target, apiPath) => {
+      diagPaths.push(apiPath);
+      if (apiPath === '/api/fx') return { status: 200, fx: { rate: fxRate, mode: 'auto', stale: false } };
+      if (queryFails) return { status: 503, available: false };
+      return { status: 200, items: [] };
+    },
+  };
+
+  // Seed lastKnownFx via working AGY query, then fail AGY /api/query on scope='all' -> FX keeps 7.08 instead of reverting to 7.25
+  const goodAll = await queryHubDiagnostics({
+    ...opts,
+    openCodeDbPath: path.join(opts.root, 'missing.db'),
+    embedManager,
+    opcSnapshot: {
+      go: { ok: false },
+      zen: { ok: true, stale: true, staleAt: '2026-06-30T12:00:00.000Z', dailyRequests: 2 },
+    },
+  });
+  assert.equal(goodAll.fx.rate, 7.08);
+  assert.equal(goodAll.items[0].title.includes('oc_sk_secret123456'), false);
+  const zenCard = goodAll.quotaCards.find((c) => c.id === 'opc-zen');
+  assert.equal(zenCard?.zenSummary?.stale, true);
+
+  queryFails = true;
+  const degradedAll = await queryHubDiagnostics({
+    ...opts,
+    openCodeDbPath: path.join(opts.root, 'missing.db'),
+    embedManager,
+    force: true,
+  });
+  assert.ok(degradedAll.degradedSources.includes('agy'));
+  assert.equal(degradedAll.fx.rate, 7.08);
+
+  // When reasoningSeparate=false, respTok must subtract reasoning from output instead of mirroring output
+  const splitOpts = writeDiagSession(t, {
+    usage: {
+      input_tokens: 100,
+      cached_input_tokens: 0,
+      output_tokens: 40,
+      reasoning_output_tokens: 10,
+    },
+  });
+  const splitRes = await queryHubDiagnostics({
+    ...splitOpts,
+    openCodeDbPath: path.join(splitOpts.root, 'missing.db'),
+    scope: 'gpt',
+  });
+  assert.equal(splitRes.items[0].thinkTok, 10);
+  assert.equal(splitRes.items[0].respTok, 30);
+});
