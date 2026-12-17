@@ -983,6 +983,23 @@ function extractSubscriptionsFromModelsDev(data, compacted) {
   const gpt = [...BUILTIN_SUBSCRIPTION_MODELS.GPT];
   const opc = [...BUILTIN_SUBSCRIPTION_MODELS.OPC];
 
+  // AGY dynamically discovers newly published next-gen flagship models from
+  // models.dev while keeping the curated baseline above. Restrict to Gemini 4
+  // and Claude Opus/Sonnet 5 families so legacy 1.5/2.0/3.x models never leak in.
+  for (const [providerId, pattern] of [
+    ['google', /^gemini-4-/],
+    ['anthropic', /^claude-(?:opus|sonnet)-5/],
+  ]) {
+    const models = data?.[providerId]?.models;
+    if (!models || typeof models !== 'object') continue;
+    for (const [rawId, info] of Object.entries(models)) {
+      const canonical = normalizePricingModelId(rawId || info?.id);
+      if (!canonical) continue;
+      if (!pattern.test(canonical)) continue;
+      if (hasUpstreamPrice(canonical)) agy.push(canonical);
+    }
+  }
+
   // OPC (OpenCode Go / Zen): channel model IDs are only listed when their
   // canonical upstream provider price resolves (never trust channel $0 prices).
   for (const providerId of ['opencode-go', 'opencode', 'opencode-zen']) {
@@ -1036,7 +1053,9 @@ function compactModelsDev(data) {
       const inputN = inputRaw !== null ? nonNeg(inputRaw) : nonNeg(baseline?.in ?? 0);
       const outputN = outputRaw !== null ? nonNeg(outputRaw) : nonNeg(baseline?.out ?? 0);
       if (inputN === 0 && outputN === 0) continue;
-      const releaseDate = normalizeReleaseDate(info.release_date || info.last_updated);
+      const releaseDate =
+        normalizeReleaseDate(info.release_date || info.last_updated) ||
+        normalizeReleaseDate(baseline?.releaseDate);
 
       // Distinguish missing fields (undefined/null) from explicit zero. When
       // models.dev omits fields for a known baseline model, inherit the rule
@@ -1197,7 +1216,9 @@ function normalizeOverrideEntry(id, raw) {
       ? normalizeOverrideRate(raw.offPeak, peakRaw?.in ?? 0)
       : null;
 
-  const overrideReleaseDate = normalizeReleaseDate(raw.releaseDate ?? raw.release_date);
+  const overrideReleaseDate =
+    normalizeReleaseDate(raw.releaseDate ?? raw.release_date) ||
+    normalizeReleaseDate(BASELINE_ENTRIES.get(id)?.releaseDate);
   let base;
   if (peakRaw || offPeakRaw) {
     const peak = peakRaw || doubleRates(offPeakRaw);
@@ -1910,12 +1931,14 @@ export function createPricingRegistry(options = {}) {
       overridesBatchDepth -= 1;
     }
 
-    allModels.sort(compareModelsNewestFirst);
     activeEntries.sort(compareModelsNewestFirst);
 
-    const catalogByCanonical = new Map();
-    for (const entry of allModels) catalogByCanonical.set(entry.canonicalId, entry);
-    const lookupByCanonical = new Map(catalogByCanonical);
+    const allModelCanonicals = new Set();
+    const lookupByCanonical = new Map();
+    for (const entry of allModels) {
+      allModelCanonicals.add(entry.canonicalId);
+      lookupByCanonical.set(entry.canonicalId, entry);
+    }
     for (const entry of activeEntries) {
       if (!lookupByCanonical.has(entry.canonicalId)) lookupByCanonical.set(entry.canonicalId, entry);
     }
@@ -1942,7 +1965,16 @@ export function createPricingRegistry(options = {}) {
         if (!entry) continue;
         if (entry.source === 'fallback' || entry.approx) continue;
         if (!(Number(entry.in) > 0 || Number(entry.out) > 0)) continue;
-        selected.push({ ...entry, platform: key });
+        // Keep allModels / providers as a strict superset of subscriptions:
+        // locally observed prefix-fallback models must appear in 全部模型 too.
+        if (!allModelCanonicals.has(canonicalId)) {
+          const resolved = resolveModelPricing(canonicalId, { timestampMs: now });
+          const catalogEntry = buildCatalogEntry(canonicalId, canonicalId, resolved, null);
+          allModels.push(catalogEntry);
+          allModelCanonicals.add(canonicalId);
+          lookupByCanonical.set(canonicalId, catalogEntry);
+        }
+        selected.push({ ...lookupByCanonical.get(canonicalId), platform: key });
       }
       selected.sort(compareModelsNewestFirst);
       return {
@@ -1952,6 +1984,13 @@ export function createPricingRegistry(options = {}) {
         models: selected,
       };
     };
+
+    const subscriptions = {
+      AGY: buildSubscription('AGY'),
+      GPT: buildSubscription('GPT'),
+      OPC: buildSubscription('OPC'),
+    };
+    allModels.sort(compareModelsNewestFirst);
 
     const providerCounts = new Map();
     for (const entry of allModels) {
@@ -1988,11 +2027,7 @@ export function createPricingRegistry(options = {}) {
       deepseekStatus: getDeepSeekStatus(now),
       activeModels: activeEntries,
       allModels,
-      subscriptions: {
-        AGY: buildSubscription('AGY'),
-        GPT: buildSubscription('GPT'),
-        OPC: buildSubscription('OPC'),
-      },
+      subscriptions,
       providers,
     };
   }

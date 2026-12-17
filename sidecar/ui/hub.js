@@ -1493,6 +1493,8 @@
     const bar = document.getElementById('qh-ta-active-filters');
     const hint = document.getElementById('qh-ta-filter-hint');
     if (!bar) return;
+    const supportsRowFilter = taState.tab === 'models' || taState.tab === 'projects';
+    if (hint) hint.hidden = !supportsRowFilter;
     const chips = [];
     const sortedDates = [...taState.dates].sort();
     if (sortedDates.length > 0) {
@@ -1505,11 +1507,9 @@
     if (chips.length === 0) {
       bar.hidden = true;
       bar.innerHTML = '';
-      if (hint) hint.hidden = false;
       return;
     }
     bar.hidden = false;
-    if (hint) hint.hidden = true;
     bar.innerHTML =
       `<span class="ta-filters-label">当前联动筛选</span>` +
       chips.map((c) => `<button type="button" class="ta-filter-chip" data-ta-clear="${c.kind}">${escapeHtml(c.label)} ×</button>`).join('') +
@@ -2614,12 +2614,12 @@
   };
 
   const PRICING_DEEPSEEK_SCHEDULE_HINT =
-    '忙时：工作日 09-12 / 14-18（北京时间），其余时段及周末/节假日为闲时 5 折';
+    '忙时：工作日 09-12 / 14-18（北京时间，含法定调休补班）；其余时段及周末/节假日为闲时 5 折';
   const PRICING_FAVORITES_STORAGE_KEY = 'qh-pricing-favorites-v1';
   const DEFAULT_PRICING_FAVORITES = Object.freeze([
-    'AGY:gemini-4-neon',
-    'GPT:gpt-6.3-astra',
-    'OPC:deepseek-v4.1-flash',
+    'gemini-4-neon',
+    'gpt-6.3-astra',
+    'deepseek-v4.1-flash',
   ]);
   const PRICING_SUBSCRIPTION_ORDER = ['AGY', 'GPT', 'OPC'];
   const PRICING_SUBSCRIPTION_META = {
@@ -2652,20 +2652,41 @@
     xiaomi: 'Xiaomi / MiMo',
   };
 
+  function normalizePricingFavoriteKey(raw) {
+    let key = String(raw ?? '').trim();
+    if (!key) return '';
+    const legacy = key.match(/^([A-Za-z0-9_-]+):(.+)$/);
+    if (legacy && /^(agy|gpt|opc)$/i.test(legacy[1])) key = legacy[2];
+    return key.trim().toLowerCase();
+  }
+
+  function normalizePricingFavoritesList(list) {
+    const out = [];
+    const seen = new Set();
+    for (const item of Array.isArray(list) ? list : []) {
+      if (typeof item !== 'string') continue;
+      const key = normalizePricingFavoriteKey(item);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(key);
+    }
+    return out;
+  }
+
   function readPricingFavorites() {
     try {
       const raw = window.localStorage.getItem(PRICING_FAVORITES_STORAGE_KEY);
       if (raw === null || raw === undefined) return [...DEFAULT_PRICING_FAVORITES];
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [...DEFAULT_PRICING_FAVORITES];
-      const out = [];
-      for (const item of parsed) {
-        if (typeof item !== 'string') continue;
-        const key = item.trim();
-        if (!key || out.includes(key)) continue;
-        out.push(key);
+      const normalized = normalizePricingFavoritesList(parsed);
+      // Migrate legacy PLATFORM:canonicalId entries transparently on read.
+      if (JSON.stringify(normalized) !== JSON.stringify(parsed)) {
+        try {
+          window.localStorage.setItem(PRICING_FAVORITES_STORAGE_KEY, JSON.stringify(normalized));
+        } catch {}
       }
-      return out;
+      return normalized;
     } catch {
       return [...DEFAULT_PRICING_FAVORITES];
     }
@@ -2691,18 +2712,71 @@
     fetchSeq: 0,
     transitionTimer: null,
     previouslyFocused: null,
+    lastCard: null,
   };
 
-  function togglePricingFavorite(key) {
-    const k = String(key || '').trim();
+  function focusPricingElement(scopeEl, selector, fallbackRoot) {
+    for (const root of [scopeEl, fallbackRoot]) {
+      try {
+        if (!root || typeof root.querySelector !== 'function') continue;
+        const el = root.querySelector(selector);
+        if (el && typeof el.focus === 'function') {
+          el.focus();
+          return true;
+        }
+      } catch {}
+    }
+    return false;
+  }
+
+  function restorePricingFavoriteFocus(canonicalId) {
+    if (!pricingState.open) return;
+    const tbodyEl = document.getElementById('qh-pricing-tbody');
+    const drawer = document.getElementById('qh-pricing-drawer');
+    if (canonicalId && focusPricingElement(tbodyEl, `[data-fav-id="${canonicalId}"]`, drawer)) return;
+    if (focusPricingElement(tbodyEl, '[data-fav-id]', drawer)) return;
+    if (focusPricingElement(tbodyEl, 'button', drawer)) return;
+    try {
+      drawer?.focus?.();
+    } catch {}
+  }
+
+  function focusPricingBackButton() {
+    if (!pricingState.open) return;
+    const byId = document.getElementById('qh-pricing-back-btn');
+    if (byId && typeof byId.focus === 'function') {
+      try {
+        byId.focus();
+        return;
+      } catch {}
+    }
+    focusPricingElement(document.getElementById('qh-pricing-breadcrumb'), '#qh-pricing-back-btn', null);
+  }
+
+  function focusPricingCard(backTarget) {
+    if (!pricingState.open) return;
+    const cardsEl = document.getElementById('qh-pricing-cards');
+    const kind = backTarget === 'subscriptions' ? 'platform' : 'provider';
+    const last = pricingState.lastCard;
+    if (last && last.kind === kind && last.value) {
+      if (focusPricingElement(cardsEl, `[data-pricing-${kind}="${last.value}"]`, null)) return;
+    }
+    focusPricingElement(cardsEl, `[data-pricing-${kind}]`, null);
+  }
+
+  function togglePricingFavorite(rawKey) {
+    const k = normalizePricingFavoriteKey(rawKey);
     if (!k) return;
-    const current = Array.isArray(pricingState.favorites) ? [...pricingState.favorites] : [];
+    // Re-read the latest persisted favorites so multiple open Quota Hub views
+    // never clobber each other's toggles.
+    const current = readPricingFavorites();
     const idx = current.indexOf(k);
     if (idx >= 0) current.splice(idx, 1);
     else current.push(k);
     pricingState.favorites = current;
     writePricingFavorites(current);
     renderPricingDrawer();
+    restorePricingFavoriteFocus(k);
   }
 
   function scheduleDsTransitionRefresh(status) {
@@ -2928,6 +3002,26 @@
     return id.charAt(0).toUpperCase() + id.slice(1);
   }
 
+  function matchPricingSearch(entry, query) {
+    if (!entry || typeof entry !== 'object') return false;
+    const q = String(query ?? '').trim().toLowerCase();
+    if (!q) return true;
+    const providerRaw = String(entry.provider || '').trim();
+    const providerKey = providerRaw.toLowerCase();
+    const providerLabel = PRICING_PROVIDER_LABELS[providerKey] || pricingProviderLabel(providerRaw, null);
+    const fields = [
+      entry.displayName,
+      pricingCleanDisplayName(entry),
+      entry.canonicalId,
+      entry.id,
+      providerRaw,
+      providerKey,
+      providerLabel,
+      entry.platform,
+    ];
+    return fields.some((value) => String(value || '').toLowerCase().includes(q));
+  }
+
   const PRICING_LOGOS = Object.freeze({
     openai:
       '<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 2.6 3.9 7.3v9.4L12 21.4l8.1-4.7V7.3L12 2.6Z"/><path d="M12 7.2 8 9.6v4.8l4 2.4 4-2.4V9.6L12 7.2Z"/><path d="M12 2.6v4.6M3.9 7.3l4 2.3M3.9 16.7l4-2.3M12 21.4v-4.6M20.1 16.7l-4-2.3M20.1 7.3l-4 2.3"/></g>',
@@ -3107,7 +3201,7 @@
     if (!favoriteKey) return '';
     return (
       `<button type="button" class="qh-pricing-star-btn${favorite ? ' is-fav' : ''}" ` +
-      `data-pricing-fav-toggle="${escapeHtml(favoriteKey)}" aria-pressed="${favorite ? 'true' : 'false'}" ` +
+      `data-pricing-fav-toggle="${escapeHtml(favoriteKey)}" data-fav-id="${escapeHtml(favoriteKey)}" aria-pressed="${favorite ? 'true' : 'false'}" ` +
       `title="${favorite ? '取消常用模型' : '加入常用模型'}">${favorite ? '★' : '☆'}</button>`
     );
   }
@@ -3119,14 +3213,22 @@
     const fx = diagState.fxRate;
     const canonical = entry.canonicalId || entry.id || '';
     const displayName = pricingCleanDisplayName(entry);
-    const favoritePlatform = String(opts.favoritePlatform || '');
-    const favoriteKey = favoritePlatform && canonical ? `${favoritePlatform}:${canonical}` : '';
+    const favoriteKey = canonical;
     const favorite = favoriteKey ? (pricingState.favorites || []).includes(favoriteKey) : false;
     const starBtn = pricingStarBtnHtml(favoriteKey, favorite);
     const subtitleHtml = pricingSubtitleHtml(entry, data);
-    const platformBadge = opts.platformBadge
-      ? `<span class="qh-pricing-badge qh-pricing-badge-platform">${escapeHtml(String(opts.platformBadge))}</span>`
-      : '';
+    const badgeList = [];
+    if (Array.isArray(opts.platformBadges)) {
+      for (const badge of opts.platformBadges) {
+        const text = String(badge || '').trim();
+        if (text && !badgeList.includes(text)) badgeList.push(text);
+      }
+    } else if (opts.platformBadge) {
+      badgeList.push(String(opts.platformBadge));
+    }
+    const platformBadge = badgeList
+      .map((badge) => `<span class="qh-pricing-badge qh-pricing-badge-platform">${escapeHtml(badge)}</span>`)
+      .join('');
     const badges =
       platformBadge +
       `<span class="qh-pricing-badge qh-pricing-badge-src">${escapeHtml(pricingSourceLabel(entry.source))}</span>` +
@@ -3261,13 +3363,8 @@
     const subs = pricingSubscriptions(data, allModels);
     const providers = pricingProviderList(data, allModels);
     const q = String(pricingState.search || '').trim().toLowerCase();
-    const matchesQuery = (entry, extraLabels = []) =>
-      [entry?.displayName, entry?.canonicalId, entry?.id, entry?.provider, entry?.platform, ...extraLabels].some((v) =>
-        String(v || '').toLowerCase().includes(q),
-      );
     const renderRow = (entry, platform, { platformBadge = false } = {}) =>
       renderPricingEntryHtml(entry, dsStatus, data, {
-        favoritePlatform: platform,
         ...(platformBadge ? { platformBadge: platform } : {}),
       });
     const emptyRow = (text) => `<tr><td colspan="5" class="qh-pricing-empty">${escapeHtml(text)}</td></tr>`;
@@ -3275,18 +3372,31 @@
     if (pricingState.tab === 'favorites') {
       hideCardsAndBreadcrumb();
       const rows = [];
+      const seenFav = new Set();
       for (const rawKey of pricingState.favorites || []) {
-        const key = String(rawKey || '');
-        const idx = key.indexOf(':');
-        if (idx <= 0) continue;
-        const plat = key.slice(0, idx).toUpperCase();
-        const canon = key.slice(idx + 1);
-        const entry =
-          (subs[plat]?.models || []).find((m) => (m.canonicalId || m.id) === canon) ||
-          allModels.find((m) => (m.canonicalId || m.id) === canon);
+        const canon = normalizePricingFavoriteKey(rawKey);
+        if (!canon || seenFav.has(canon)) continue;
+        seenFav.add(canon);
+        const plats = PRICING_SUBSCRIPTION_ORDER.filter((plat) =>
+          (subs[plat]?.models || []).some((m) => (m.canonicalId || m.id) === canon),
+        );
+        let entry = allModels.find((m) => (m.canonicalId || m.id) === canon);
+        if (!entry) {
+          for (const plat of plats) {
+            const found = (subs[plat]?.models || []).find((m) => (m.canonicalId || m.id) === canon);
+            if (found) {
+              entry = found;
+              break;
+            }
+          }
+        }
         if (!entry) continue;
-        if (q && !matchesQuery(entry, [plat, subs[plat]?.name, subs[plat]?.subtitle])) continue;
-        rows.push({ entry, platform: plat });
+        const searchEntry = { ...entry, platform: plats.join(' ') || entry.platform || '' };
+        if (q && !matchPricingSearch(searchEntry, q)) continue;
+        const platformBadges = plats.length
+          ? plats
+          : [pricingProviderLabel(entry.provider, data)].filter(Boolean);
+        rows.push({ entry, platformBadges });
       }
       rows.sort((a, b) => pricingCompareNewestFirst(a.entry, b.entry));
       if (rows.length === 0) {
@@ -3303,7 +3413,13 @@
           showTable(emptyRow('暂无匹配的常用模型'));
         }
       } else {
-        showTable(rows.map(({ entry, platform }) => renderRow(entry, platform, { platformBadge: true })).join(''));
+        showTable(
+          rows
+            .map(({ entry, platformBadges }) =>
+              renderPricingEntryHtml(entry, dsStatus, data, { platformBadges }),
+            )
+            .join(''),
+        );
       }
       setFoot(`共 ${rows.length} 个常用模型`);
       return;
@@ -3319,7 +3435,7 @@
           for (const entry of sub.models) {
             const key = `${plat}:${entry.canonicalId || entry.id}`;
             if (seen.has(key)) continue;
-            if (!matchesQuery(entry, [plat, sub.name, sub.subtitle])) continue;
+            if (!matchPricingSearch(entry, q)) continue;
             seen.add(key);
             rows.push({ entry, platform: plat });
           }
@@ -3345,7 +3461,7 @@
         if (breadcrumbEl) {
           breadcrumbEl.hidden = false;
           breadcrumbEl.innerHTML =
-            `<button type="button" class="qh-pricing-back-btn" data-pricing-back="subscriptions">← 返回订阅平台</button>` +
+            `<button type="button" id="qh-pricing-back-btn" class="qh-pricing-back-btn" data-pricing-back="subscriptions">← 返回订阅平台</button>` +
             `<span class="qh-pricing-logo qh-logo-${plat.toLowerCase()}" aria-hidden="true">${pricingLogoSvg(plat.toLowerCase())}</span>` +
             `<span class="qh-pricing-crumb-title">${escapeHtml(sub.name)}</span>` +
             `<span class="qh-pricing-crumb-sub">${escapeHtml(sub.subtitle)}</span>` +
@@ -3385,7 +3501,7 @@
     if (q) {
       hideCardsAndBreadcrumb();
       const rows = allModels
-        .filter((entry) => matchesQuery(entry, [pricingProviderLabel(entry.provider, data)]))
+        .filter((entry) => matchPricingSearch(entry, q))
         .map((entry) => ({ entry, platform: pricingPlatformForEntry(entry, subs) }));
       rows.sort((a, b) => pricingCompareNewestFirst(a.entry, b.entry));
       showTable(
@@ -3415,7 +3531,7 @@
       if (breadcrumbEl) {
         breadcrumbEl.hidden = false;
         breadcrumbEl.innerHTML =
-          `<button type="button" class="qh-pricing-back-btn" data-pricing-back="all">← 返回供应商</button>` +
+          `<button type="button" id="qh-pricing-back-btn" class="qh-pricing-back-btn" data-pricing-back="all">← 返回供应商</button>` +
           `<span class="qh-pricing-logo qh-logo-${escapeHtml(prov.id)}" aria-hidden="true">${pricingLogoSvg(prov.id)}</span>` +
           `<span class="qh-pricing-crumb-title">${escapeHtml(prov.name)}</span>` +
           `<span class="qh-pricing-crumb-count qh-num">${list.length} 个模型</span>`;
@@ -3678,7 +3794,9 @@
       const plat = String(platformBtn.dataset.pricingPlatform || '').toUpperCase();
       if (PRICING_SUBSCRIPTION_ORDER.includes(plat)) {
         pricingState.subscriptionPlatform = plat;
+        pricingState.lastCard = { kind: 'platform', value: plat };
         renderPricingDrawer();
+        focusPricingBackButton();
       }
       return;
     }
@@ -3687,7 +3805,9 @@
       const prov = String(providerBtn.dataset.pricingProvider || '').toLowerCase();
       if (prov) {
         pricingState.provider = prov;
+        pricingState.lastCard = { kind: 'provider', value: prov };
         renderPricingDrawer();
+        focusPricingBackButton();
       }
     }
   });
@@ -3698,7 +3818,38 @@
     if (target === 'subscriptions') pricingState.subscriptionPlatform = '';
     else if (target === 'all') pricingState.provider = '';
     renderPricingDrawer();
+    focusPricingCard(target);
   });
+  try {
+    window.addEventListener('storage', (event) => {
+      const key = event?.key;
+      if (key === PRICING_FAVORITES_STORAGE_KEY || key === null || key === undefined) {
+        let next = null;
+        if (key === PRICING_FAVORITES_STORAGE_KEY && typeof event?.newValue === 'string') {
+          try {
+            const parsed = JSON.parse(event.newValue);
+            if (Array.isArray(parsed)) next = normalizePricingFavoritesList(parsed);
+          } catch {}
+        } else if (key === PRICING_FAVORITES_STORAGE_KEY && event?.newValue === null) {
+          next = [...DEFAULT_PRICING_FAVORITES];
+        }
+        pricingState.favorites = next || readPricingFavorites();
+        if (pricingState.open) renderPricingDrawer();
+      }
+      if (key === CURRENCY_PREF_STORAGE_ID || key === null || key === undefined) {
+        const rawNew =
+          key === CURRENCY_PREF_STORAGE_ID && typeof event?.newValue === 'string'
+            ? event.newValue.trim().toUpperCase()
+            : '';
+        const cur = rawNew === 'CNY' || rawNew === 'USD' ? rawNew : readStoredCurrency();
+        diagState.currency = cur === 'CNY' ? 'CNY' : 'USD';
+        syncCurrencyControls();
+        renderDiagPanel();
+        renderTokensPanel();
+        if (pricingState.open) renderPricingDrawer();
+      }
+    });
+  } catch {}
   document.getElementById('qh-pricing-tbody')?.addEventListener('click', (e) => {
     const favBtn = e.target?.closest?.('[data-pricing-fav-toggle]');
     if (favBtn) {

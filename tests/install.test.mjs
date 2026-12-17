@@ -929,3 +929,78 @@ test('install detects an old running sidecar missing /api/hub/pricing as restart
   assert.equal(res.sidecarHealth.ok, true);
   assert.equal(res.restartRequired, true, 'old sidecar without /api/hub/pricing must require restart');
 });
+
+test('install marks v1 sidecar restartRequired when pricing lacks v2 schema or ignored-records still responds 200', async (t) => {
+  const startSidecar = async (handler) => {
+    const server = http.createServer(handler);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    return server;
+  };
+  const makeInstaller = (env, port) =>
+    createInstaller({
+      repoDir: REPO_ROOT,
+      homeDir: env.homeDir,
+      geminiDir: env.geminiDir,
+      pluginsRoot: env.pluginsRoot,
+      pluginDir: env.pluginDir,
+      themeUserDir: env.themeUserDir,
+      themeBackupRoot: env.themeBackupRoot,
+      configJsonPath: env.configJsonPath,
+      port,
+      waitForSidecarMs: 1000,
+    });
+  const baseRoutes = (req, res, { pricing, ignoredStatus }) => {
+    if (req.url === '/global') {
+      res.setHeader('Content-Type', 'text/html');
+      res.end('<html><title>额度中枢</title></html>');
+      return;
+    }
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/health') {
+      res.end(JSON.stringify({ ok: true }));
+    } else if (req.url === '/api/embed/status') {
+      res.end(JSON.stringify({ ok: true, targets: { diag: {}, token: {} } }));
+    } else if (req.url?.startsWith('/api/hub/diag')) {
+      res.end(JSON.stringify({ ok: true, scope: 'gpt', quotaCards: [], summary: {}, items: [] }));
+    } else if (req.url === '/api/hub/pricing') {
+      res.end(JSON.stringify(pricing));
+    } else if (req.url === '/api/hub/ignored-records') {
+      res.statusCode = ignoredStatus;
+      res.end(JSON.stringify({ ok: ignoredStatus === 200, records: [] }));
+    } else {
+      res.statusCode = 404;
+      res.end(JSON.stringify({ ok: false, error: 'not_found' }));
+    }
+  };
+
+  // Variant A: v1 pricing returns 200 but lacks subscriptions/providers.
+  const envA = createIsolatedEnv(t);
+  const oldPricingServer = await startSidecar((req, res) =>
+    baseRoutes(req, res, {
+      pricing: { ok: true, deepseekStatus: { offPeak: false }, allModels: [] },
+      ignoredStatus: 404,
+    }),
+  );
+  const resA = await makeInstaller(envA, oldPricingServer.address().port).install();
+  assert.equal(resA.sidecarHealth.ok, true);
+  assert.equal(resA.restartRequired, true, 'v1 pricing without subscriptions/providers must require restart');
+
+  // Variant B: v2 pricing schema is present, but v1 ignored-records route still returns 200.
+  const envB = createIsolatedEnv(t);
+  const v1IgnoredServer = await startSidecar((req, res) =>
+    baseRoutes(req, res, {
+      pricing: {
+        ok: true,
+        deepseekStatus: { offPeak: false },
+        subscriptions: { AGY: { models: [] }, GPT: { models: [] }, OPC: { models: [] } },
+        providers: [],
+        allModels: [],
+      },
+      ignoredStatus: 200,
+    }),
+  );
+  const resB = await makeInstaller(envB, v1IgnoredServer.address().port).install();
+  assert.equal(resB.sidecarHealth.ok, true);
+  assert.equal(resB.restartRequired, true, 'v1 ignored-records 200 must require restart');
+});

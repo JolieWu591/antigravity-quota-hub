@@ -1132,3 +1132,164 @@ test('getCatalogSnapshot sorts newest-first, exposes dynamic subscriptions and p
   assert.ok(openProvider && openProvider.count >= 1);
   assert.ok(openProvider.name === 'OpenAI');
 });
+
+test('models.dev and override entries without release_date inherit baseline releaseDate and stay newest-first', async (t) => {
+  const dataDir = makeTempDir(t);
+  const fetchFn = async (url) => {
+    if (String(url) === MODELS_DEV_API_URL) {
+      return jsonResponse({
+        openai: {
+          models: {
+            'gpt-6.3-astra': {
+              name: 'GPT-6.3 Astra',
+              cost: { input: 9, output: 45, cache_read: 0.45 },
+            },
+            'gpt-6-luna': {
+              name: 'GPT-6 Luna',
+              cost: { input: 0.1, output: 0.5 },
+            },
+          },
+        },
+      });
+    }
+    return jsonResponse({}, 404);
+  };
+  const registry = createPricingRegistry({ dataDir, nowFn: () => NOW, fetchFn, disableAutoSync: true });
+  await registry.refresh({ force: true, nowMs: NOW });
+
+  const astra = registry.resolveModelPricing('gpt-6.3-astra', { timestampMs: NOW });
+  assert.equal(astra.source, 'models.dev');
+  assert.equal(astra.releaseDate, '2026-11-18', 'missing models.dev release_date must inherit baseline');
+  const luna = registry.resolveModelPricing('gpt-6-luna', { timestampMs: NOW });
+  assert.equal(luna.releaseDate, '2026-08-15');
+
+  const snap = registry.getCatalogSnapshot({ nowMs: NOW });
+  const astraIdx = snap.allModels.findIndex((m) => m.canonicalId === 'gpt-6.3-astra');
+  const lunaIdx = snap.allModels.findIndex((m) => m.canonicalId === 'gpt-6-luna');
+  assert.ok(astraIdx >= 0 && lunaIdx >= 0);
+  assert.ok(astraIdx < lunaIdx, 'gpt-6.3-astra should remain sorted ahead of older gpt-6-luna');
+
+  fs.writeFileSync(
+    path.join(dataDir, 'pricing-overrides.json'),
+    JSON.stringify({
+      models: {
+        'gpt-6.3-astra': { in: 9, cache: 0.45, out: 45 },
+      },
+    }),
+    'utf8',
+  );
+  registry.reloadOverrides();
+  const overridden = registry.resolveModelPricing('gpt-6.3-astra', { timestampMs: NOW });
+  assert.equal(overridden.source, 'override');
+  assert.equal(overridden.releaseDate, '2026-11-18', 'override without releaseDate must inherit baseline');
+
+  const snap2 = registry.getCatalogSnapshot({ nowMs: NOW });
+  const astraEntry = snap2.allModels.find((m) => m.canonicalId === 'gpt-6.3-astra');
+  assert.equal(astraEntry.releaseDate, '2026-11-18');
+  const astraIdx2 = snap2.allModels.findIndex((m) => m.canonicalId === 'gpt-6.3-astra');
+  const lunaIdx2 = snap2.allModels.findIndex((m) => m.canonicalId === 'gpt-6-luna');
+  assert.ok(astraIdx2 < lunaIdx2);
+});
+
+test('AGY subscription dynamically discovers next-gen Gemini 4 and Claude Opus/Sonnet 5 models from models.dev', async (t) => {
+  const compacted = __internals.compactModelsDev({
+    google: {
+      models: {
+        'gemini-4-xenon': {
+          name: 'Gemini 4 Xenon',
+          release_date: '2026-12-10',
+          cost: { input: 4, output: 20, cache_read: 0.2 },
+        },
+        'gemini-2.5-pro': { name: 'Gemini 2.5 Pro', cost: { input: 1.25, output: 10 } },
+      },
+    },
+    anthropic: {
+      models: {
+        'claude-opus-5-6': {
+          name: 'Claude Opus 5.6',
+          release_date: '2026-12-11',
+          cost: { input: 4, output: 20, cache_read: 0.2 },
+        },
+        'claude-sonnet-5-6': {
+          name: 'Claude Sonnet 5.6',
+          cost: { input: 2, output: 10 },
+        },
+        'claude-sonnet-4-6': { name: 'Claude Sonnet 4.6', cost: { input: 3, output: 15 } },
+        'claude-haiku-5-5': { name: 'Claude Haiku 5.5', cost: { input: 1, output: 5 } },
+      },
+    },
+  });
+  assert.ok(compacted.subscriptions.agy.includes('gemini-4-xenon'));
+  assert.ok(compacted.subscriptions.agy.includes('claude-opus-5-6'));
+  assert.ok(compacted.subscriptions.agy.includes('claude-sonnet-5-6'));
+  for (const legacy of ['gemini-2.5-pro', 'claude-sonnet-4-6', 'claude-haiku-5-5']) {
+    assert.equal(compacted.subscriptions.agy.includes(legacy), false, `${legacy} must not join AGY dynamically`);
+  }
+
+  const dataDir = makeTempDir(t);
+  const fetchFn = async (url) => {
+    if (String(url) === MODELS_DEV_API_URL) {
+      return jsonResponse({
+        google: {
+          models: {
+            'gemini-4-xenon': {
+              name: 'Gemini 4 Xenon',
+              release_date: '2026-12-10',
+              cost: { input: 4, output: 20, cache_read: 0.2 },
+            },
+            'gemini-2.5-pro': { name: 'Gemini 2.5 Pro', cost: { input: 1.25, output: 10 } },
+          },
+        },
+        anthropic: {
+          models: {
+            'claude-opus-5-6': {
+              name: 'Claude Opus 5.6',
+              release_date: '2026-12-11',
+              cost: { input: 4, output: 20, cache_read: 0.2 },
+            },
+          },
+        },
+      });
+    }
+    return jsonResponse({}, 404);
+  };
+  const registry = createPricingRegistry({ dataDir, nowFn: () => NOW, fetchFn, disableAutoSync: true });
+  await registry.refresh({ force: true, nowMs: NOW });
+  const snap = registry.getCatalogSnapshot({ nowMs: NOW });
+  const agyIds = snap.subscriptions.AGY.models.map((m) => m.canonicalId);
+  assert.ok(agyIds.includes('gemini-4-xenon'), 'newly synced Gemini 4 model should appear in 我的订阅 AGY');
+  assert.ok(agyIds.includes('claude-opus-5-6'), 'newly synced Claude Opus 5 model should appear in 我的订阅 AGY');
+  assert.equal(agyIds.includes('gemini-2.5-pro'), false);
+});
+
+test('subscriptions stay a subset of allModels and providers counts for offline prefix-fallback models', (t) => {
+  const dataDir = makeTempDir(t);
+  const registry = createPricingRegistry({
+    dataDir,
+    nowFn: () => NOW,
+    fetchFn: async () => jsonResponse({}, 404),
+    disableAutoSync: true,
+  });
+  const snap = registry.getCatalogSnapshot({
+    activeModels: [{ id: 'gpt-5-mini', platform: 'GPT' }],
+    nowMs: NOW,
+  });
+  const allIds = snap.allModels.map((m) => m.canonicalId);
+  assert.ok(allIds.includes('gpt-5-mini'), 'observed prefix-fallback model must be present in allModels');
+  assert.ok(
+    snap.subscriptions.GPT.models.some((m) => m.canonicalId === 'gpt-5-mini'),
+    'observed prefix-fallback model should appear in GPT subscription',
+  );
+  assert.ok(snap.allModels.some((m) => m.canonicalId === 'gpt-5-mini' && m.provider === 'openai'));
+  const openaiProvider = snap.providers.find((p) => p.id === 'openai');
+  assert.equal(
+    openaiProvider.count,
+    snap.allModels.filter((m) => m.provider === 'openai').length,
+    'providers openai count must include the prefix-fallback model',
+  );
+  for (const key of ['AGY', 'GPT', 'OPC']) {
+    for (const model of snap.subscriptions[key].models) {
+      assert.ok(allIds.includes(model.canonicalId), `${key} model ${model.canonicalId} missing from allModels`);
+    }
+  }
+});

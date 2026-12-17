@@ -620,7 +620,7 @@ export function createInstaller(options = {}) {
 
   async function checkHubRouteLoaded() {
     try {
-      const [embedRes, pageRes, diagRes, pricingRes] = await Promise.all([
+      const [embedRes, pageRes, diagRes, pricingRes, ignoredRes] = await Promise.all([
         fetchImpl(`http://127.0.0.1:${port}/api/embed/status`, {
           signal: AbortSignal.timeout(5000),
         }),
@@ -633,6 +633,9 @@ export function createInstaller(options = {}) {
         fetchImpl(`http://127.0.0.1:${port}/api/hub/pricing`, {
           signal: AbortSignal.timeout(12000),
         }),
+        fetchImpl(`http://127.0.0.1:${port}/api/hub/ignored-records`, {
+          signal: AbortSignal.timeout(5000),
+        }),
       ]);
       if (
         !embedRes.ok ||
@@ -642,6 +645,9 @@ export function createInstaller(options = {}) {
       ) {
         return false;
       }
+      // A still-running v1 sidecar exposes the removed ignored-records route:
+      // the upgraded server must be restarted to drop it.
+      if (ignoredRes.ok || ignoredRes.status === 200) return false;
       const [embedJson, html, diagJson, pricingJson] = await Promise.all([
         embedRes.json(),
         pageRes.text(),
@@ -654,9 +660,12 @@ export function createInstaller(options = {}) {
           html.includes('额度中枢') &&
           diagJson?.ok &&
           diagJson?.scope === 'gpt' &&
-          pricingJson?.ok &&
+          pricingJson?.ok === true &&
           pricingJson?.deepseekStatus &&
-          typeof pricingJson.deepseekStatus === 'object',
+          typeof pricingJson.deepseekStatus === 'object' &&
+          pricingJson?.subscriptions &&
+          typeof pricingJson.subscriptions === 'object' &&
+          Array.isArray(pricingJson?.providers),
       );
     } catch {
       return false;
@@ -940,16 +949,41 @@ export function createInstaller(options = {}) {
         itemsCount: Array.isArray(parsed?.items) ? parsed.items.length : 0,
       }));
 
-      pricingCheck = await probeJson('/api/hub/pricing', (parsed) => ({
+      let ignoredRecordsGone = false;
+      try {
+        const ignoredRes = await fetchRoute('/api/hub/ignored-records', 5000);
+        rawResponses.push({ source: '/api/hub/ignored-records', text: ignoredRes.text });
+        ignoredRecordsGone = ignoredRes.status !== 200 && !ignoredRes.ok;
+      } catch {
+        ignoredRecordsGone = false;
+      }
+
+      const pricingProbe = await probeJson('/api/hub/pricing', (parsed) => ({
         ok: Boolean(
-          parsed?.ok &&
+          parsed?.ok === true &&
             parsed?.deepseekStatus &&
             typeof parsed.deepseekStatus === 'object' &&
-            Array.isArray(parsed?.allModels),
+            parsed?.subscriptions &&
+            typeof parsed.subscriptions === 'object' &&
+            Array.isArray(parsed?.allModels) &&
+            Array.isArray(parsed?.providers),
+        ),
+        v2Schema: Boolean(
+          parsed?.ok === true &&
+            parsed?.deepseekStatus &&
+            typeof parsed.deepseekStatus === 'object' &&
+            parsed?.subscriptions &&
+            typeof parsed.subscriptions === 'object' &&
+            Array.isArray(parsed?.providers),
         ),
         source: parsed?.source || null,
         modelsCount: Array.isArray(parsed?.allModels) ? parsed.allModels.length : 0,
       }));
+      pricingCheck = {
+        ...pricingProbe,
+        ignoredRecordsGone,
+        ok: Boolean(pricingProbe.ok && pricingProbe.v2Schema && ignoredRecordsGone),
+      };
 
       const rmCodex = await probeJson('/api/reset-monitor', (parsed) => ({
         ok: Boolean(
