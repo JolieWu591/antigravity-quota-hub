@@ -916,6 +916,7 @@ function createQuotaRuntime(options = {}) {
 
   function invalidateAnalyticsCaches() {
     tokensCache.clear();
+    observedPricingModels.clear();
   }
 
   function listIgnoredRecords() {
@@ -956,6 +957,7 @@ function createQuotaRuntime(options = {}) {
       triggerPricingRefresh(now);
     }
 
+    const { ignoredIds } = getIgnoredOptions();
     const activeMap = new Map(observedPricingModels);
     const addActive = (id, platform = '') => {
       const rawId = typeof id === 'string' ? id.trim() : '';
@@ -968,7 +970,7 @@ function createQuotaRuntime(options = {}) {
     };
 
     try {
-      const codex = collectCodexTokenAnalytics({ codexDir, nowMs: now, pricingRegistry });
+      const codex = collectCodexTokenAnalytics({ codexDir, nowMs: now, pricingRegistry, ignoredIds });
       for (const record of codex?.records || []) {
         addActive(record.model, 'GPT');
       }
@@ -983,6 +985,7 @@ function createQuotaRuntime(options = {}) {
           range: 'all',
           nowMs: now,
           pricingRegistry,
+          ignoredIds,
         });
         for (const record of opc?.records || []) {
           if (record.isRangeAggregate) continue;
