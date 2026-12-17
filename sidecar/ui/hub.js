@@ -320,12 +320,21 @@
     return `${(Number(rate) * 100).toFixed(1)}%`;
   }
 
-  function fmtUsdExact(usd) {
-    const u = Math.max(0, Number(usd) || 0);
-    if (u <= 0) return '$0.00';
-    if (u < 0.01) return '<$0.01';
-    if (u < 10) return `$${u.toFixed(2)}`;
-    return `$${u.toFixed(1)}`;
+  /**
+   * Format a per-1M-token unit price with smart precision so sub-cent rates
+   * (e.g. DeepSeek cache $0.003 / $0.006 / ¥0.020) never round to 0.00.
+   */
+  function fmtUnitPrice(usd, currency = 'USD', fxRate = 7.25) {
+    const cur = String(currency || 'USD').toUpperCase() === 'CNY' ? 'CNY' : 'USD';
+    const rate = Number(fxRate) > 0 ? Number(fxRate) : 1;
+    const raw = Math.max(0, Number(usd) || 0);
+    const val = cur === 'CNY' ? raw * rate : raw;
+    const sym = cur === 'CNY' ? '¥' : '$';
+    if (val <= 0) return `${sym}0`;
+    let decimals = 2;
+    if (val < 0.001) decimals = 4;
+    else if (val < 0.1) decimals = 3;
+    return `${sym}${val.toFixed(decimals)}`;
   }
 
   function fmtDurSec(sec) {
@@ -698,6 +707,7 @@
     page: 1,
     pageSize: readStoredPageSize(),
     expandedRowKey: '',
+    ignoredExpanded: false,
     reqCopiedKey: '',
     reportCopiedUntilMs: 0,
     jsonCopiedUntilMs: 0,
@@ -729,6 +739,21 @@
     if (val < 10) return `${sym}${val.toFixed(2)}`;
     if (val < 100) return `${sym}${val.toFixed(1)}`;
     return `${sym}${Math.round(val)}`;
+  }
+
+  function fmtMoney(usd) {
+    const u = Math.max(0, Number(usd) || 0);
+    const isCny = diagState.currency === 'CNY' && diagState.fxRate > 0;
+    const val = isCny ? u * diagState.fxRate : u;
+    const sym = isCny ? '¥' : '$';
+    if (val <= 0) return `${sym}0.00`;
+    if (val < 0.01) return `<${sym}0.01`;
+    if (val < 10) return `${sym}${val.toFixed(2)}`;
+    return `${sym}${val.toFixed(1)}`;
+  }
+
+  function fmtUnitPriceNow(usd) {
+    return fmtUnitPrice(usd, diagState.currency, diagState.fxRate);
   }
 
   function shortDiagModelName(model) {
@@ -773,18 +798,8 @@
     const subEl = document.getElementById('qh-diag-sub');
     if (subEl) subEl.textContent = subMap[scope];
 
-    const currSw = document.getElementById('qh-diag-curr-sw');
-    if (currSw) {
-      for (const btn of currSw.querySelectorAll('[data-diag-cur]')) {
-        const active = btn.dataset.diagCur === diagState.currency;
-        btn.classList.toggle('active', active);
-        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-      }
-    }
-    const fxEl = document.getElementById('qh-diag-fx-pill');
-    if (fxEl) {
-      fxEl.textContent = `$1 ≈ ¥${Number(diagState.fxRate || 7.25).toFixed(2)}`;
-    }
+    syncCurrencyControls();
+    syncDeepSeekPills();
     const rangeSw = document.getElementById('qh-diag-range-sw');
     if (rangeSw) {
       for (const btn of rangeSw.querySelectorAll('[data-drange]')) {
@@ -873,7 +888,7 @@
             `    <span class="diag-q-calls qh-num">${z.ok ? (z.stale ? 'Zen 缓存（已陈旧）' : 'Zen CLI 在线') : 'Zen CLI 离线'}</span>` +
             `  </div>` +
             `  <div class="diag-q-budget-bar">` +
-            `    <span class="diag-q-bitem"><span class="diag-q-blbl">OPC · Zen 等效参考</span><span class="diag-q-bval qh-num">≈ ${escapeHtml(savedStr)}</span></span>` +
+            `    <span class="diag-q-bitem"><span class="diag-q-blbl">官方 API 等效价值</span><span class="diag-q-bval qh-num">≈ ${escapeHtml(savedStr)}</span></span>` +
             `    <span class="diag-q-bdivider"></span>` +
             `    <span class="diag-q-bstate-done">本地记录 ${Number(z.localCalls || 0)} 次 · 不消耗 Go 付费池</span>` +
             `  </div>` +
@@ -1088,6 +1103,47 @@
     }
   }
 
+  function renderDiagIgnoredBar(data) {
+    const bar = document.getElementById('qh-diag-ignored-bar');
+    const toggle = document.getElementById('qh-diag-ignored-toggle');
+    const list = document.getElementById('qh-diag-ignored-list');
+    if (!bar || !toggle || !list) return;
+    const records = Array.isArray(data?.ignoredRecords) ? data.ignoredRecords : [];
+    if (records.length === 0) {
+      bar.hidden = true;
+      list.hidden = true;
+      list.innerHTML = '';
+      toggle.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    bar.hidden = false;
+    const open = Boolean(diagState.ignoredExpanded);
+    toggle.textContent = open
+      ? `已忽略 ${records.length} 条记录 · 收起`
+      : `已忽略 ${records.length} 条记录 · 管理/恢复`;
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    list.hidden = !open;
+    list.innerHTML = open
+      ? records
+          .map((rec) => {
+            const id = String(rec?.id || '');
+            const model = rec?.model ? String(rec.model) : '未知模型';
+            const platform = rec?.platform ? String(rec.platform) : '未知来源';
+            const note = rec?.note ? ` · ${escapeHtml(String(rec.note))}` : '';
+            return (
+              `<div class="diag-ignored-item">` +
+              `  <div class="diag-ignored-item-main">` +
+              `    <strong>${escapeHtml(model)}</strong>` +
+              `    <span class="diag-ignored-meta qh-num">${escapeHtml(platform)} · ${escapeHtml(id)}${note}</span>` +
+              `  </div>` +
+              `  <button type="button" class="diag-mini-btn" data-restore-ignored="${escapeHtml(id)}">恢复</button>` +
+              `</div>`
+            );
+          })
+          .join('')
+      : '';
+  }
+
   function renderDiagTableAndFoot(data) {
     const tbody = document.getElementById('qh-diag-tbody');
     const footZone = document.getElementById('qh-diag-foot-zone');
@@ -1112,6 +1168,8 @@
         pinsZone.innerHTML = '';
       }
     }
+
+    renderDiagIgnoredBar(data);
 
     if (!tbody) return;
     const items = Array.isArray(data?.items) ? data.items : [];
@@ -1174,6 +1232,30 @@
               ? `<div class="diag-drop-sub qh-num">${Math.round(it.prevCacheRate * 100)}%→${Math.round((it.cacheRate || 0) * 100)}% · 多花 ${escapeHtml(diagFmtCost(it.wasteUsd, { mode: 'exact' }))}</div>`
               : '';
 
+          const rateObj = it.rate && typeof it.rate === 'object' ? it.rate : null;
+          const rateLine = rateObj
+            ? `单价：入 ${fmtUnitPriceNow(rateObj.in)} / 缓 ${fmtUnitPriceNow(rateObj.cache)} / 出 ${fmtUnitPriceNow(rateObj.out)} 每 1M`
+            : '';
+          const reasonText = it.offPeakReason ? dsReasonLabel(it.offPeakReason, it.holidayName) : '';
+          let pricePills = '';
+          if (it.pricingPeriod === 'off_peak') {
+            const tip = [reasonText, it.holidayName].filter(Boolean).join(' · ') || 'DeepSeek 错峰时段 5 折';
+            pricePills += `<span class="diag-price-pill diag-price-pill--offpeak" title="${escapeHtml(`错峰 5 折 · ${tip}`)}">错峰 5 折</span>`;
+          } else if (it.pricingPeriod === 'peak') {
+            pricePills += `<span class="diag-price-pill diag-price-pill--peak" title="${escapeHtml(reasonText || 'DeepSeek 高峰时段')}">高峰</span>`;
+          }
+          if (it.longContextApplied === true) {
+            pricePills += `<span class="diag-price-pill diag-price-pill--long" title="本次请求触发长上下文阶梯价（>272k）">>272k</span>`;
+          }
+          const costTitle = [rateLine, reasonText ? `时段：${reasonText}` : '', it.holidayName ? `节假日：${it.holidayName}` : '']
+            .filter(Boolean)
+            .join(' · ');
+          const platLower = String(it.platform || '').toLowerCase();
+          const canIgnore = Boolean(it.reqId) && platLower !== 'agy' && !platLower.startsWith('agy');
+          const ignoreBtn = canIgnore
+            ? `<button type="button" class="diag-ignore-btn" data-ignore-req="${escapeHtml(it.reqId)}" data-ignore-model="${escapeHtml(it.model || '')}" data-ignore-platform="${escapeHtml(it.platform || '')}" title="忽略这条误切模型或脏记录（可随时恢复）">忽略</button>`
+            : '';
+
           let detailHtml = '';
           if (expanded) {
             const ctxChange =
@@ -1188,6 +1270,9 @@
               `<div class="diag-detail-kv"><span class="diag-detail-k">上下文变化 / 占比</span><span class="diag-detail-v qh-num">${escapeHtml(`${ctxChange}${ctxUtil}`)}</span></div>` +
               `<div class="diag-detail-kv"><span class="diag-detail-k">思考 / 正文输出</span><span class="diag-detail-v qh-num">${escapeHtml(`思考 ${fmtCompact(it.thinkTok)} · 正文 ${fmtCompact(it.respTok ?? it.outTok)}`)}</span></div>` +
               `<div class="diag-detail-kv"><span class="diag-detail-k">费用拆解</span><span class="diag-detail-v qh-num">${escapeHtml(costBreak)}</span></div>` +
+              (rateLine
+                ? `<div class="diag-detail-kv"><span class="diag-detail-k">应用单价（每 1M）</span><span class="diag-detail-v qh-num">${escapeHtml(rateLine.replace(/^单价：/, ''))}</span></div>`
+                : '') +
               (it.reqId
                 ? `<div class="diag-detail-kv"><span class="diag-detail-k">Request ID</span><span class="diag-detail-v qh-num diag-detail-req-line"><span class="diag-detail-req-id">${escapeHtml(it.reqId)}</span><button type="button" class="diag-mini-btn" data-copy-req="${escapeHtml(it.reqId)}" data-copy-key="${escapeHtml(key)}">${diagState.reqCopiedKey === key ? '已复制' : '复制'}</button></span></div>`
                 : '') +
@@ -1201,11 +1286,11 @@
             `  <td class="qh-num diag-td-time">${escapeHtml(fmtTimeShortSec(it.ts))}</td>` +
             `  <td class="diag-td-sess">` +
             `    <div class="diag-sess-title">${escapeHtml(it.title || it.cid || '会话')}${platBadge}${badge}</div>` +
-            `    <div class="diag-sess-sub qh-num">${escapeHtml(`${shortDiagModelName(it.model)} · ${it.projectName || '未标注项目'}`)}</div>` +
+            `    <div class="diag-sess-sub qh-num"><span>${escapeHtml(`${shortDiagModelName(it.model)} · ${it.projectName || '未标注项目'}`)}</span>${pricePills}</div>` +
             `  </td>` +
             `  <td class="qh-num diag-td-num">${escapeHtml(`${fmtCompact(it.inTok)} / ${fmtCompact(it.cacheRead)} / ${fmtCompact(it.outTok)}`)}</td>` +
             `  <td class="qh-num diag-td-num"><div>${escapeHtml(deltaStr)}</div>${dropSub}</td>` +
-            `  <td class="qh-num diag-td-num"><strong>${escapeHtml(diagFmtCost(it.costUsd, { mode: 'exact' }))}</strong></td>` +
+            `  <td class="qh-num diag-td-num diag-td-cost"><div class="diag-cost-main"><strong title="${escapeHtml(costTitle)}">${escapeHtml(diagFmtCost(it.costUsd, { mode: 'exact' }))}</strong>${ignoreBtn}</div></td>` +
             `</tr>` +
             detailHtml
           );
@@ -1302,9 +1387,7 @@
         throw new Error(json?.error || `HTTP ${status}`);
       }
       diagState.dataByScope[scope] = json;
-      if (Number.isFinite(Number(json.fx?.rate)) && json.fx.rate > 0) {
-        diagState.fxRate = Number(json.fx.rate);
-      }
+      applySharedFx(json.fx?.rate);
     } catch (err) {
       if (err?.name === 'AbortError' || seq !== diagState.fetchSeq) return;
       diagState.error = err?.message || 'request_failed';
@@ -1447,6 +1530,8 @@
     for (const btn of document.querySelectorAll('#qh-ta-breakdown-tabs [data-tatab]')) {
       btn.classList.toggle('active', btn.dataset.tatab === taState.tab);
     }
+    syncCurrencyControls();
+    syncDeepSeekPills();
   }
 
   function taRenderActiveFilters() {
@@ -1499,7 +1584,7 @@
         <div class="ta-kpi-label"><span>${escapeHtml(METRIC_META[taState.metric].kpiTitle)}</span></div>
         <div class="ta-kpi-main-row">
           <div class="ta-kpi-value qh-num"><span>${escapeHtml(primaryStr)}</span>${taState.metric === 'calls' ? '<span class="ta-kpi-unit">次</span>' : ''}</div>
-          <div class="ta-kpi-cost-pill"><span class="ta-kpi-cost-lbl">API 参考价</span><span class="qh-num">≈ ${escapeHtml(fmtUsdExact(kpi.costUsd))}</span></div>
+          <div class="ta-kpi-cost-pill"><span class="ta-kpi-cost-lbl">API 参考价</span><span class="qh-num">≈ ${escapeHtml(fmtMoney(kpi.costUsd))}</span></div>
         </div>
         <div class="ta-kpi-meta qh-num">新入 <strong>${fmtTok(kpi.inputTokens)}</strong> · 缓读 <strong>${fmtTok(kpi.cacheReadTokens)}</strong> · 输出 <strong>${fmtTok(kpi.outputTokens)}</strong></div>
       </div>
@@ -1675,7 +1760,7 @@
         ? `<div class="ta-pool-pills">${pools
             .map((p) => {
               const active = taState.pool === p.pool ? ' active' : '';
-              return `<button type="button" class="ta-pool-pill${active}" data-filter-pool="${escapeHtml(p.pool)}"><span>${escapeHtml(p.pool)}</span><strong class="qh-num">${escapeHtml(taFmtMetric(taMetricVal(p)))}</strong><span class="ta-pool-cost qh-num">≈${escapeHtml(fmtUsdExact(p.costUsd))}</span></button>`;
+              return `<button type="button" class="ta-pool-pill${active}" data-filter-pool="${escapeHtml(p.pool)}"><span>${escapeHtml(p.pool)}</span><strong class="qh-num">${escapeHtml(taFmtMetric(taMetricVal(p)))}</strong><span class="ta-pool-cost qh-num">≈${escapeHtml(fmtMoney(p.costUsd))}</span></button>`;
             })
             .join('')}</div>`
         : '';
@@ -1701,12 +1786,16 @@
             const hit = taCacheRate(r);
             const isSel = isPool ? taState.pool === r.pool : taState.model === r.model;
             const poolBadge = !isPool && r.pool ? `<span class="ta-pool-tag">${escapeHtml(r.pool)}</span>` : '';
+            const rateTag = !isPool && r.rateSummary ? buildRateSummaryTag(r.rateSummary) : '';
+            const rateTagHtml = rateTag
+              ? `<span class="ta-rate-tag qh-num" title="官方 API 单价（每百万 Token，随币种切换）">${rateTag}</span>`
+              : '';
             const attr = isPool ? `data-filter-pool="${escapeHtml(r.pool)}"` : `data-filter-model="${escapeHtml(r.model)}"`;
             return (
               `<div class="ta-bar-item clickable${isSel ? ' selected' : ''}" ${attr}>` +
               `  <div class="ta-bar-head">` +
-              `    <div class="ta-bar-name-wrap"><span class="ta-bar-name">${escapeHtml(name)}</span>${poolBadge}</div>` +
-              `    <div class="ta-bar-stats qh-num"><strong>${escapeHtml(taFmtMetric(val))}</strong><span class="ta-cost-val">≈${escapeHtml(fmtUsdExact(r.costUsd))}</span><span>${fmtPct(val / sumVal)}</span></div>` +
+              `    <div class="ta-bar-name-wrap"><span class="ta-bar-name">${escapeHtml(name)}</span>${poolBadge}${rateTagHtml}</div>` +
+              `    <div class="ta-bar-stats qh-num"><strong>${escapeHtml(taFmtMetric(val))}</strong><span class="ta-cost-val">≈${escapeHtml(fmtMoney(r.costUsd))}</span><span>${fmtPct(val / sumVal)}</span></div>` +
               `  </div>` +
               taRenderStackedBar(r, maxVal) +
               `  <div class="ta-bar-sub qh-num"><span>${Number(r.calls || 0).toLocaleString()} 次调用 · 命中 ${hit !== null ? fmtPct(hit) : '--'}</span><span>入 ${fmtTok(r.input)} / 缓 ${fmtTok(r.cacheRead)} / 出 ${fmtTok(taRowOutput(r))}</span></div>` +
@@ -1736,7 +1825,7 @@
             const hit = taCacheRate(r);
             return (
               `<div class="ta-bar-item">` +
-              `  <div class="ta-bar-head"><span class="ta-bar-name">${escapeHtml(SCENARIO_LABELS[r.scenario] || r.scenario)}</span><div class="ta-bar-stats qh-num"><strong>${escapeHtml(taFmtMetric(val))}</strong><span class="ta-cost-val">≈${escapeHtml(fmtUsdExact(r.costUsd))}</span><span>${fmtPct(val / sumVal)}</span></div></div>` +
+              `  <div class="ta-bar-head"><span class="ta-bar-name">${escapeHtml(SCENARIO_LABELS[r.scenario] || r.scenario)}</span><div class="ta-bar-stats qh-num"><strong>${escapeHtml(taFmtMetric(val))}</strong><span class="ta-cost-val">≈${escapeHtml(fmtMoney(r.costUsd))}</span><span>${fmtPct(val / sumVal)}</span></div></div>` +
               taRenderStackedBar(r, maxVal) +
               `  <div class="ta-bar-sub qh-num"><span>${Number(r.calls || 0).toLocaleString()} 次调用 · 命中 ${hit !== null ? fmtPct(hit) : '--'}</span><span>入 ${fmtTok(r.input)} / 缓 ${fmtTok(r.cacheRead)} / 出 ${fmtTok(taRowOutput(r))}</span></div>` +
               `</div>`
@@ -1798,7 +1887,7 @@
             const isSel = taState.project === key;
             return (
               `<div class="ta-bar-item clickable${isSel ? ' selected' : ''}" data-filter-project="${escapeHtml(key)}" data-project-name="${escapeHtml(name)}">` +
-              `  <div class="ta-bar-head"><span class="ta-bar-name">${escapeHtml(name)}</span><div class="ta-bar-stats qh-num"><strong>${escapeHtml(taFmtMetric(val))}</strong><span class="ta-cost-val">≈${escapeHtml(fmtUsdExact(p.costUsd))}</span><span>${fmtPct(val / sumVal)}</span></div></div>` +
+              `  <div class="ta-bar-head"><span class="ta-bar-name">${escapeHtml(name)}</span><div class="ta-bar-stats qh-num"><strong>${escapeHtml(taFmtMetric(val))}</strong><span class="ta-cost-val">≈${escapeHtml(fmtMoney(p.costUsd))}</span><span>${fmtPct(val / sumVal)}</span></div></div>` +
               taRenderStackedBar(p, maxVal) +
               `  <div class="ta-bar-sub qh-num"><span>${p.conversations || 0} 会话 · ${p.calls || 0} 次调用 · 命中 ${hit !== null ? fmtPct(hit) : '--'}</span></div>` +
               `</div>`
@@ -1849,7 +1938,7 @@
               ? `<div class="ta-subagent-list">${subs
                   .map(
                     (s) =>
-                      `<div class="ta-subagent-row"><span class="ta-sub-title">${escapeHtml(s.title || s.id)}</span><span class="ta-sub-meta qh-num">${escapeHtml(s.topModel || '')} · ${escapeHtml(taFmtMetric(taMetricVal(s)))} · ≈${escapeHtml(fmtUsdExact(s.costUsd))}</span></div>`,
+                      `<div class="ta-subagent-row"><span class="ta-sub-title">${escapeHtml(s.title || s.id)}</span><span class="ta-sub-meta qh-num">${escapeHtml(s.topModel || '')} · ${escapeHtml(taFmtMetric(taMetricVal(s)))} · ≈${escapeHtml(fmtMoney(s.costUsd))}</span></div>`,
                   )
                   .join('')}</div>`
               : '';
@@ -1861,7 +1950,7 @@
             (c.pool ? `<span class="ta-pool-tag">${escapeHtml(c.pool)}</span>` : '') +
             (subs.length > 0 ? `<button type="button" class="ta-sub-toggle qh-num" data-toggle-conv="${escapeHtml(c.id)}">${expanded ? '收起' : `+${subs.length} 子Agent`}</button>` : '') +
             `    </div>` +
-            `    <div class="ta-bar-stats qh-num"><strong>${escapeHtml(taFmtMetric(val))}</strong><span class="ta-cost-val">≈${escapeHtml(fmtUsdExact(c.costWithSubagents ?? c.costUsd))}</span></div>` +
+            `    <div class="ta-bar-stats qh-num"><strong>${escapeHtml(taFmtMetric(val))}</strong><span class="ta-cost-val">≈${escapeHtml(fmtMoney(c.costWithSubagents ?? c.costUsd))}</span></div>` +
             `  </div>` +
             taRenderStackedBar({ ...c, weighted: convMetric(c), total: c.totalWithSubagents ?? c.total, billable: c.billableWithSubagents ?? c.billable }, maxVal) +
             `  <div class="ta-bar-sub qh-num"><span>${escapeHtml(c.project || '未标注项目')} · ${escapeHtml(c.topModel || '')} · ${c.callsWithSubagents ?? c.calls} 次</span><span>命中 ${hit !== null ? fmtPct(hit) : '--'} · ${c.lastTs ? fmtTimeShortSec(c.lastTs) : ''}</span></div>` +
@@ -2537,6 +2626,444 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* Shared currency / DeepSeek live status / Official API pricing drawer */
+  /* ------------------------------------------------------------------ */
+
+  const DS_REASON_LABELS = {
+    off_peak_hour: '非高峰时段',
+    peak_hour: '工作日高峰时段',
+    weekend: '周末',
+    holiday: '法定节假日',
+    workday_swap_peak: '调休补班高峰',
+    workday_swap_off_peak: '调休补班日非高峰',
+  };
+
+  const pricingState = {
+    open: false,
+    loading: false,
+    refreshing: false,
+    error: '',
+    data: null,
+    view: 'active', // active | all
+    search: '',
+    fetchSeq: 0,
+  };
+
+  function dsReasonLabel(reason, holidayName) {
+    if (!reason) return '';
+    const base = DS_REASON_LABELS[reason] || String(reason);
+    if (reason === 'holiday' && holidayName) return `${base} · ${holidayName}`;
+    return base;
+  }
+
+  function dsTooltip(status) {
+    if (!status || typeof status !== 'object') {
+      return 'DeepSeek 分时计价状态读取中 · 工作日 09-12 / 14-18（北京时间）为高峰，其余时段及周末/法定节假日错峰 5 折';
+    }
+    const parts = [status.isOffPeak ? '当前 DeepSeek 错峰时段（5 折）' : '当前 DeepSeek 高峰时段'];
+    const reason = dsReasonLabel(status.reason, status.holidayName);
+    if (reason) parts.push(`原因：${reason}`);
+    if (status.nextTransitionAt) parts.push(`下次切换：${fmtGmt8DateTime(status.nextTransitionAt)}`);
+    parts.push('高峰：工作日 09-12 / 14-18（北京时间）');
+    return parts.join(' · ');
+  }
+
+  function syncCurrencyControls() {
+    const cur = diagState.currency === 'CNY' ? 'CNY' : 'USD';
+    for (const btn of document.querySelectorAll('[data-diag-cur]')) {
+      const active = btn.dataset.diagCur === cur;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    for (const btn of document.querySelectorAll('[data-ta-cur]')) {
+      const active = btn.dataset.taCur === cur;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    for (const btn of document.querySelectorAll('[data-pricing-cur]')) {
+      const active = btn.dataset.pricingCur === cur;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    const fxText = `$1 ≈ ¥${Number(diagState.fxRate || 7.25).toFixed(2)}`;
+    for (const id of ['qh-diag-fx-pill', 'qh-ta-fx-pill', 'qh-pricing-fx-pill']) {
+      const el = document.getElementById(id);
+      if (el) el.textContent = fxText;
+    }
+  }
+
+  function syncDeepSeekPills() {
+    const status = pricingState.data?.deepseekStatus || null;
+    for (const id of ['qh-diag-ds-pill', 'qh-ta-ds-pill']) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      let text = 'DeepSeek …';
+      let cls = 'qh-ds-pill';
+      if (status && typeof status === 'object') {
+        if (status.isOffPeak) {
+          text = 'DeepSeek 错峰 5 折';
+          cls = 'qh-ds-pill is-offpeak';
+        } else {
+          text = 'DeepSeek 高峰';
+          cls = 'qh-ds-pill is-peak';
+        }
+      }
+      el.textContent = text;
+      el.className = cls;
+      el.title = dsTooltip(status);
+    }
+  }
+
+  function setSharedCurrency(next) {
+    const cur = next === 'CNY' ? 'CNY' : 'USD';
+    diagState.currency = cur;
+    try {
+      window.localStorage.setItem(CURRENCY_PREF_STORAGE_ID, cur);
+    } catch {}
+    syncCurrencyControls();
+    renderDiagPanel();
+    renderTokensPanel();
+    renderPricingDrawer();
+  }
+
+  function applySharedFx(rate) {
+    const n = Number(rate);
+    if (!Number.isFinite(n) || n <= 0) return false;
+    if (Math.abs(n - diagState.fxRate) < 1e-9) return false;
+    diagState.fxRate = n;
+    syncCurrencyControls();
+    return true;
+  }
+
+  function buildRateSummaryTag(rs) {
+    if (!rs || typeof rs !== 'object') return '';
+    const cur = diagState.currency;
+    const fx = diagState.fxRate;
+    if (rs.supportsOffPeak) {
+      const off = rs.offPeakRate || { in: rs.in, cache: rs.cache, out: rs.out };
+      const peak = rs.peakRate;
+      const offStr = `${fmtUnitPrice(off.in, cur, fx)}/${fmtUnitPrice(off.cache, cur, fx)}/${fmtUnitPrice(off.out, cur, fx)}`;
+      let peakPart = '';
+      if (peak && Number(off.in) > 0 && Number.isFinite(Number(peak.in) / Number(off.in))) {
+        const mult = Number(peak.in) / Number(off.in);
+        peakPart = `高峰 ${Number.isInteger(mult) ? mult : mult.toFixed(1)}×`;
+      }
+      return peakPart ? `错峰 ${offStr} · ${peakPart}` : `错峰 ${offStr}`;
+    }
+    const base = `入 ${fmtUnitPrice(rs.in, cur, fx)} / 缓 ${fmtUnitPrice(rs.cache, cur, fx)} / 出 ${fmtUnitPrice(rs.out, cur, fx)}`;
+    const extra = [];
+    if (rs.longContextThreshold) extra.push(`${fmtLongContextThresholdK(rs.longContextThreshold)} 阶梯`);
+    if (rs.approx) extra.push('≈估算');
+    return extra.length ? `${base} · ${extra.join(' · ')}` : base;
+  }
+
+  function pricingSourceLabel(source) {
+    const s = String(source || '').toLowerCase();
+    if (s === 'models.dev') return 'models.dev';
+    if (s === 'baseline') return '官方基线';
+    if (s === 'override') return '自定义';
+    if (s === 'fallback') return '回退基准';
+    return source ? String(source) : '未知来源';
+  }
+
+  function fmtLongContextThresholdK(n) {
+    const num = Number(n);
+    if (!Number.isFinite(num) || num <= 0) return '长上下文';
+    if (num >= 1000000) return `>${(num / 1000000).toFixed(num % 1000000 === 0 ? 0 : 1)}M`;
+    if (num % 1000 === 0) return `>${num / 1000}k`;
+    return `>${Math.round(num / 1000)}k`;
+  }
+
+  function pricingGroupFor(entry) {
+    const p = String(entry?.platform || '').toLowerCase();
+    if (p.includes('agy') || p.includes('antigravity')) return 'AGY';
+    if (p.includes('gpt') || p.includes('codex') || p.includes('openai')) return 'GPT';
+    if (p.includes('opc') || p.includes('zen') || p.includes('open')) return 'OPC';
+    const prov = String(entry?.provider || '').toLowerCase();
+    if (prov === 'google' || prov === 'anthropic') return 'AGY';
+    if (prov === 'openai') return 'GPT';
+    if (prov) return 'OPC';
+    return '其他';
+  }
+
+  function renderPricingStatus(data) {
+    const el = document.getElementById('qh-pricing-status');
+    if (!el) return;
+    const errHtml = pricingState.error
+      ? `<div class="qh-pricing-error" role="alert">定价目录加载失败：${escapeHtml(pricingState.error)}</div>`
+      : '';
+    if (!data) {
+      el.innerHTML =
+        `<div class="qh-pricing-status-empty">${pricingState.loading ? '正在读取官方定价目录…' : '暂无定价目录数据'}</div>` + errHtml;
+      return;
+    }
+    const sourceLabel = data.source === 'models.dev' ? 'models.dev' : '内置基线';
+    const syncText = data.syncedAt
+      ? `${sourceLabel} · 同步于 ${fmtGmt8DateTime(data.syncedAt)}`
+      : data.source === 'models.dev'
+        ? `${sourceLabel} · 尚未同步`
+        : `${sourceLabel} · 断网或首次启动时自动回退`;
+    const staleBadge = data.stale
+      ? `<span class="qh-pricing-status-pill is-muted">${data.source === 'models.dev' ? '缓存' : '离线基线'}</span>`
+      : `<span class="qh-pricing-status-pill is-ok">实时</span>`;
+    const years = Array.isArray(data.holidayYears) ? data.holidayYears.map((y) => String(y)).filter(Boolean).sort() : [];
+    const yearText =
+      years.length === 0
+        ? '待同步'
+        : years.length > 1
+          ? `${years[0]}–${years[years.length - 1]}`
+          : years[0];
+    const holidaySyncText = data.holidaySyncedAt
+      ? `已同步 ${fmtGmt8DateTime(data.holidaySyncedAt)}`
+      : '内置基线';
+    const ds = data.deepseekStatus && typeof data.deepseekStatus === 'object' ? data.deepseekStatus : null;
+    let dsBanner = '';
+    if (ds) {
+      const reason = dsReasonLabel(ds.reason, ds.holidayName) || '--';
+      dsBanner =
+        `<div class="qh-pricing-ds-banner ${ds.isOffPeak ? 'is-offpeak' : 'is-peak'}">` +
+        `  <div class="qh-pricing-ds-main">` +
+        `    <strong>${ds.isOffPeak ? '当前 DeepSeek 错峰 5 折' : '当前 DeepSeek 高峰时段'}</strong>` +
+        `    <span class="qh-pricing-ds-reason">${escapeHtml(reason)}</span>` +
+        `  </div>` +
+        `  <div class="qh-pricing-ds-meta qh-num">${ds.nextTransitionAt ? `下次切换 ${escapeHtml(fmtGmt8DateTime(ds.nextTransitionAt))} · ` : ''}工作日 09-12 / 14-18（北京时间）为高峰</div>` +
+        `</div>`;
+    }
+    el.innerHTML =
+      `<div class="qh-pricing-status-grid">` +
+      `  <div class="qh-pricing-status-item"><span class="qh-pricing-status-k">定价来源</span><span class="qh-pricing-status-v"><span class="qh-num">${escapeHtml(syncText)}</span> ${staleBadge}</span></div>` +
+      `  <div class="qh-pricing-status-item"><span class="qh-pricing-status-k">节假日日历</span><span class="qh-pricing-status-v qh-num">中国节假日 ${escapeHtml(yearText)} · ${escapeHtml(holidaySyncText)}</span></div>` +
+      `</div>` +
+      dsBanner +
+      errHtml;
+  }
+
+  function pricingRateCells(rate, cur, fx) {
+    const r = rate && typeof rate === 'object' ? rate : {};
+    return (
+      `<td class="qh-pricing-rate qh-num">${escapeHtml(fmtUnitPrice(r.in, cur, fx))}</td>` +
+      `<td class="qh-pricing-rate qh-num">${escapeHtml(fmtUnitPrice(r.cache, cur, fx))}</td>` +
+      `<td class="qh-pricing-rate qh-num">${escapeHtml(fmtUnitPrice(r.out, cur, fx))}</td>`
+    );
+  }
+
+  function renderPricingEntryHtml(entry, dsStatus) {
+    if (!entry || typeof entry !== 'object') return '';
+    const cur = diagState.currency === 'CNY' ? 'CNY' : 'USD';
+    const fx = diagState.fxRate;
+    const displayName = entry.displayName || entry.id || entry.canonicalId || '未知模型';
+    const idParts = [];
+    if (entry.id && entry.id !== displayName) idParts.push(entry.id);
+    if (entry.canonicalId && entry.canonicalId !== entry.id) idParts.push(entry.canonicalId);
+    if (entry.provider) idParts.push(entry.provider);
+    const idLine = idParts.join(' · ');
+    const badges =
+      `<span class="qh-pricing-badge qh-pricing-badge-src">${escapeHtml(pricingSourceLabel(entry.source))}</span>` +
+      (entry.approx ? `<span class="qh-pricing-badge qh-pricing-badge-approx">≈ 估算</span>` : '');
+    let rows = '';
+    if (entry.supportsOffPeak) {
+      const peak = entry.peakRate || { in: entry.in, cache: entry.cache, out: entry.out };
+      const off = entry.offPeakRate || { in: entry.in, cache: entry.cache, out: entry.out };
+      const activeOff = Boolean(dsStatus?.isOffPeak);
+      const tiers = [
+        { key: 'peak', label: '高峰', sub: '', rate: peak, active: !activeOff },
+        { key: 'off_peak', label: '错峰 5 折', sub: '↳ 错峰 5 折', rate: off, active: activeOff },
+      ];
+      rows = tiers
+        .map((t, idx) => {
+          const modelCell =
+            idx === 0
+              ? `<div class="qh-pricing-model-name">${escapeHtml(displayName)}</div><div class="qh-pricing-model-id qh-num">${escapeHtml(idLine)}</div>`
+              : `<div class="qh-pricing-subrow-lbl">${escapeHtml(t.sub)}</div>`;
+          return (
+            `<tr class="qh-pricing-row qh-pricing-ds-row${t.active ? ' is-active-tier' : ''}${t.key === 'off_peak' ? ' is-offpeak-tier' : ''}">` +
+            `  <td class="qh-pricing-model-cell">${modelCell}</td>` +
+            pricingRateCells(t.rate, cur, fx) +
+            `  <td class="qh-pricing-src-cell"><div class="qh-pricing-badges">${badges}<span class="qh-pricing-tier-pill${t.key === 'off_peak' ? ' is-offpeak' : ''}">${escapeHtml(t.label)}</span>${t.active ? '<span class="qh-pricing-active-pill">当前</span>' : ''}</div></td>` +
+            `</tr>`
+          );
+        })
+        .join('');
+    } else {
+      rows =
+        `<tr class="qh-pricing-row">` +
+        `  <td class="qh-pricing-model-cell"><div class="qh-pricing-model-name">${escapeHtml(displayName)}</div><div class="qh-pricing-model-id qh-num">${escapeHtml(idLine)}</div></td>` +
+        pricingRateCells(entry, cur, fx) +
+        `  <td class="qh-pricing-src-cell"><div class="qh-pricing-badges">${badges}</div></td>` +
+        `</tr>`;
+    }
+    const longRate = entry.longContextRate;
+    if (longRate && entry.longContextThreshold) {
+      rows +=
+        `<tr class="qh-pricing-tier-row"><td colspan="5"><div class="qh-pricing-tier-line">` +
+        `  <span class="qh-pricing-tier-tag">${fmtLongContextThresholdK(entry.longContextThreshold)}</span>` +
+        `  <span class="qh-pricing-tier-vals qh-num">入 ${escapeHtml(fmtUnitPrice(longRate.in, cur, fx))} / 缓 ${escapeHtml(fmtUnitPrice(longRate.cache, cur, fx))} / 出 ${escapeHtml(fmtUnitPrice(longRate.out, cur, fx))}</span>` +
+        `  <span class="qh-pricing-tier-note">长上下文阶梯价（每百万 Token ${cur}）</span>` +
+        `</div></td></tr>`;
+    }
+    return rows;
+  }
+
+  function renderPricingDrawer() {
+    syncCurrencyControls();
+    syncDeepSeekPills();
+    const data = pricingState.data;
+    const curLabel = diagState.currency === 'CNY' ? 'CNY' : 'USD';
+    const unitEl = document.getElementById('qh-pricing-unit');
+    if (unitEl) unitEl.textContent = `每百万 Token（${curLabel}）`;
+    for (const btn of document.querySelectorAll('[data-pricing-view]')) {
+      const active = btn.dataset.pricingView === pricingState.view;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    const searchEl = document.getElementById('qh-pricing-search');
+    if (searchEl && document.activeElement !== searchEl && searchEl.value !== pricingState.search) {
+      searchEl.value = pricingState.search;
+    }
+    const clearEl = document.getElementById('qh-pricing-search-clear');
+    if (clearEl) clearEl.hidden = !pricingState.search;
+
+    renderPricingStatus(data);
+
+    const tbody = document.getElementById('qh-pricing-tbody');
+    const footEl = document.getElementById('qh-pricing-foot');
+    if (!tbody) {
+      if (footEl) footEl.textContent = '';
+      return;
+    }
+    if (!data) {
+      tbody.innerHTML = `<tr><td colspan="5" class="qh-pricing-empty">${pricingState.loading ? '正在读取官方定价目录…' : '暂无定价数据'}</td></tr>`;
+      if (footEl) footEl.textContent = '';
+      return;
+    }
+    const dsStatus = data.deepseekStatus || null;
+    const entries =
+      pricingState.view === 'all'
+        ? Array.isArray(data.allModels)
+          ? data.allModels
+          : []
+        : Array.isArray(data.activeModels)
+          ? data.activeModels
+          : [];
+    const q = String(pricingState.search || '').trim().toLowerCase();
+    const filtered = q
+      ? entries.filter((e) =>
+          [e?.displayName, e?.id, e?.canonicalId, e?.provider, e?.platform].some((v) =>
+            String(v || '').toLowerCase().includes(q),
+          ),
+        )
+      : entries;
+
+    let html = '';
+    if (pricingState.view === 'active') {
+      const groups = new Map();
+      const seen = new Set();
+      for (const entry of filtered) {
+        if (!entry || typeof entry !== 'object') continue;
+        const group = pricingGroupFor(entry);
+        const dedupeKey = `${group}:${entry.canonicalId || entry.id || ''}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        if (!groups.has(group)) groups.set(group, []);
+        groups.get(group).push(entry);
+      }
+      for (const groupName of ['AGY', 'GPT', 'OPC', '其他']) {
+        const list = groups.get(groupName);
+        if (!list || list.length === 0) continue;
+        html +=
+          `<tr class="qh-pricing-group-row"><td colspan="5"><span class="qh-pricing-group-title">${escapeHtml(groupName)}</span><span class="qh-pricing-group-count qh-num">${list.length} 个模型</span></td></tr>` +
+          list.map((entry) => renderPricingEntryHtml(entry, dsStatus)).join('');
+      }
+    } else {
+      html = filtered.map((entry) => renderPricingEntryHtml(entry, dsStatus)).join('');
+    }
+    if (!html) {
+      const emptyText = q
+        ? '没有匹配的模型'
+        : pricingState.view === 'all'
+          ? '目录为空'
+          : '暂无在用模型记录，可切换到「全部已收录模型」查看内置目录';
+      html = `<tr><td colspan="5" class="qh-pricing-empty">${emptyText}</td></tr>`;
+    }
+    tbody.innerHTML = html;
+    if (footEl) {
+      footEl.textContent = `共 ${filtered.length} 个模型 · 每百万 Token 官方 API 单价（${curLabel}）· 仅作 API 等效价值标尺，不代表实际账单扣款`;
+    }
+  }
+
+  async function loadPricing({ force = false } = {}) {
+    const seq = ++pricingState.fetchSeq;
+    pricingState.loading = true;
+    if (force) pricingState.refreshing = true;
+    pricingState.error = '';
+    const refreshBtn = document.getElementById('qh-pricing-refresh');
+    if (refreshBtn) {
+      refreshBtn.disabled = true;
+      refreshBtn.classList.add('spinning');
+      if (force) refreshBtn.textContent = '刷新中…';
+    }
+    if (pricingState.open) renderPricingDrawer();
+    try {
+      const res = await apiFetch(`/api/hub/pricing${force ? '?force=1' : ''}`);
+      const { ok, json, status } = await readApiResponse(res);
+      if (seq !== pricingState.fetchSeq) return;
+      if (!ok || !json || json.ok === false) {
+        throw new Error(json?.error || `HTTP ${status}`);
+      }
+      pricingState.data = json;
+      const fxChanged = applySharedFx(json.fx?.rate);
+      if (fxChanged) {
+        renderDiagPanel();
+        renderTokensPanel();
+      }
+      syncDeepSeekPills();
+      syncCurrencyControls();
+      renderPricingDrawer();
+    } catch (err) {
+      if (seq !== pricingState.fetchSeq) return;
+      pricingState.error = err?.message || 'pricing_load_failed';
+      renderPricingDrawer();
+    } finally {
+      if (seq === pricingState.fetchSeq) {
+        pricingState.loading = false;
+        pricingState.refreshing = false;
+        if (refreshBtn) {
+          refreshBtn.disabled = false;
+          refreshBtn.classList.remove('spinning');
+          refreshBtn.textContent = '刷新目录';
+        }
+        renderPricingDrawer();
+      }
+    }
+  }
+
+  function openPricingDrawer() {
+    pricingState.open = true;
+    const backdrop = document.getElementById('qh-pricing-backdrop');
+    const drawer = document.getElementById('qh-pricing-drawer');
+    if (backdrop) backdrop.hidden = false;
+    if (drawer) drawer.hidden = false;
+    renderPricingDrawer();
+    void loadPricing();
+    try {
+      drawer?.focus?.();
+    } catch {}
+  }
+
+  function closePricingDrawer() {
+    pricingState.open = false;
+    const backdrop = document.getElementById('qh-pricing-backdrop');
+    const drawer = document.getElementById('qh-pricing-drawer');
+    if (backdrop) backdrop.hidden = true;
+    if (drawer) drawer.hidden = true;
+  }
+
+  async function refreshAfterIgnoredChange() {
+    taState.filterKeyByScope = { all: '', gpt: '', opc: '' };
+    await Promise.allSettled([loadDiag(), loadTokens(), loadPricing({ force: false })]);
+  }
+
+  /* ------------------------------------------------------------------ */
   /* Primary & Sub-tab navigation + Event wiring                         */
   /* ------------------------------------------------------------------ */
 
@@ -2630,22 +3157,112 @@
     });
   }
 
-  // Tab 1 (Diag) interactions
-  document.getElementById('qh-diag-curr-sw')?.addEventListener('click', (e) => {
-    const btn = e.target?.closest?.('[data-diag-cur]');
+  // Shared currency switchers across Tab 1, Tab 2 and the pricing drawer
+  for (const id of ['qh-diag-curr-sw', 'qh-ta-curr-sw', 'qh-pricing-curr-sw']) {
+    document.getElementById(id)?.addEventListener('click', (e) => {
+      const btn = e.target?.closest?.('[data-diag-cur],[data-ta-cur],[data-pricing-cur]');
+      if (!btn) return;
+      const next = btn.dataset.diagCur || btn.dataset.taCur || btn.dataset.pricingCur || 'USD';
+      setSharedCurrency(next);
+    });
+  }
+
+  // Pricing drawer entry points, DeepSeek live pills & modal controls
+  for (const id of ['qh-diag-pricing-btn', 'qh-ta-pricing-btn', 'qh-diag-ds-pill', 'qh-ta-ds-pill']) {
+    document.getElementById(id)?.addEventListener('click', openPricingDrawer);
+  }
+  document.getElementById('qh-pricing-close')?.addEventListener('click', closePricingDrawer);
+  document.getElementById('qh-pricing-backdrop')?.addEventListener('click', closePricingDrawer);
+  document.getElementById('qh-pricing-refresh')?.addEventListener('click', () => {
+    void loadPricing({ force: true });
+  });
+  document.getElementById('qh-pricing-view-sw')?.addEventListener('click', (e) => {
+    const btn = e.target?.closest?.('[data-pricing-view]');
     if (!btn) return;
-    diagState.currency = btn.dataset.diagCur === 'CNY' ? 'CNY' : 'USD';
+    pricingState.view = btn.dataset.pricingView === 'all' ? 'all' : 'active';
+    renderPricingDrawer();
+  });
+  document.getElementById('qh-pricing-search')?.addEventListener('input', (e) => {
+    pricingState.search = e.target?.value || '';
+    const clearEl = document.getElementById('qh-pricing-search-clear');
+    if (clearEl) clearEl.hidden = !pricingState.search;
+    renderPricingDrawer();
+  });
+  document.getElementById('qh-pricing-search-clear')?.addEventListener('click', () => {
+    pricingState.search = '';
+    const inp = document.getElementById('qh-pricing-search');
+    if (inp) inp.value = '';
+    renderPricingDrawer();
     try {
-      window.localStorage.setItem(CURRENCY_PREF_STORAGE_ID, diagState.currency);
+      inp?.focus?.();
     } catch {}
-    renderDiagPanel();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && pricingState.open) closePricingDrawer();
   });
 
+  // Tab 1 (Diag) interactions
   document.getElementById('qh-diag-refresh')?.addEventListener('click', (e) => {
     void loadDiag({ force: Boolean(e.shiftKey) });
+    void loadPricing();
   });
 
   document.querySelector('[data-panel="quota:diag-native"]')?.addEventListener('click', async (e) => {
+    const ignoredToggle = e.target?.closest?.('#qh-diag-ignored-toggle');
+    if (ignoredToggle) {
+      diagState.ignoredExpanded = !diagState.ignoredExpanded;
+      renderDiagPanel();
+      return;
+    }
+
+    const restoreIgnoredBtn = e.target?.closest?.('[data-restore-ignored]');
+    if (restoreIgnoredBtn) {
+      e.stopPropagation();
+      const id = restoreIgnoredBtn.dataset.restoreIgnored || '';
+      if (!id) return;
+      restoreIgnoredBtn.disabled = true;
+      try {
+        const res = await apiFetch('/api/hub/ignored-records/restore', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id }),
+        });
+        const out = await readApiResponse(res);
+        if (!out.ok || out.json?.ok === false) throw new Error(out.json?.error || `HTTP ${out.status}`);
+        await refreshAfterIgnoredChange();
+      } catch (err) {
+        diagState.error = `恢复记录失败：${err?.message || 'request_failed'}`;
+        renderDiagPanel();
+      }
+      return;
+    }
+
+    const ignoreRecordBtn = e.target?.closest?.('[data-ignore-req]');
+    if (ignoreRecordBtn) {
+      e.stopPropagation();
+      const id = ignoreRecordBtn.dataset.ignoreReq || '';
+      if (!id) return;
+      ignoreRecordBtn.disabled = true;
+      try {
+        const res = await apiFetch('/api/hub/ignored-records', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id,
+            model: ignoreRecordBtn.dataset.ignoreModel || '',
+            platform: ignoreRecordBtn.dataset.ignorePlatform || '',
+          }),
+        });
+        const out = await readApiResponse(res);
+        if (!out.ok || out.json?.ok === false) throw new Error(out.json?.error || `HTTP ${out.status}`);
+        await refreshAfterIgnoredChange();
+      } catch (err) {
+        diagState.error = `忽略记录失败：${err?.message || 'request_failed'}`;
+        renderDiagPanel();
+      }
+      return;
+    }
+
     const pinRow = e.target?.closest?.('[data-pin-key]');
     if (pinRow) {
       const key = pinRow.dataset.pinKey;
@@ -2938,7 +3555,7 @@
     const day = (view?.daily || []).find((d) => d.date === dk);
     const detailEl = document.getElementById('qh-ta-day-detail');
     if (day && detailEl) {
-      detailEl.textContent = `${day.date} · ${taFmtMetric(taMetricVal(day))} · 调用 ${day.calls || 0} 次 · ≈${fmtUsdExact(day.costUsd)}${day.topProject ? ` · ${day.topProject}` : ''}`;
+      detailEl.textContent = `${day.date} · ${taFmtMetric(taMetricVal(day))} · 调用 ${day.calls || 0} 次 · ≈${fmtMoney(day.costUsd)}${day.topProject ? ` · ${day.topProject}` : ''}`;
     }
   });
 
@@ -3173,4 +3790,5 @@
 
   renderNav();
   void refreshShellStatus();
+  void loadPricing();
 })();

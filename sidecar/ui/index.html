@@ -74,6 +74,8 @@
                 <button type="button" class="diag-seg-btn" data-diag-cur="CNY" aria-pressed="false">¥ CNY</button>
               </div>
               <span id="qh-diag-fx-pill" class="diag-fx-pill diag-num" title="当前参考汇率">$1 ≈ ¥7.25</span>
+              <span id="qh-diag-ds-pill" class="qh-ds-pill" role="status" title="DeepSeek 分时计价状态">DeepSeek …</span>
+              <button type="button" id="qh-diag-pricing-btn" class="diag-btn qh-pricing-open-btn" title="查看官方 API 模型单价目录">模型单价</button>
               <button type="button" id="qh-diag-refresh" class="diag-icon-btn" aria-label="刷新" title="刷新实时额度与请求明细（Shift+点击强制重扫）">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M21 12a9 9 0 1 1-2.64-6.36" />
@@ -127,6 +129,11 @@
                 <button type="button" id="qh-diag-reset-all" class="diag-reset-all" hidden>重置筛选</button>
               </div>
 
+              <div id="qh-diag-ignored-bar" class="diag-ignored-bar" hidden>
+                <button type="button" id="qh-diag-ignored-toggle" class="diag-ignored-toggle" aria-expanded="false">已忽略 0 条记录 · 管理/恢复</button>
+                <div id="qh-diag-ignored-list" class="diag-ignored-list" hidden></div>
+              </div>
+
               <div class="diag-table-scroll">
                 <table class="diag-table">
                   <colgroup>
@@ -134,7 +141,7 @@
                     <col class="diag-col-sess" />
                     <col class="diag-col-tok" style="width:168px" />
                     <col class="diag-col-hit" style="width:152px" />
-                    <col class="diag-col-cost" style="width:84px" />
+                    <col class="diag-col-cost" style="width:108px" />
                   </colgroup>
                   <thead>
                     <tr>
@@ -184,6 +191,13 @@
                 </div>
               </div>
               <div class="ta-topbar-actions">
+                <div id="qh-ta-curr-sw" class="diag-seg" role="group" aria-label="币种切换">
+                  <button type="button" class="diag-seg-btn active" data-ta-cur="USD" aria-pressed="true">$ USD</button>
+                  <button type="button" class="diag-seg-btn" data-ta-cur="CNY" aria-pressed="false">¥ CNY</button>
+                </div>
+                <span id="qh-ta-fx-pill" class="diag-fx-pill diag-num" title="当前参考汇率">$1 ≈ ¥7.25</span>
+                <span id="qh-ta-ds-pill" class="qh-ds-pill" role="status" title="DeepSeek 分时计价状态">DeepSeek …</span>
+                <button type="button" id="qh-ta-pricing-btn" class="diag-btn qh-pricing-open-btn" title="查看官方 API 模型单价目录">模型单价</button>
                 <button type="button" id="qh-ta-refresh" class="diag-icon-btn" aria-label="刷新统计" title="刷新统计数据（Shift+点击强制重算）">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M21 12a9 9 0 1 1-2.64-6.36" />
@@ -467,6 +481,62 @@
         <span id="qh-entrypoint-label" class="qh-num">SIDEBAR</span>
       </footer>
     </div>
+
+    <div id="qh-pricing-backdrop" class="qh-pricing-backdrop" hidden></div>
+    <aside id="qh-pricing-drawer" class="qh-pricing-drawer" role="dialog" aria-modal="true" aria-labelledby="qh-pricing-title" tabindex="-1" hidden>
+      <div class="qh-pricing-head">
+        <div class="qh-pricing-head-title">
+          <h2 id="qh-pricing-title" class="qh-pricing-title">官方 API 模型单价</h2>
+          <p id="qh-pricing-sub" class="qh-pricing-sub">每百万 Token 官方单价基准 · 与额度与诊断 / Token 统计共享币种、汇率与 DeepSeek 时段状态</p>
+        </div>
+        <div class="qh-pricing-head-actions">
+          <div id="qh-pricing-curr-sw" class="diag-seg" role="group" aria-label="模型单价币种切换">
+            <button type="button" class="diag-seg-btn active" data-pricing-cur="USD" aria-pressed="true">$ USD</button>
+            <button type="button" class="diag-seg-btn" data-pricing-cur="CNY" aria-pressed="false">¥ CNY</button>
+          </div>
+          <span id="qh-pricing-fx-pill" class="diag-fx-pill diag-num" title="当前参考汇率">$1 ≈ ¥7.25</span>
+          <button type="button" id="qh-pricing-refresh" class="diag-btn" title="强制刷新 models.dev 目录与节假日表">刷新目录</button>
+          <button type="button" id="qh-pricing-close" class="diag-icon-btn" aria-label="关闭模型单价" title="关闭（Esc）">×</button>
+        </div>
+      </div>
+
+      <div id="qh-pricing-status" class="qh-pricing-status"></div>
+
+      <div class="qh-pricing-controls">
+        <div id="qh-pricing-view-sw" class="diag-seg" role="group" aria-label="模型范围">
+          <button type="button" class="diag-seg-btn active" data-pricing-view="active" aria-pressed="true">在用模型</button>
+          <button type="button" class="diag-seg-btn" data-pricing-view="all" aria-pressed="false">全部已收录模型</button>
+        </div>
+        <div class="diag-search-box qh-pricing-search-box">
+          <input id="qh-pricing-search" class="diag-input" type="text" aria-label="搜索模型单价" placeholder="搜索模型名称、ID 或供应商…" autocomplete="off" />
+          <button type="button" id="qh-pricing-search-clear" class="diag-search-clear" aria-label="清空搜索" title="清空搜索" hidden>×</button>
+        </div>
+      </div>
+
+      <div class="qh-pricing-table-wrap">
+        <table class="qh-pricing-table">
+          <caption id="qh-pricing-unit" class="qh-pricing-unit">每百万 Token（USD）</caption>
+          <colgroup>
+            <col class="qh-pricing-col-model" />
+            <col class="qh-pricing-col-rate" style="width:92px" />
+            <col class="qh-pricing-col-rate" style="width:92px" />
+            <col class="qh-pricing-col-rate" style="width:92px" />
+            <col class="qh-pricing-col-src" style="width:150px" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>模型</th>
+              <th class="diag-num">输入</th>
+              <th class="diag-num">缓读</th>
+              <th class="diag-num">输出</th>
+              <th>来源 / 档位</th>
+            </tr>
+          </thead>
+          <tbody id="qh-pricing-tbody"></tbody>
+        </table>
+      </div>
+      <div id="qh-pricing-foot" class="qh-pricing-foot"></div>
+    </aside>
 
     <div id="qh-ta-cursor-tip" class="ta-cursor-tip" hidden role="tooltip"></div>
     <script src="/hub.js"></script>
