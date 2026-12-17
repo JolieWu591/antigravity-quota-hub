@@ -628,3 +628,242 @@ test('standalone helpers work without a registry instance', () => {
   assert.equal(cost.costUsd, 19);
   assert.equal(cost.pricingSource, 'baseline');
 });
+
+/* ------------------------------------------------------------------ */
+/* Regression tests for dual-axis review findings                      */
+/* ------------------------------------------------------------------ */
+
+test('models.dev field-level merge inherits omitted tiers/cache fields from baseline but keeps explicit zero', async (t) => {
+  const dataDir = makeTempDir(t);
+  const fetchFn = async (url) => {
+    if (String(url) === MODELS_DEV_API_URL) {
+      return jsonResponse({
+        openai: {
+          models: {
+            'gpt-6.3-astra': { name: 'GPT-6.3 Astra', cost: { input: 9, output: 45, cache_read: 0.45 } },
+            'gpt-6.2-sol': { name: 'GPT-6.2 Sol', cost: { input: 3, output: 11 } },
+            'gpt-6-luna': { name: 'GPT-6 Luna', cost: { input: 0.1, output: 0.5, cache_read: 0 } },
+          },
+        },
+      });
+    }
+    return jsonResponse({}, 404);
+  };
+  const registry = createPricingRegistry({ dataDir, nowFn: () => NOW, fetchFn, disableAutoSync: true });
+  await registry.refresh({ force: true, nowMs: NOW });
+
+  const astra = registry.resolveModelPricing('gpt-6.3-astra', { timestampMs: NOW });
+  assert.equal(astra.source, 'models.dev');
+  assert.equal(astra.in, 9);
+  assert.equal(astra.cache, 0.45);
+  assert.equal(astra.out, 45);
+  // Omitted cache_write and tiers are inherited from the baseline.
+  assert.equal(astra.cacheWrite, 10);
+  assert.equal(astra.longContextThreshold, 272000);
+  assert.deepEqual(astra.longContextRate, { in: 16, cache: 0.8, cacheWrite: 20, out: 60 });
+
+  const longCost = registry.estimateCallCost({
+    model: 'gpt-6.3-astra',
+    inTok: 300_000,
+    outTok: 1_000,
+    timestampMs: NOW,
+  });
+  assert.equal(longCost.longContextApplied, true);
+  assert.equal(longCost.costUsd, 300_000 / 1e6 * 16 + 1000 / 1e6 * 60);
+
+  const sol = registry.resolveModelPricing('gpt-6.2-sol', { timestampMs: NOW });
+  assert.equal(sol.source, 'models.dev');
+  assert.equal(sol.cache, 0.1, 'omitted cache_read must inherit baseline cache, not zero');
+  assert.equal(sol.cacheWrite, 2.5);
+  assert.equal(sol.longContextThreshold, 272000);
+
+  const luna = registry.resolveModelPricing('gpt-6-luna', { timestampMs: NOW });
+  assert.equal(luna.cache, 0, 'explicit cache_read=0 must not be overwritten by baseline');
+});
+
+test('DeepSeek models.dev peak/off-peak is derived consistently (Flash off-peak base, Pro standard base, cacheWrite scaled)', async (t) => {
+  const dataDir = makeTempDir(t);
+  let revision = 1;
+  const fetchFn = async (url) => {
+    if (String(url) === MODELS_DEV_API_URL) {
+      const pro = revision === 1
+        ? { input: 0.66, output: 1.98, cache_read: 0.022, cache_write: 0.1 }
+        : { input: 0.8, output: 2.4, cache_read: 0.03, cache_write: 0.12 };
+      return jsonResponse({
+        deepseek: {
+          models: {
+            'deepseek-v4-pro': { name: 'DeepSeek V4 Pro', cost: pro },
+            'deepseek-v4-flash': {
+              name: 'DeepSeek V4 Flash',
+              cost: { input: 0.15, output: 0.6, cache_read: 0.003, cache_write: 0.3 },
+            },
+            'deepseek-chat': {
+              name: 'DeepSeek Chat',
+              cost: { input: 0.27, output: 1.1, cache_read: 0.07 },
+            },
+          },
+        },
+      });
+    }
+    return jsonResponse({}, 404);
+  };
+  const registry = createPricingRegistry({ dataDir, nowFn: () => NOW, fetchFn, disableAutoSync: true });
+  await registry.refresh({ force: true, nowMs: NOW });
+  const peakTs = Date.parse('2026-12-15T02:00:00.000Z');
+  const offPeakTs = Date.parse('2026-12-15T12:00:00.000Z');
+
+  const proPeak = registry.resolveModelPricing('deepseek-v4-pro', { timestampMs: peakTs });
+  assert.equal(proPeak.source, 'models.dev');
+  assert.deepEqual(proPeak.peakRate, { in: 0.66, cache: 0.022, out: 1.98, cacheWrite: 0.1 });
+  assert.deepEqual(proPeak.offPeakRate, { in: 0.33, cache: 0.011, out: 0.99, cacheWrite: 0.05 });
+  assert.equal(proPeak.peak.cacheWrite, 0.1);
+  assert.equal(proPeak.peakRate.cacheWrite, 0.1);
+  assert.equal(proPeak.offPeakRate.cacheWrite, 0.05);
+  assert.equal(proPeak.in, 0.66);
+  const proOff = registry.resolveModelPricing('deepseek-v4-pro', { timestampMs: offPeakTs });
+  assert.equal(proOff.in, 0.33);
+  assert.equal(proOff.out, 0.99);
+
+  const flashPeak = registry.resolveModelPricing('deepseek-v4-flash', { timestampMs: peakTs });
+  assert.deepEqual(flashPeak.offPeakRate, { in: 0.15, cache: 0.003, out: 0.6, cacheWrite: 0.3 });
+  assert.deepEqual(flashPeak.peakRate, { in: 0.3, cache: 0.006, out: 1.2, cacheWrite: 0.6 });
+  assert.equal(flashPeak.offPeakRate.cacheWrite, 0.3);
+  assert.equal(flashPeak.peakRate.cacheWrite, 0.6);
+  assert.equal(flashPeak.peak.cacheWrite, 0.6);
+  assert.equal(flashPeak.in, 0.3);
+  const flashOff = registry.resolveModelPricing('deepseek-v4-flash', { timestampMs: offPeakTs });
+  assert.equal(flashOff.in, 0.15);
+  assert.equal(flashOff.cache, 0.003);
+  assert.equal(flashOff.out, 0.6);
+
+  const chatPeak = registry.resolveModelPricing('deepseek-chat', { timestampMs: peakTs });
+  assert.deepEqual(chatPeak.peakRate, { in: 0.27, cache: 0.07, out: 1.1 });
+  assert.deepEqual(chatPeak.offPeakRate, { in: 0.135, cache: 0.035, out: 0.55 });
+
+  // Partial upstream price update derives fresh consistent rates.
+  revision = 2;
+  await registry.refresh({ force: true, nowMs: NOW });
+  const proUpdated = registry.resolveModelPricing('deepseek-v4-pro', { timestampMs: peakTs });
+  assert.deepEqual(proUpdated.peakRate, { in: 0.8, cache: 0.03, out: 2.4, cacheWrite: 0.12 });
+  assert.deepEqual(proUpdated.offPeakRate, { in: 0.4, cache: 0.015, out: 1.2, cacheWrite: 0.06 });
+  assert.equal(proUpdated.peakRate.cacheWrite, 0.12);
+  assert.equal(proUpdated.offPeakRate.cacheWrite, 0.06);
+});
+
+test('isDeepSeekOffPeak returns both offPeak and isOffPeak consistently', () => {
+  const peak = isDeepSeekOffPeak(Date.parse('2026-12-15T02:00:00.000Z'));
+  assert.equal(peak.offPeak, false);
+  assert.equal(peak.isOffPeak, false);
+  const off = isDeepSeekOffPeak(Date.parse('2026-12-15T12:00:00.000Z'));
+  assert.equal(off.offPeak, true);
+  assert.equal(off.isOffPeak, true);
+});
+
+test('fetch timeout prevents hung pricing/holiday requests from stalling refresh', async (t) => {
+  const dataDir = makeTempDir(t);
+  const registry = createPricingRegistry({
+    dataDir,
+    nowFn: () => NOW,
+    fetchTimeoutMs: 40,
+    fetchFn: () => new Promise(() => {}),
+    disableAutoSync: true,
+  });
+  const started = Date.now();
+  const res = await registry.refresh({ force: true, nowMs: NOW });
+  const elapsed = Date.now() - started;
+  assert.equal(res.ok, true);
+  assert.equal(res.modelsUpdated, false);
+  assert.equal(res.holidaysUpdated, false);
+  assert.ok(elapsed < 1000, `refresh should time out quickly, took ${elapsed}ms`);
+});
+
+test('per-year holiday failure backoff never hides another year or overwrites last-known-good data', async (t) => {
+  const dataDir = makeTempDir(t);
+  const urls = [];
+  let fail2027 = false;
+  const fetchFn = async (url) => {
+    const u = String(url);
+    urls.push(u);
+    if (u === MODELS_DEV_API_URL) return jsonResponse({});
+    if (u === CN_HOLIDAY_URLS(2026)[0]) {
+      return jsonResponse({
+        days: [{ name: '新假', date: '2026-12-15', isOffDay: true }],
+      });
+    }
+    if (u === CN_HOLIDAY_URLS(2027)[0] || u === CN_HOLIDAY_URLS(2027)[1]) {
+      if (fail2027) return jsonResponse({}, 404);
+      return jsonResponse({
+        days: [{ name: '跨年假', date: '2027-12-31', isOffDay: true }],
+      });
+    }
+    return jsonResponse({}, 404);
+  };
+  const registry = createPricingRegistry({ dataDir, nowFn: () => NOW, fetchFn, disableAutoSync: true });
+  await registry.refresh({ force: true, nowMs: NOW });
+  assert.equal(
+    registry.getDeepSeekStatus(Date.parse('2027-12-31T02:00:00.000Z')).holidayName,
+    '跨年假',
+  );
+
+  const later = NOW + 8 * 24 * 3600 * 1000;
+  fail2027 = true;
+  const refresh2 = await registry.refresh({ force: true, nowMs: later });
+  assert.equal(refresh2.holidaysUpdated, true);
+  // 2027 failure preserved last-known-good holiday data.
+  const stillKnown = registry.getDeepSeekStatus(Date.parse('2027-12-31T02:00:00.000Z'));
+  assert.equal(stillKnown.offPeak, true);
+  assert.equal(stillKnown.holidayName, '跨年假');
+
+  const cached = JSON.parse(fs.readFileSync(path.join(dataDir, 'cn-holidays-cache.json'), 'utf8'));
+  assert.ok(cached.yearMeta?.['2027']?.lastFailedAt);
+  assert.ok(Array.isArray(cached.years['2027']));
+
+  // Within backoff, neither year is refetched: 2026 is fresh, 2027 recently failed.
+  const holidayUrlsBefore = urls.filter((u) => u.includes('holiday-cn')).length;
+  const refresh3 = await registry.refresh({ force: false, nowMs: later + 10 * 60 * 1000 });
+  assert.equal(refresh3.holidaysUpdated, false);
+  assert.equal(
+    urls.filter((u) => u.includes('holiday-cn')).length,
+    holidayUrlsBefore,
+    'backoff should skip failed year and fresh year',
+  );
+});
+
+test('pricingVersion increments on models sync and override file changes and appears in snapshot', async (t) => {
+  const dataDir = makeTempDir(t);
+  let revision = 1;
+  const fetchFn = async (url) => {
+    if (String(url) === MODELS_DEV_API_URL) {
+      return jsonResponse({
+        openai: {
+          models: {
+            'gpt-6.3-astra': { name: 'GPT-6.3 Astra', cost: { input: 9 * revision, output: 45 * revision } },
+          },
+        },
+      });
+    }
+    return jsonResponse({}, 404);
+  };
+  const registry = createPricingRegistry({ dataDir, nowFn: () => NOW, fetchFn, disableAutoSync: true });
+  const v0 = registry.getPricingVersion();
+  await registry.refresh({ force: true, nowMs: NOW });
+  const v1 = registry.getPricingVersion();
+  assert.ok(v1 > v0, 'models sync should bump pricingVersion');
+
+  revision = 2;
+  await registry.refresh({ force: true, nowMs: NOW });
+  const v2 = registry.getPricingVersion();
+  assert.ok(v2 > v1, 'second models sync should bump pricingVersion');
+
+  fs.writeFileSync(
+    path.join(dataDir, 'pricing-overrides.json'),
+    JSON.stringify({ models: { 'gpt-6.3-astra': { in: 5, out: 25 } } }),
+    'utf8',
+  );
+  registry.reloadOverrides();
+  const v3 = registry.getPricingVersion();
+  assert.ok(v3 > v2, 'override update should bump pricingVersion');
+  const snapshot = registry.getCatalogSnapshot({ nowMs: NOW });
+  assert.equal(snapshot.pricingVersion, v3);
+  assert.equal(registry.resolveModelPricing('gpt-6.3-astra', { timestampMs: NOW }).source, 'override');
+});

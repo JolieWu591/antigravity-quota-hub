@@ -555,6 +555,7 @@ export function estimateDiagCallCost({
     offPeakReason: est.offPeakReason ?? null,
     holidayName: est.holidayName ?? null,
     longContextApplied: Boolean(est.longContextApplied),
+    longContextThreshold: est.longContextThreshold ?? null,
     canonicalModel: est.resolved?.canonicalId || '',
     cacheWriteRate: est.resolved?.cacheWrite ?? est.rate.in,
   };
@@ -624,6 +625,7 @@ function toPricingItemFields(cost) {
     offPeakReason: cost.offPeakReason ?? null,
     holidayName: cost.holidayName ?? null,
     longContextApplied: Boolean(cost.longContextApplied),
+    longContextThreshold: cost.longContextThreshold ?? null,
   };
 }
 
@@ -1075,7 +1077,7 @@ function extractCodexUserText(record) {
   return '';
 }
 
-function isCompactionRecord(record) {
+export function isCompactionRecord(record) {
   const payload =
     record && record.payload && typeof record.payload === 'object' ? record.payload : {};
   const type = String(record?.type || '').toLowerCase();
@@ -1085,6 +1087,28 @@ function isCompactionRecord(record) {
   if (payload.context_compacted === true) return true;
   if (payload.info && payload.info.context_compacted === true) return true;
   return false;
+}
+
+const MAX_CODEX_RECORD_ID_LENGTH = 128;
+
+/**
+ * Deterministic, bounded (<=128 chars) Codex record identifier shared by
+ * `hub-diag.mjs` and `token-analytics.mjs`, so ignoring a record from Tab 1
+ * excludes the exact same record in both diagnostics and token analytics.
+ */
+export function buildCodexRecordId(sessionId, index, meta = {}) {
+  const sid = String(sessionId || 'session');
+  const shortId = `${sid}:${index}`;
+  if (shortId.length <= MAX_CODEX_RECORD_ID_LENGTH) return shortId;
+  const hash = crypto.createHash('sha256').update(sid).digest('hex').slice(0, 16);
+  const ts = Math.max(0, Math.floor(Number(meta?.ts) || 0));
+  const inTok = Math.max(0, Math.floor(Number(meta?.input) || 0));
+  const cacheRead = Math.max(0, Math.floor(Number(meta?.cacheRead) || 0));
+  const outTok = Math.max(0, Math.floor(Number(meta?.output) || 0));
+  const bounded = `codex:${hash}:${ts}:${inTok}:${cacheRead}:${outTok}:${index}`;
+  return bounded.length <= MAX_CODEX_RECORD_ID_LENGTH
+    ? bounded
+    : bounded.slice(0, MAX_CODEX_RECORD_ID_LENGTH);
 }
 
 function parseCodexDiagFile(filePath, fallbackMtimeMs) {
@@ -1282,7 +1306,12 @@ function parseCodexDiagFile(filePath, fallbackMtimeMs) {
       durSec: 0,
       model: entry.model,
       pool: 'GPT',
-      reqId: `${resolvedSessionId}:${i}`,
+      reqId: buildCodexRecordId(resolvedSessionId, i, {
+        ts: entry.ts,
+        input: normalized.input,
+        cacheRead: normalized.cacheRead,
+        output: normalized.output,
+      }),
       inTok: normalized.input,
       cacheRead: normalized.cacheRead,
       cacheWrite: normalized.cacheWrite,
@@ -1951,6 +1980,7 @@ function mapAgyDiagItem(item) {
     offPeakReason: item.offPeakReason ?? null,
     holidayName: item.holidayName ?? null,
     longContextApplied: Boolean(item.longContextApplied),
+    longContextThreshold: item.longContextThreshold ?? null,
     rate: item.rate || null,
   };
 }

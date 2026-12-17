@@ -16,6 +16,8 @@ import {
   probeAgyTokenAnalytics,
   toGmt8DateKey,
 } from '../sidecar/lib/token-analytics.mjs';
+import { queryHubDiagnostics } from '../sidecar/lib/hub-diag.mjs';
+import { createPricingRegistry } from '../sidecar/lib/pricing.mjs';
 
 const HOUR = 3600 * 1000;
 const DAY = 24 * HOUR;
@@ -2008,6 +2010,218 @@ test('ignored record ids are excluded from KPIs, heatmaps, models, projects and 
   assert.deepEqual(modelEntry.rateSummary.peakRate, { in: 0.3, cache: 0.006, out: 1.2 });
   assert.deepEqual(modelEntry.rateSummary.offPeakRate, { in: 0.15, cache: 0.003, out: 0.6 });
   assert.equal(modelEntry.rateSummary.longContextThreshold, null);
+});
+
+/* ------------------------------------------------------------------ */
+/* Regression tests for dual-axis review findings                      */
+/* ------------------------------------------------------------------ */
+
+test('Codex incremental index re-prices cached records dynamically when pricing changes', async (t) => {
+  const root = makeTempDir(t);
+  const codexDir = path.join(root, 'codex');
+  const dataDir = path.join(root, 'data');
+  const ts = new Date(NOW - 1000).toISOString();
+  writeCodexFile(codexDir, 'reprice.jsonl', [
+    sessionMeta('reprice-session', '/work/reprice', new Date(NOW - 5000).toISOString()),
+    tokenUsageRecord(
+      ts,
+      { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100 },
+      { model: 'gpt-6.3-astra' },
+    ),
+  ]);
+
+  let revision = 1;
+  const fetchFn = async (url) => {
+    if (String(url) === 'https://models.dev/api.json') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          openai: {
+            models: {
+              'gpt-6.3-astra': {
+                name: 'GPT-6.3 Astra',
+                cost: { input: 9 * revision, output: 45 * revision, cache_read: 0.45 },
+              },
+            },
+          },
+        }),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  const registry = createPricingRegistry({ dataDir, nowFn: () => NOW, fetchFn, disableAutoSync: true });
+  await registry.refresh({ force: true, nowMs: NOW });
+
+  const first = collectCodexTokenAnalytics({ codexDir, dataDir, nowMs: NOW, pricingRegistry: registry });
+  assert.equal(first.records.length, 1);
+  assert.ok(Math.abs(first.records[0].costUsd - 0.0135) < 1e-9, `unexpected first cost ${first.records[0].costUsd}`);
+
+  revision = 2;
+  await registry.refresh({ force: true, nowMs: NOW });
+  const second = collectCodexTokenAnalytics({ codexDir, dataDir, nowMs: NOW, pricingRegistry: registry });
+  assert.equal(second.parsedFiles, 0, 'second scan should reuse incremental index');
+  assert.equal(second.cacheHits, 1);
+  assert.equal(second.records.length, 1);
+  assert.ok(Math.abs(second.records[0].costUsd - 0.027) < 1e-9, `cached record must be re-priced, got ${second.records[0].costUsd}`);
+  assert.ok(Math.abs(second.records[0].costUsdExact - 0.027) < 1e-9);
+});
+
+test('OpenCode CLI range aggregates avoid long-context tiers, live peak/off-peak and $0 scalar tokens', async (t) => {
+  const root = makeTempDir(t);
+  const missingDb = path.join(root, 'missing', 'opencode.db');
+  const execImpl = () =>
+    JSON.stringify({
+      models: [
+        {
+          providerID: 'opencode-zen',
+          modelID: 'gpt-6.3-astra',
+          tokens: { input: 500000, output: 1000, reasoning: 0, cache: { read: 0, write: 0 } },
+          cost: 0,
+        },
+        {
+          providerID: 'opencode-zen',
+          modelID: 'deepseek-v4-pro',
+          tokens: { input: 10000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+          cost: 0,
+        },
+        {
+          providerID: 'opencode-zen',
+          modelID: 'gpt-6.3-astra',
+          tokens: 1000,
+          cost: 0,
+        },
+      ],
+    });
+  const result = await collectOpenCodeTokenAnalytics({
+    openCodeDbPath: missingDb,
+    range: '30d',
+    nowMs: NOW,
+    execImpl,
+  });
+  assert.equal(result.records.length, 3);
+  const gptAgg = result.records.find((r) => r.model === 'gpt-6.3-astra' && !r.scalarTokensOnly);
+  assert.ok(gptAgg);
+  assert.equal(gptAgg.isRangeAggregate, true);
+  // Standard tier only: 500k input at $8/M + 1k output at $40/M (not >272k tier $16/$60).
+  assert.equal(gptAgg.costUsd, 4.04);
+  assert.equal(gptAgg.costApprox, true);
+
+  const dsAgg = result.records.find((r) => r.model === 'deepseek-v4-pro');
+  assert.ok(dsAgg);
+  // Standard/peak rate ($0.66 / $1.98), never live off-peak wall-clock rate ($0.33 / $0.99).
+  assert.equal(dsAgg.costUsd, 0.006798);
+
+  const scalar = result.records.find((r) => r.scalarTokensOnly);
+  assert.ok(scalar);
+  assert.ok(scalar.costUsd > 0, 'scalar tokens must not silently price as $0');
+  assert.equal(scalar.input, 1000);
+  assert.equal(scalar.costApprox, true);
+});
+
+test('Codex record ids are shared, bounded <=128 chars, aligned on compaction, and ignore works across diag + tokens', async (t) => {
+  const root = makeTempDir(t);
+  const codexDir = path.join(root, 'codex');
+  const dataDir = path.join(root, 'data');
+  const longId = `session-${'x'.repeat(220)}`;
+  const t1 = new Date(NOW - 2000).toISOString();
+  const t2 = new Date(NOW - 1000).toISOString();
+  writeCodexFile(codexDir, 'long.jsonl', [
+    { timestamp: t1, type: 'session_meta', payload: { id: longId, cwd: 'C:\\repo\\long' } },
+    tokenUsageRecord(t1, { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10 }, { model: 'gpt-6.3-astra' }),
+    { timestamp: t1, type: 'event_msg', payload: { type: 'context_compacted' } },
+    {
+      timestamp: t1,
+      type: 'token_usage_record',
+      payload: {
+        model: 'gpt-6.3-astra',
+        context_compacted: true,
+        usage: { input_tokens: 9999, cached_input_tokens: 0, output_tokens: 9999 },
+      },
+    },
+    tokenUsageRecord(t2, { input_tokens: 200, cached_input_tokens: 0, output_tokens: 20 }, { model: 'gpt-6.3-astra' }),
+  ]);
+
+  const tokens = collectCodexTokenAnalytics({ codexDir, dataDir, nowMs: NOW });
+  const diag = await queryHubDiagnostics({
+    codexDir,
+    dataDir,
+    openCodeDbPath: path.join(root, 'missing.db'),
+    scope: 'gpt',
+    rangePreset: 'all',
+    nowMs: NOW,
+  });
+  assert.equal(tokens.records.length, 2);
+  assert.equal(diag.items.length, 2);
+  const tokenIds = tokens.records.map((r) => r.recordId).sort();
+  const diagIds = diag.items.map((it) => it.reqId).sort();
+  assert.deepEqual(tokenIds, diagIds);
+  for (const id of tokenIds) {
+    assert.ok(id.length <= 128, `record id must be <=128 chars, got ${id.length}`);
+    assert.ok(id.startsWith('codex:'));
+  }
+
+  const ignoredId = tokenIds[0];
+  const tokensFiltered = collectCodexTokenAnalytics({
+    codexDir,
+    dataDir,
+    nowMs: NOW,
+    ignoredIds: new Set([ignoredId]),
+  });
+  const diagFiltered = await queryHubDiagnostics({
+    codexDir,
+    dataDir,
+    openCodeDbPath: path.join(root, 'missing.db'),
+    scope: 'gpt',
+    rangePreset: 'all',
+    nowMs: NOW,
+    ignoredIds: new Set([ignoredId]),
+  });
+  assert.equal(tokensFiltered.records.some((r) => r.recordId === ignoredId), false);
+  assert.equal(diagFiltered.items.some((it) => it.reqId === ignoredId), false);
+  assert.equal(tokensFiltered.records.length, 1);
+  assert.equal(diagFiltered.items.length, 1);
+});
+
+test('sub-micro-dollar call costs accumulate with full precision and round only in final KPI/heatmap output', async (t) => {
+  const root = makeTempDir(t);
+  const codexDir = path.join(root, 'codex');
+  const dataDir = path.join(root, 'data');
+  const entries = [
+    sessionMeta('tiny-session', '/work/tiny', new Date(NOW - 60_000).toISOString()),
+  ];
+  const ts = new Date(NOW - 30_000).toISOString();
+  for (let i = 0; i < 500; i += 1) {
+    entries.push(
+      tokenUsageRecord(
+        ts,
+        { input_tokens: 1, cached_input_tokens: 1, output_tokens: 0, total_tokens: 1 },
+        { model: 'deepseek-v4.1-flash-free' },
+      ),
+    );
+  }
+  writeCodexFile(codexDir, 'tiny.jsonl', entries);
+
+  const raw = collectCodexTokenAnalytics({ codexDir, dataDir, nowMs: NOW });
+  assert.equal(raw.records.length, 500);
+  assert.equal(raw.records[0].costUsd, 0, 'per-call cost rounds to 0 at micro-dollar scale');
+  assert.ok(raw.records[0].costUsdExact > 0);
+
+  const hub = await collectHubTokenAnalytics({
+    codexDir,
+    dataDir,
+    openCodeDbPath: path.join(root, 'missing.db'),
+    execImpl: () => Promise.reject(new Error('no cli')),
+    scope: 'gpt',
+    range: 'all',
+    nowMs: NOW,
+  });
+  // 500 * 1 cache token * $0.003/M = 1.5e-6 USD -> rounds to $0.000002 at final output.
+  assert.equal(hub.summary.kpi.costUsd, 0.000002);
+  assert.equal(hub.view.kpi.costUsd, 0.000002);
+  const day = hub.summary.heatmap.days.find((d) => d.date === TODAY_KEY);
+  assert.ok(day);
+  assert.equal(day.costUsd, 0.000002);
 });
 
 

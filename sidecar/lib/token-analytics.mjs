@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { redactTitleCredentials } from './hub-diag.mjs';
+import { buildCodexRecordId, isCompactionRecord, redactTitleCredentials } from './hub-diag.mjs';
 import {
   estimateCallCost,
   getDefaultPricingRegistry,
@@ -55,8 +55,15 @@ const HEATMAP_DAYS = HEATMAP_WEEKS * 7;
 const MAX_RECENT_SESSIONS = 30;
 const MAX_SCAN_DEPTH = 8;
 const CLI_TIMEOUT_MS = 6000;
-const CODEX_INDEX_VERSION = 4;
+const CODEX_INDEX_VERSION = 5;
 const UNKNOWN_PROJECT = '未标注项目';
+export const DEFAULT_OPENCODE_DB_PATH = path.join(
+  os.homedir(),
+  '.local',
+  'share',
+  'opencode',
+  'opencode.db',
+);
 const ALL_PLATFORM_KEYS = ['agy', 'gpt', 'opc', 'opc-go', 'opc-zen'];
 const EXT_PLATFORM_KEYS = ['gpt', 'opc', 'opc-go', 'opc-zen'];
 
@@ -67,14 +74,6 @@ const PLATFORM_LABELS = {
   'opc-go': 'OPC · Go',
   'opc-zen': 'OPC · Zen',
 };
-
-const DEFAULT_OPENCODE_DB_PATH = path.join(
-  os.homedir(),
-  '.local',
-  'share',
-  'opencode',
-  'opencode.db',
-);
 
 function num(value) {
   if (value === null || value === undefined || value === '') return 0;
@@ -155,19 +154,33 @@ function estimateCostUsd(model, usage, options = {}) {
   const output = nonNeg(usage?.output);
   const reasoning = usage?.reasoningSeparate ? nonNeg(usage?.reasoning) : 0;
   const billableOutput = output + reasoning;
-  const ctxTokens = input + cacheRead + cacheWrite;
+  const ctxTokens =
+    opts.contextTokens !== undefined && Number.isFinite(Number(opts.contextTokens))
+      ? nonNeg(opts.contextTokens)
+      : input + cacheRead + cacheWrite;
+  const nonTimestamped = opts.nonTimestamped === true;
   const est = estimateCallCost({
     inTok: input,
     cacheRead,
     cacheWrite,
     outTok: billableOutput,
     model,
-    timestampMs: opts.timestampMs,
+    timestampMs: nonTimestamped ? undefined : opts.timestampMs,
+    nonTimestamped,
     contextTokens: ctxTokens,
     registry,
     holidayMap: opts.holidayMap,
   });
-  return roundCost(est.costUsd);
+  // Keep full precision while accumulating; callers round only at final output.
+  return nonNeg(est.costUsd);
+}
+
+function recordCostUsd(record) {
+  if (!record || typeof record !== 'object') return 0;
+  if (record.costUsdExact !== undefined && Number.isFinite(Number(record.costUsdExact))) {
+    return nonNeg(record.costUsdExact);
+  }
+  return nonNeg(record.costUsd);
 }
 
 function normalizeIgnoredIdSet(raw) {
@@ -337,7 +350,7 @@ function addRecordToAccum(acc, record) {
   acc.totalTokens += nonNeg(record.totalTokens);
   acc.netTokens += nonNeg(record.netTokens);
   acc.calls += calls;
-  acc.costUsd += nonNeg(record.costUsd);
+  acc.costUsd += recordCostUsd(record);
 }
 
 function addKpiToAccum(acc, kpi) {
@@ -361,7 +374,7 @@ function addKpiToAccum(acc, kpi) {
   acc.totalTokens += nonNeg(kpi.totalTokens);
   acc.netTokens += nonNeg(kpi.netTokens);
   acc.calls += nonNeg(kpi.calls);
-  acc.costUsd += nonNeg(kpi.costUsd);
+  acc.costUsd += recordCostUsd(kpi);
   const volume = input + cacheRead + nonNeg(kpi.cacheWrite);
   const weight = nonNeg(kpi.totalTokens);
   if (volume <= 0 && weight > 0 && kpi.cacheHitRate !== undefined) {
@@ -570,7 +583,7 @@ function addRecordToHeatmapDay(day, record, platformKeys) {
   day.output += output;
   day.thinking += reasoning;
   day.calls += calls;
-  day.costUsd = roundCost(day.costUsd + nonNeg(record.costUsd));
+  day.costUsd += recordCostUsd(record);
   if (record.projectName && record.projectName !== UNKNOWN_PROJECT && day._projTotals) {
     day._projTotals.set(
       record.projectName,
@@ -791,6 +804,10 @@ function parseCodexSessionFile(filePath, fallbackMtimeMs, pricingOptions = {}) {
     const payload =
       record.payload && typeof record.payload === 'object' ? record.payload : {};
 
+    // Align compaction filtering with hub-diag so both collectors record the
+    // exact same token entries (and record ids stay in lockstep).
+    if (isCompactionRecord(record)) continue;
+
     if (type === 'response_item' && (payload.type === 'custom_tool_call' || payload.type === 'function_call')) {
       hasToolCall = true;
     }
@@ -949,22 +966,6 @@ function parseCodexSessionFile(filePath, fallbackMtimeMs, pricingOptions = {}) {
     const rawCwd = entry.cwd || finalCwd || currentCwd;
     const projectName = safeProjectName(rawCwd) || finalProject;
     const projectKey = makeProjectKey(rawCwd, projectName);
-    const costUsd = estimateCostUsd(
-      entry.model,
-      {
-        input: normalized.input,
-        cacheRead: normalized.cacheRead,
-        cacheWrite: normalized.cacheWrite,
-        output: normalized.output,
-        reasoning: normalized.reasoning,
-        reasoningSeparate: normalized.reasoningSeparate,
-      },
-      {
-        timestampMs: entry.ts,
-        pricingRegistry: pricingOptions.pricingRegistry || pricingOptions.registry,
-        holidayMap: pricingOptions.holidayMap,
-      },
-    );
     const resolvedProjectName =
       projectName === UNKNOWN_PROJECT && finalProject !== UNKNOWN_PROJECT ? finalProject : projectName;
     const billableOutput =
@@ -975,7 +976,12 @@ function parseCodexSessionFile(filePath, fallbackMtimeMs, pricingOptions = {}) {
       billableOutput,
     });
     const scenario = hasToolCall ? 'tools' : 'chat';
-    const recordId = `${resolvedSessionId}:${i}`;
+    const recordId = buildCodexRecordId(resolvedSessionId, i, {
+      ts: entry.ts,
+      input: normalized.input,
+      cacheRead: normalized.cacheRead,
+      output: normalized.output,
+    });
     records.push({
       recordId,
       messageId: recordId,
@@ -996,11 +1002,15 @@ function parseCodexSessionFile(filePath, fallbackMtimeMs, pricingOptions = {}) {
       cacheWrite: normalized.cacheWrite,
       output: normalized.output,
       reasoning: normalized.reasoning,
+      reasoningSeparate: normalized.reasoningSeparate,
       billableOutput,
       weighted,
       totalTokens: normalized.totalTokens,
       netTokens: normalized.netTokens,
-      costUsd,
+      // Cost is intentionally NOT frozen into the disk index; it is always
+      // recomputed at query time with the active pricingRegistry.
+      costUsd: 0,
+      costUsdExact: 0,
       calls: 1,
     });
   }
@@ -1135,6 +1145,28 @@ export function collectCodexTokenAnalytics({
   const filteredRecords = ignored.size
     ? records.filter((record) => !isIgnoredRecordId(record, ignored))
     : records;
+  // Re-price every record (including incremental cache hits) dynamically so
+  // models.dev / override updates take effect immediately.
+  for (const record of filteredRecords) {
+    const exact = estimateCostUsd(
+      record.model,
+      {
+        input: record.input,
+        cacheRead: record.cacheRead,
+        cacheWrite: record.cacheWrite,
+        output: record.output,
+        reasoning: record.reasoning,
+        reasoningSeparate: record.reasoningSeparate !== false,
+      },
+      {
+        timestampMs: record.ts,
+        pricingRegistry: reg,
+        holidayMap,
+      },
+    );
+    record.costUsdExact = exact;
+    record.costUsd = roundCost(exact);
+  }
   filteredRecords.sort((a, b) => a.ts - b.ts);
   return {
     available: true,
@@ -1363,7 +1395,7 @@ function buildOpenCodeRecord({ d, row, sessionModel, cls, ts, pricingOptions = {
   const isSubagent = Boolean(rawParentId);
   const rawTitle = typeof row.session_title === 'string' ? redactTitleCredentials(row.session_title.trim()) : '';
   const title = rawTitle ? (rawTitle.length > 80 ? `${rawTitle.slice(0, 79)}…` : rawTitle) : `OpenCode · ${projectName}`;
-  const costUsd = estimateCostUsd(
+  const costUsdExact = estimateCostUsd(
     modelID,
     {
       input: tokens.input,
@@ -1379,6 +1411,7 @@ function buildOpenCodeRecord({ d, row, sessionModel, cls, ts, pricingOptions = {
       holidayMap: pricingOptions.holidayMap,
     },
   );
+  const costUsd = roundCost(costUsdExact);
   const billableOutput = tokens.output + tokens.reasoning;
   const recordId = row.id !== undefined && row.id !== null ? String(row.id) : '';
   const weighted = calcWeightedTokens({
@@ -1412,6 +1445,7 @@ function buildOpenCodeRecord({ d, row, sessionModel, cls, ts, pricingOptions = {
     totalTokens: tokens.totalTokens,
     netTokens: tokens.netTokens,
     costUsd,
+    costUsdExact,
     calls: 1,
   };
 }
@@ -1640,13 +1674,17 @@ function parseCliOpenCodeRecords(raw, nowMs, pricingOptions = {}) {
     if (!cls) continue;
 
     let tokens;
+    let scalarTokensOnly = false;
     const rawTokens = firstDefined(entry.tokens, entry.token);
     if (rawTokens && typeof rawTokens === 'object') {
       tokens = normalizeOpenCodeTokens(rawTokens);
     } else if (typeof rawTokens === 'number') {
       const total = nonNeg(rawTokens);
+      // No input/output split: conservatively price the whole total at the
+      // input rate instead of silently reporting $0 for non-zero tokens.
+      scalarTokensOnly = true;
       tokens = {
-        input: 0,
+        input: total,
         cacheRead: 0,
         cacheWrite: 0,
         output: 0,
@@ -1666,7 +1704,10 @@ function parseCliOpenCodeRecords(raw, nowMs, pricingOptions = {}) {
     }
 
     const modelName = String(modelID || 'unknown').trim() || 'unknown';
-    const costUsd = estimateCostUsd(
+    // CLI rows aggregate multiple requests over a date range: never treat the
+    // sum as a single context window (which would falsely enter long-context
+    // tiers) and never apply live wall-clock peak/off-peak to multi-day totals.
+    const costUsdExact = estimateCostUsd(
       modelName,
       {
         input: tokens.input,
@@ -1677,11 +1718,14 @@ function parseCliOpenCodeRecords(raw, nowMs, pricingOptions = {}) {
         reasoningSeparate: true,
       },
       {
-        timestampMs: nowMs,
+        timestampMs: undefined,
+        nonTimestamped: true,
+        contextTokens: 0,
         pricingRegistry: pricingOptions.pricingRegistry || pricingOptions.registry,
         holidayMap: pricingOptions.holidayMap,
       },
     );
+    const costUsd = roundCost(costUsdExact);
     const callsRaw = firstDefined(entry.calls, entry.requests, entry.prompts, entry.steps, entry.count);
     const calls = callsRaw === undefined ? 1 : nonNeg(callsRaw);
     if (tokens.totalTokens === 0 && tokens.netTokens === 0) continue;
@@ -1695,6 +1739,8 @@ function parseCliOpenCodeRecords(raw, nowMs, pricingOptions = {}) {
       projectName: UNKNOWN_PROJECT,
       sessionId: 'cli-stats',
       isRangeAggregate: true,
+      costApprox: true,
+      scalarTokensOnly,
       input: tokens.input,
       cacheRead: tokens.cacheRead,
       cacheWrite: tokens.cacheWrite,
@@ -1704,6 +1750,7 @@ function parseCliOpenCodeRecords(raw, nowMs, pricingOptions = {}) {
       totalTokens: tokens.totalTokens,
       netTokens: tokens.netTokens,
       costUsd,
+      costUsdExact,
       calls,
     });
   }
@@ -1910,7 +1957,7 @@ function mapAgyHeatmap(rawHeatmap, ctx) {
     day.output += metrics.output;
     day.thinking += metrics.thinking;
     day.calls += metrics.calls;
-    day.costUsd = roundCost(day.costUsd + metrics.costUsd);
+    day.costUsd += metrics.costUsd;
     if (metrics.topProject && day._projTotals) {
       day._projTotals.set(
         metrics.topProject,
@@ -1939,6 +1986,7 @@ function finalizeHeatmapGrid(grid) {
       day.topProject = bestName;
       delete day._projTotals;
     }
+    day.costUsd = roundCost(day.costUsd);
   }
   return grid;
 }
@@ -2336,7 +2384,7 @@ function buildHeatmapFromRecords(records, ctx, keys, agyHeatmapDays) {
       day.output += output;
       day.thinking += thinking;
       day.calls += calls;
-      day.costUsd = roundCost(day.costUsd + costUsd);
+      day.costUsd += costUsd;
       if (agyDay.topProject && day._projTotals) {
         day._projTotals.set(
           agyDay.topProject,
@@ -2807,17 +2855,17 @@ function buildTokenView({
   const subConvSet = new Set();
   const projKeySet = new Set();
   const dailyRangeTotals = new Map();
-  const addToDay = (date, { weighted, totalTokens, netTokens, calls = 1, costUsd }) => {
+  const addToDay = (date, item) => {
     let day = dailyRangeTotals.get(date);
     if (!day) {
       day = { date, weighted: 0, total: 0, billable: 0, calls: 0, costUsd: 0 };
       dailyRangeTotals.set(date, day);
     }
-    day.weighted += nonNeg(weighted);
-    day.total += nonNeg(totalTokens);
-    day.billable += nonNeg(netTokens);
-    day.calls += nonNeg(calls);
-    day.costUsd = roundCost(day.costUsd + nonNeg(costUsd));
+    day.weighted += nonNeg(item?.weighted);
+    day.total += nonNeg(item?.totalTokens);
+    day.billable += nonNeg(item?.netTokens);
+    day.calls += nonNeg(item?.calls === undefined ? 1 : item.calls);
+    day.costUsd += recordCostUsd(item);
   };
 
   for (const r of matchedRangeRecords) {
@@ -2834,7 +2882,7 @@ function buildTokenView({
 
   if (includeAgy) {
     for (const day of agy.daily) {
-      if (ctx.inRangeDateKey(day.date)) addToDay(day.date, day);
+      if (ctx.inRangeDateKey(day.date)) addToDay(day.date, { ...day, calls: day.calls === undefined ? 0 : day.calls });
     }
     for (const project of agy.projects) {
       if (matchesProject(project) && project.projectName !== UNKNOWN_PROJECT &&

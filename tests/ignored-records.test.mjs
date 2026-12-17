@@ -131,3 +131,31 @@ test('corrupt or partially invalid persisted files degrade safely', (t) => {
   assert.equal(records[0].id, 'valid-1');
   assert.equal(records[0].model, 'm');
 });
+
+test('mutations never clobber corrupt or unreadable ignored-records files', (t) => {
+  const dir = makeTempDir(t);
+  const filePath = path.join(dir, 'ignored-records.json');
+
+  const corruptRaw = '{ not valid json';
+  fs.writeFileSync(filePath, corruptRaw, 'utf8');
+  const store = createIgnoredRecordStore(filePath);
+  assert.deepEqual(store.list(), [], 'reads still degrade gracefully');
+  assert.throws(
+    () => store.ignore({ id: 'new-record', model: 'm' }),
+    (err) => err.statusCode === 500 && err.code === 'ignored_records_corrupt',
+  );
+  assert.equal(fs.readFileSync(filePath, 'utf8'), corruptRaw, 'corrupt file must not be overwritten by ignore()');
+  assert.throws(
+    () => store.restore('existing-record'),
+    (err) => err.statusCode === 500 && err.code === 'ignored_records_corrupt',
+  );
+  assert.equal(fs.readFileSync(filePath, 'utf8'), corruptRaw, 'corrupt file must not be overwritten by restore()');
+
+  const invalidSchema = JSON.stringify({ version: 1, records: 'not-an-array' });
+  fs.writeFileSync(filePath, invalidSchema, 'utf8');
+  assert.throws(
+    () => store.ignore({ id: 'another-record' }),
+    (err) => err.statusCode === 500 && err.code === 'ignored_records_corrupt',
+  );
+  assert.equal(fs.readFileSync(filePath, 'utf8'), invalidSchema, 'invalid schema must not be overwritten');
+});

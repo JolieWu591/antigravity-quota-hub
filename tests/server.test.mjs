@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
 import { createQuotaServer, startQuotaSidecar } from '../sidecar/server.mjs';
@@ -20,7 +21,10 @@ function iso(ms) {
  * @param {import('node:test').TestContext} t
  * @param {{ withKey?: boolean, cacheTtlMs?: number }} [options]
  */
-async function startServer(t, { withKey = true, cacheTtlMs = 30000, pricingFetchImpl } = {}) {
+async function startServer(
+  t,
+  { withKey = true, cacheTtlMs = 30000, pricingFetchImpl, execImpl: customExecImpl, openCodeDbPath: customDbPath } = {},
+) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eqb-server-'));
   const dataDir = path.join(root, 'data');
   const codexDir = path.join(root, 'codex');
@@ -67,10 +71,12 @@ async function startServer(t, { withKey = true, cacheTtlMs = 30000, pricingFetch
   };
 
   const execCalls = [];
-  const execImpl = (args, timeoutMs) => {
-    execCalls.push({ args, timeoutMs });
-    return JSON.stringify({ prompts: 3, tokens: 300, activeTokens: 200 });
-  };
+  const execImpl =
+    customExecImpl ||
+    ((args, timeoutMs) => {
+      execCalls.push({ args, timeoutMs });
+      return JSON.stringify({ prompts: 3, tokens: 300, activeTokens: 200 });
+    });
 
   const server = createQuotaServer({
     port: 0,
@@ -81,6 +87,7 @@ async function startServer(t, { withKey = true, cacheTtlMs = 30000, pricingFetch
     cacheTtlMs,
     nowFn: () => NOW,
     ...(pricingFetchImpl ? { pricingFetchImpl } : {}),
+    ...(customDbPath !== undefined ? { openCodeDbPath: customDbPath } : {}),
   });
 
   await new Promise((resolve, reject) => {
@@ -1215,4 +1222,212 @@ test('SDK SidecarApp handler registers pricing and ignored-records routes', asyn
   const bad = await apis.get('POST /api/hub/ignored-records')({});
   assert.equal(bad.status, 400);
   assert.equal(JSON.parse(bad.body).error, 'invalid_record_id');
+});
+
+test('tokens response cache is invalidated immediately when pricingVersion changes after catalog refresh', async (t) => {
+  let revision = 1;
+  const pricingFetchImpl = async (url) => {
+    const u = String(url);
+    if (u === 'https://models.dev/api.json') {
+      const input = revision === 1 ? 9 : 12;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          openai: {
+            models: {
+              'gpt-6.3-astra': {
+                name: 'GPT-6.3 Astra',
+                cost: { input, output: 45, cache_read: 0.45 },
+              },
+            },
+          },
+        }),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  const { base, codexDir } = await startServer(t, { withKey: false, pricingFetchImpl });
+  fs.appendFileSync(
+    path.join(codexDir, 'sessions', 'session.jsonl'),
+    [
+      JSON.stringify({
+        timestamp: iso(NOW - 1000),
+        type: 'session_meta',
+        payload: { id: 'pv-sess', cwd: 'C:\\repo\\pv' },
+      }),
+      JSON.stringify({
+        timestamp: iso(NOW - 500),
+        type: 'token_usage_record',
+        payload: {
+          model: 'gpt-6.3-astra',
+          usage: { input_tokens: 100_000, cached_input_tokens: 0, output_tokens: 0 },
+        },
+      }),
+    ].join('\n') + '\n',
+    'utf8',
+  );
+
+  const pricing1 = await (await fetch(`${base}/api/hub/pricing?force=1`)).json();
+  assert.ok(pricing1.pricingVersion >= 1);
+  const tok1 = await (await fetch(`${base}/api/hub/tokens?scope=gpt&range=all`)).json();
+  assert.equal(tok1.summary.kpi.costUsd, 0.9);
+
+  revision = 2;
+  await fetch(`${base}/api/hub/pricing?force=1`);
+  const tok2 = await (await fetch(`${base}/api/hub/tokens?scope=gpt&range=all`)).json();
+  assert.equal(tok2.summary.kpi.costUsd, 1.2, 'cached tokens response must re-price after pricing refresh');
+});
+
+test('getHubPricing keeps OPC-used OpenAI models attributed to OPC (no platform-less GPT duplicate)', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eqb-opc-db-'));
+  const dbPath = path.join(root, 'opencode.db');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.prepare('INSERT INTO session (id, directory, title) VALUES (?, ?, ?)').run(
+      'opc-ses',
+      '/work/opc',
+      'OPC Session',
+    );
+    db.prepare(
+      'INSERT INTO message (id, session_id, time_created, data) VALUES (?, ?, ?, ?)',
+    ).run(
+      'opc-msg-1',
+      'opc-ses',
+      NOW - 60_000,
+      JSON.stringify({
+        role: 'assistant',
+        providerID: 'opencode-zen',
+        model: { providerID: 'opencode-zen', id: 'gpt-6.3-astra' },
+        tokens: { input: 100, output: 10, cache: { read: 0, write: 0 } },
+      }),
+    );
+  } finally {
+    db.close();
+  }
+  t.after(() => {
+    try {
+      fs.rmSync(root, { recursive: true, force: true });
+    } catch {}
+  });
+
+  const { base } = await startServer(t, { withKey: false, openCodeDbPath: dbPath });
+  const diag = await (await fetch(`${base}/api/hub/diag?scope=opc&range=all&rangePreset=all`)).json();
+  assert.equal(diag.ok, true);
+  assert.equal(diag.items.length, 1);
+  assert.equal(diag.items[0].model, 'gpt-6.3-astra');
+  assert.equal(diag.items[0].platform, 'opc-zen');
+
+  const pricing = await (await fetch(`${base}/api/hub/pricing`)).json();
+  const gptEntries = pricing.activeModels.filter((m) => m.canonicalId === 'gpt-6.3-astra');
+  assert.ok(gptEntries.length >= 1);
+  assert.equal(
+    gptEntries.some((m) => String(m.platform || '').toUpperCase() === 'GPT'),
+    false,
+    'OPC-observed OpenAI model must not be duplicated into GPT',
+  );
+  assert.ok(gptEntries.every((m) => String(m.platform || '').toUpperCase() === 'OPC'));
+});
+
+test('corrupt ignored-records.json is rejected with 500 and never overwritten via HTTP', async (t) => {
+  const { base, dataDir } = await startServer(t, { withKey: false });
+  const filePath = path.join(dataDir, 'ignored-records.json');
+  const corruptRaw = '{ definitely corrupt';
+  fs.writeFileSync(filePath, corruptRaw, 'utf8');
+  const listed = await (await fetch(`${base}/api/hub/ignored-records`)).json();
+  assert.deepEqual(listed, { ok: true, records: [] });
+
+  const res = await fetch(`${base}/api/hub/ignored-records`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'new-rec', model: 'gpt-6.3-astra' }),
+  });
+  assert.equal(res.status, 500);
+  const body = await res.json();
+  assert.equal(body.ok, false);
+  assert.equal(body.error, 'ignored_records_corrupt');
+  assert.equal(fs.readFileSync(filePath, 'utf8'), corruptRaw);
+
+  const restoreRes = await fetch(`${base}/api/hub/ignored-records/restore`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'new-rec' }),
+  });
+  assert.equal(restoreRes.status, 500);
+  assert.equal(fs.readFileSync(filePath, 'utf8'), corruptRaw);
+});
+
+test('stale in-flight tokens query does not overwrite cache after an ignore mutation', async (t) => {
+  let release = null;
+  let markStarted;
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
+  let execCount = 0;
+  const execImpl = () => {
+    execCount += 1;
+    if (execCount === 1) {
+      markStarted();
+      return new Promise((resolve) => {
+        release = () => resolve(JSON.stringify({ models: [] }));
+      });
+    }
+    return JSON.stringify({ models: [] });
+  };
+  const missingDbPath = path.join(os.tmpdir(), `eqb-missing-opc-${process.pid}-${Date.now()}.db`);
+  const { base, codexDir } = await startServer(t, {
+    withKey: false,
+    execImpl,
+    openCodeDbPath: missingDbPath,
+  });
+  t.after(() => {
+    try {
+      fs.rmSync(missingDbPath, { force: true });
+    } catch {}
+  });
+  fs.appendFileSync(
+    path.join(codexDir, 'sessions', 'session.jsonl'),
+    [
+      JSON.stringify({
+        timestamp: iso(NOW - 1000),
+        type: 'session_meta',
+        payload: { id: 'inflight-sess', cwd: 'C:\\repo\\inflight' },
+      }),
+      JSON.stringify({
+        timestamp: iso(NOW - 500),
+        type: 'token_usage_record',
+        payload: {
+          model: 'gpt-6.3-astra',
+          usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10 },
+        },
+      }),
+    ].join('\n') + '\n',
+    'utf8',
+  );
+
+  const diag = await (await fetch(`${base}/api/hub/diag?scope=gpt&range=all&rangePreset=all`)).json();
+  const reqId = diag.items[0].reqId;
+  assert.ok(reqId);
+
+  const firstPromise = fetch(`${base}/api/hub/tokens?scope=all&range=all`).then((r) => r.json());
+  await started;
+  const ignoreRes = await fetch(`${base}/api/hub/ignored-records`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: reqId, model: 'gpt-6.3-astra', platform: 'GPT' }),
+  });
+  assert.equal(ignoreRes.status, 200);
+  release();
+  await firstPromise;
+
+  const second = await (await fetch(`${base}/api/hub/tokens?scope=all&range=all`)).json();
+  assert.equal(
+    second.summary.platforms.gpt.totalTokens,
+    0,
+    'second query must not reuse stale in-flight cache for the ignored GPT record',
+  );
 });

@@ -1245,7 +1245,10 @@
             pricePills += `<span class="diag-price-pill diag-price-pill--peak" title="${escapeHtml(reasonText || 'DeepSeek 高峰时段')}">高峰</span>`;
           }
           if (it.longContextApplied === true) {
-            pricePills += `<span class="diag-price-pill diag-price-pill--long" title="本次请求触发长上下文阶梯价（>272k）">>272k</span>`;
+            const lcLabel = it.longContextThreshold
+              ? fmtLongContextThresholdK(it.longContextThreshold)
+              : '>272k';
+            pricePills += `<span class="diag-price-pill diag-price-pill--long" title="${escapeHtml(`本次请求触发长上下文阶梯价（${lcLabel}）`)}">${lcLabel}</span>`;
           }
           const costTitle = [rateLine, reasonText ? `时段：${reasonText}` : '', it.holidayName ? `节假日：${it.holidayName}` : '']
             .filter(Boolean)
@@ -1451,6 +1454,7 @@
     projectSort: 'metric',
     convSort: 'metric',
     expandedConvs: new Set(),
+    hoveredDayDate: '',
     loading: false,
     error: '',
     dataByScope: { all: null, gpt: null, opc: null },
@@ -1709,6 +1713,23 @@
         })
         .join('');
     }
+  }
+
+  function taRenderDayDetail() {
+    const detailEl = document.getElementById('qh-ta-day-detail');
+    if (!detailEl) return;
+    const dk = taState.hoveredDayDate;
+    if (!dk) {
+      detailEl.textContent = '悬停或点击方格查看当日构成';
+      return;
+    }
+    const view = taState.dataByScope[taActiveScope()]?.view;
+    const day = (view?.daily || []).find((d) => d.date === dk);
+    if (!day) {
+      detailEl.textContent = '悬停或点击方格查看当日构成';
+      return;
+    }
+    detailEl.textContent = `${day.date} · ${taFmtMetric(taMetricVal(day))} · 调用 ${day.calls || 0} 次 · ≈${fmtMoney(day.costUsd)}${day.topProject ? ` · ${day.topProject}` : ''}`;
   }
 
   function taRowOutput(row) {
@@ -1992,6 +2013,7 @@
 
     taRenderKpis(view?.kpi || null);
     taRenderDailyTrend(view);
+    taRenderDayDetail();
     taRenderBreakdown(view);
   }
 
@@ -2647,7 +2669,26 @@
     view: 'active', // active | all
     search: '',
     fetchSeq: 0,
+    transitionTimer: null,
+    previouslyFocused: null,
   };
+
+  function scheduleDsTransitionRefresh(status) {
+    if (pricingState.transitionTimer) {
+      clearTimeout(pricingState.transitionTimer);
+      pricingState.transitionTimer = null;
+    }
+    const transitionMs = Date.parse(String(status?.nextTransitionAt || ''));
+    if (!Number.isFinite(transitionMs)) return;
+    const delay = transitionMs - Date.now();
+    if (delay <= 0 || delay > 7 * 24 * 3600 * 1000) return;
+    const timer = setTimeout(() => {
+      pricingState.transitionTimer = null;
+      void loadPricing({ force: false });
+    }, delay + 500);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    pricingState.transitionTimer = timer;
+  }
 
   function dsReasonLabel(reason, holidayName) {
     if (!reason) return '';
@@ -2656,11 +2697,15 @@
     return base;
   }
 
+  function dsIsOffPeak(status) {
+    return Boolean(status && typeof status === 'object' && (status.offPeak ?? status.isOffPeak));
+  }
+
   function dsTooltip(status) {
     if (!status || typeof status !== 'object') {
       return 'DeepSeek 分时计价状态读取中 · 工作日 09-12 / 14-18（北京时间）为高峰，其余时段及周末/法定节假日错峰 5 折';
     }
-    const parts = [status.isOffPeak ? '当前 DeepSeek 错峰时段（5 折）' : '当前 DeepSeek 高峰时段'];
+    const parts = [dsIsOffPeak(status) ? '当前 DeepSeek 错峰时段（5 折）' : '当前 DeepSeek 高峰时段'];
     const reason = dsReasonLabel(status.reason, status.holidayName);
     if (reason) parts.push(`原因：${reason}`);
     if (status.nextTransitionAt) parts.push(`下次切换：${fmtGmt8DateTime(status.nextTransitionAt)}`);
@@ -2700,7 +2745,7 @@
       let text = 'DeepSeek …';
       let cls = 'qh-ds-pill';
       if (status && typeof status === 'object') {
-        if (status.isOffPeak) {
+        if (dsIsOffPeak(status)) {
           text = 'DeepSeek 错峰 5 折';
           cls = 'qh-ds-pill is-offpeak';
         } else {
@@ -2820,10 +2865,11 @@
     let dsBanner = '';
     if (ds) {
       const reason = dsReasonLabel(ds.reason, ds.holidayName) || '--';
+      const dsOff = dsIsOffPeak(ds);
       dsBanner =
-        `<div class="qh-pricing-ds-banner ${ds.isOffPeak ? 'is-offpeak' : 'is-peak'}">` +
+        `<div class="qh-pricing-ds-banner ${dsOff ? 'is-offpeak' : 'is-peak'}">` +
         `  <div class="qh-pricing-ds-main">` +
-        `    <strong>${ds.isOffPeak ? '当前 DeepSeek 错峰 5 折' : '当前 DeepSeek 高峰时段'}</strong>` +
+        `    <strong>${dsOff ? '当前 DeepSeek 错峰 5 折' : '当前 DeepSeek 高峰时段'}</strong>` +
         `    <span class="qh-pricing-ds-reason">${escapeHtml(reason)}</span>` +
         `  </div>` +
         `  <div class="qh-pricing-ds-meta qh-num">${ds.nextTransitionAt ? `下次切换 ${escapeHtml(fmtGmt8DateTime(ds.nextTransitionAt))} · ` : ''}工作日 09-12 / 14-18（北京时间）为高峰</div>` +
@@ -2864,7 +2910,7 @@
     if (entry.supportsOffPeak) {
       const peak = entry.peakRate || { in: entry.in, cache: entry.cache, out: entry.out };
       const off = entry.offPeakRate || { in: entry.in, cache: entry.cache, out: entry.out };
-      const activeOff = Boolean(dsStatus?.isOffPeak);
+      const activeOff = dsIsOffPeak(dsStatus);
       const tiers = [
         { key: 'peak', label: '高峰', sub: '', rate: peak, active: !activeOff },
         { key: 'off_peak', label: '错峰 5 折', sub: '↳ 错峰 5 折', rate: off, active: activeOff },
@@ -2955,18 +3001,22 @@
       : entries;
 
     let html = '';
+    let displayedCount = filtered.length;
     if (pricingState.view === 'active') {
       const groups = new Map();
       const seen = new Set();
+      let activeCount = 0;
       for (const entry of filtered) {
         if (!entry || typeof entry !== 'object') continue;
         const group = pricingGroupFor(entry);
         const dedupeKey = `${group}:${entry.canonicalId || entry.id || ''}`;
         if (seen.has(dedupeKey)) continue;
         seen.add(dedupeKey);
+        activeCount += 1;
         if (!groups.has(group)) groups.set(group, []);
         groups.get(group).push(entry);
       }
+      displayedCount = activeCount;
       for (const groupName of ['AGY', 'GPT', 'OPC', '其他']) {
         const list = groups.get(groupName);
         if (!list || list.length === 0) continue;
@@ -2987,7 +3037,7 @@
     }
     tbody.innerHTML = html;
     if (footEl) {
-      footEl.textContent = `共 ${filtered.length} 个模型 · 每百万 Token 官方 API 单价（${curLabel}）· 仅作 API 等效价值标尺，不代表实际账单扣款`;
+      footEl.textContent = `共 ${displayedCount} 个模型 · 每百万 Token 官方 API 单价（${curLabel}）· 仅作 API 等效价值标尺，不代表实际账单扣款`;
     }
   }
 
@@ -3011,10 +3061,16 @@
         throw new Error(json?.error || `HTTP ${status}`);
       }
       pricingState.data = json;
+      scheduleDsTransitionRefresh(json.deepseekStatus);
       const fxChanged = applySharedFx(json.fx?.rate);
       if (fxChanged) {
         renderDiagPanel();
         renderTokensPanel();
+      }
+      if (force) {
+        // Catalog refresh changes pricing: update active diag/tokens views too.
+        if (diagState.dataByScope[diagActiveScope()]) void loadDiag();
+        if (taState.dataByScope[taActiveScope()]) void loadTokens();
       }
       syncDeepSeekPills();
       syncCurrencyControls();
@@ -3037,12 +3093,39 @@
     }
   }
 
+  function setShellInert(inert) {
+    const shell = document.getElementById('qh-shell');
+    if (!shell) return;
+    try {
+      shell.inert = Boolean(inert);
+      if (inert) shell.setAttribute('inert', '');
+      else shell.removeAttribute?.('inert');
+    } catch {}
+  }
+
+  function getPricingDrawerFocusables(drawer) {
+    if (!drawer || typeof drawer.querySelectorAll !== 'function') return [];
+    try {
+      return Array.from(
+        drawer.querySelectorAll(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el && !el.hidden && el.getAttribute?.('aria-hidden') !== 'true');
+    } catch {
+      return [];
+    }
+  }
+
   function openPricingDrawer() {
+    if (!pricingState.open) {
+      pricingState.previouslyFocused = document.activeElement || null;
+    }
     pricingState.open = true;
     const backdrop = document.getElementById('qh-pricing-backdrop');
     const drawer = document.getElementById('qh-pricing-drawer');
     if (backdrop) backdrop.hidden = false;
     if (drawer) drawer.hidden = false;
+    setShellInert(true);
     renderPricingDrawer();
     void loadPricing();
     try {
@@ -3056,6 +3139,12 @@
     const drawer = document.getElementById('qh-pricing-drawer');
     if (backdrop) backdrop.hidden = true;
     if (drawer) drawer.hidden = true;
+    setShellInert(false);
+    const target = pricingState.previouslyFocused;
+    pricingState.previouslyFocused = null;
+    try {
+      if (target && typeof target.focus === 'function') target.focus();
+    } catch {}
   }
 
   async function refreshAfterIgnoredChange() {
@@ -3198,7 +3287,38 @@
     } catch {}
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && pricingState.open) closePricingDrawer();
+    if (!pricingState.open) return;
+    if (e.key === 'Escape') {
+      closePricingDrawer();
+      return;
+    }
+    if (e.key === 'Tab') {
+      const drawer = document.getElementById('qh-pricing-drawer');
+      const focusables = getPricingDrawerFocusables(drawer);
+      if (focusables.length === 0) {
+        e.preventDefault?.();
+        try {
+          drawer?.focus?.();
+        } catch {}
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (!active || active === first || active === drawer || !focusables.includes(active)) {
+          e.preventDefault?.();
+          try {
+            last.focus?.();
+          } catch {}
+        }
+      } else if (!active || active === last || active === drawer || !focusables.includes(active)) {
+        e.preventDefault?.();
+        try {
+          first.focus?.();
+        } catch {}
+      }
+    }
   });
 
   // Tab 1 (Diag) interactions
@@ -3551,12 +3671,9 @@
     const cell = e.target?.closest?.('[data-hm-date]');
     if (!cell) return;
     const dk = cell.dataset.hmDate;
-    const view = taState.dataByScope[taActiveScope()]?.view;
-    const day = (view?.daily || []).find((d) => d.date === dk);
-    const detailEl = document.getElementById('qh-ta-day-detail');
-    if (day && detailEl) {
-      detailEl.textContent = `${day.date} · ${taFmtMetric(taMetricVal(day))} · 调用 ${day.calls || 0} 次 · ≈${fmtMoney(day.costUsd)}${day.topProject ? ` · ${day.topProject}` : ''}`;
-    }
+    if (!dk) return;
+    taState.hoveredDayDate = dk;
+    taRenderDayDetail();
   });
 
   document.getElementById('qh-ta-tab-toolbar')?.addEventListener('input', (e) => {
@@ -3783,7 +3900,9 @@
     }
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && activePanelKey() === 'reset:main') {
+    if (document.visibilityState !== 'visible') return;
+    void loadPricing();
+    if (activePanelKey() === 'reset:main') {
       void refreshResetCardsLive();
     }
   });

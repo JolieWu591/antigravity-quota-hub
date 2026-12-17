@@ -54,7 +54,36 @@ function cleanText(value, maxLength) {
  * @param {string} filePath
  */
 export function createIgnoredRecordStore(filePath) {
+  function normalizeParsedRecords(records) {
+    const out = [];
+    const seen = new Set();
+    for (const rec of Array.isArray(records) ? records : []) {
+      if (!rec || typeof rec !== 'object') continue;
+      let id;
+      try {
+        id = sanitizeRecordId(rec.id);
+      } catch {
+        continue;
+      }
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push({
+        id,
+        model: cleanText(rec.model, MAX_MODEL_LENGTH),
+        platform: cleanText(rec.platform, MAX_PLATFORM_LENGTH),
+        note: cleanText(rec.note, MAX_NOTE_LENGTH),
+        ignoredAt:
+          typeof rec.ignoredAt === 'string' && Number.isFinite(Date.parse(rec.ignoredAt))
+            ? rec.ignoredAt
+            : new Date(0).toISOString(),
+      });
+    }
+    return out;
+  }
+
   /**
+   * Lenient read used by read paths: missing/corrupt files degrade to [].
+   *
    * @returns {Array<{ id: string, model: string, platform: string, note: string, ignoredAt: string }>}
    */
   function readRecords() {
@@ -67,33 +96,42 @@ export function createIgnoredRecordStore(filePath) {
     try {
       const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
       const records = Array.isArray(parsed?.records) ? parsed.records : [];
-      const out = [];
-      const seen = new Set();
-      for (const rec of records) {
-        if (!rec || typeof rec !== 'object') continue;
-        let id;
-        try {
-          id = sanitizeRecordId(rec.id);
-        } catch {
-          continue;
-        }
-        if (seen.has(id)) continue;
-        seen.add(id);
-        out.push({
-          id,
-          model: cleanText(rec.model, MAX_MODEL_LENGTH),
-          platform: cleanText(rec.platform, MAX_PLATFORM_LENGTH),
-          note: cleanText(rec.note, MAX_NOTE_LENGTH),
-          ignoredAt:
-            typeof rec.ignoredAt === 'string' && Number.isFinite(Date.parse(rec.ignoredAt))
-              ? rec.ignoredAt
-              : new Date(0).toISOString(),
-        });
-      }
-      return out;
+      return normalizeParsedRecords(records);
     } catch {
       return [];
     }
+  }
+
+  /**
+   * Strict read used by mutations so corrupt/unreadable files are NEVER
+   * overwritten with only the new record.
+   *
+   * @returns {Array<{ id: string, model: string, platform: string, note: string, ignoredAt: string }>}
+   */
+  function readStrict() {
+    let raw;
+    try {
+      raw = fs.readFileSync(filePath, 'utf8');
+    } catch (err) {
+      if (err?.code === 'ENOENT') return [];
+      const error = httpError(500, 'ignored_records_unreadable');
+      error.code = 'ignored_records_corrupt';
+      throw error;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    } catch {
+      const error = httpError(500, 'ignored_records_corrupt');
+      error.code = 'ignored_records_corrupt';
+      throw error;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.records)) {
+      const error = httpError(500, 'ignored_records_corrupt');
+      error.code = 'ignored_records_corrupt';
+      throw error;
+    }
+    return normalizeParsedRecords(parsed.records);
   }
 
   /**
@@ -142,7 +180,7 @@ export function createIgnoredRecordStore(filePath) {
    */
   function ignore(input = {}) {
     const cleanId = sanitizeRecordId(input?.id);
-    const records = readRecords();
+    const records = readStrict();
     const next = {
       id: cleanId,
       model: cleanText(input?.model, MAX_MODEL_LENGTH),
@@ -163,7 +201,7 @@ export function createIgnoredRecordStore(filePath) {
    */
   function restore(id) {
     const cleanId = sanitizeRecordId(id);
-    const records = readRecords();
+    const records = readStrict();
     const index = records.findIndex((rec) => rec.id === cleanId);
     if (index === -1) return null;
     const [removed] = records.splice(index, 1);

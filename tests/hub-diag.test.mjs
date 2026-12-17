@@ -1444,3 +1444,37 @@ test('queryHubDiagnostics filters ignored record ids, exposes ignoredRecords, an
   // Official value replaces channel-reported $0/$stale costs.
   assert.ok(dsItem.costUsd > 0);
 });
+
+test('diag items propagate longContextThreshold from pricing engine', async (t) => {
+  const root = makeTmpRoot(t);
+  const codexDir = path.join(root, 'codex');
+  const sessions = path.join(codexDir, 'sessions');
+  fs.mkdirSync(sessions, { recursive: true });
+  const ts = new Date(NOW - 1000).toISOString();
+  fs.writeFileSync(
+    path.join(sessions, 'long.jsonl'),
+    jsonl([
+      { timestamp: ts, type: 'session_meta', payload: { id: 'long-ctx-1', cwd: 'C:\\repo\\long' } },
+      {
+        timestamp: ts,
+        type: 'token_usage_record',
+        payload: {
+          model: 'gpt-6.3-astra',
+          usage: { input_tokens: 300000, cached_input_tokens: 0, output_tokens: 100 },
+        },
+      },
+    ]),
+  );
+  const res = await queryHubDiagnostics({
+    scope: 'gpt',
+    rangePreset: '1h',
+    codexDir,
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: path.join(root, 'missing.db'),
+    nowMs: NOW,
+  });
+  const item = res.items.find((it) => it.reqId.startsWith('long-ctx-1:'));
+  assert.ok(item);
+  assert.equal(item.longContextApplied, true);
+  assert.equal(item.longContextThreshold, 272000);
+});

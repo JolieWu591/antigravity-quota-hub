@@ -13,6 +13,7 @@ import { createPricingRegistry } from './lib/pricing.mjs';
 import { createResetCardStore, decorateCards } from './lib/reset-cards.mjs';
 import { createResetMonitor, normalizeResetPlatform } from './lib/reset-monitor.mjs';
 import {
+  DEFAULT_OPENCODE_DB_PATH,
   collectCodexTokenAnalytics,
   collectHubTokenAnalytics,
   collectOpenCodeTokenAnalytics,
@@ -600,9 +601,11 @@ function createQuotaRuntime(options = {}) {
   let inflightAgyOverviewPromise = null;
   let agyProbeEpoch = 0;
   let agyAppliedEpoch = 0;
-  /** @type {Map<string, { at: number, epoch: number, payload: unknown }>} */
+  /** @type {Map<string, { at: number, epoch: number, payload: unknown, pricingVersion: number }>} */
   const tokensCache = new Map();
   let tokensRequestEpoch = 0;
+  let mutationVersion = 0;
+  let lastSeenPricingVersion = -1;
 
   /**
    * Placeholder comment kept; readApiKey moved above readDiskSnapshot.
@@ -885,10 +888,19 @@ function createQuotaRuntime(options = {}) {
     return setLocalResetEventDismissed(id, obj);
   }
 
+  function normalizeObservedPlatform(platform = '') {
+    const raw = typeof platform === 'string' ? platform.trim() : '';
+    if (!raw) return '';
+    if (/^agy\b|antigravity/i.test(raw)) return 'AGY';
+    if (/^gpt\b|codex/i.test(raw) || /^openai$/i.test(raw)) return 'GPT';
+    if (/^opc\b|^opencode/i.test(raw)) return 'OPC';
+    return raw;
+  }
+
   function rememberActivePricingModel(id, platform = '') {
     const rawId = typeof id === 'string' ? id.trim() : '';
     if (!rawId) return;
-    const plat = typeof platform === 'string' ? platform.trim() : '';
+    const plat = normalizeObservedPlatform(platform);
     observedPricingModels.set(`${rawId}\u0000${plat}`, {
       id: rawId,
       ...(plat ? { platform: plat } : {}),
@@ -903,18 +915,45 @@ function createQuotaRuntime(options = {}) {
     };
   }
 
+  function currentPricingVersion() {
+    try {
+      if (pricingRegistry && typeof pricingRegistry.getPricingVersion === 'function') {
+        return Number(pricingRegistry.getPricingVersion()) || 0;
+      }
+      return Number(pricingRegistry?.pricingVersion) || 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function syncPricingMutationVersion() {
+    const pv = currentPricingVersion();
+    if (pv !== lastSeenPricingVersion) {
+      lastSeenPricingVersion = pv;
+      mutationVersion += 1;
+      // Pricing changed: cached analytics responses are now stale.
+      tokensCache.clear();
+    }
+    return pv;
+  }
+
   function triggerPricingRefresh(now) {
     if (disablePricingSync || !pricingRegistry || typeof pricingRegistry.ensureFresh !== 'function') {
       return;
     }
     try {
-      Promise.resolve(pricingRegistry.ensureFresh({ nowMs: now })).catch(() => {});
+      Promise.resolve(pricingRegistry.ensureFresh({ nowMs: now }))
+        .then(() => {
+          syncPricingMutationVersion();
+        })
+        .catch(() => {});
     } catch {
       // Pricing refresh is optional; never block requests.
     }
   }
 
   function invalidateAnalyticsCaches() {
+    mutationVersion += 1;
     tokensCache.clear();
     observedPricingModels.clear();
   }
@@ -953,16 +992,20 @@ function createQuotaRuntime(options = {}) {
       } catch {
         // Offline fallback: keep baseline/cache snapshot.
       }
+      syncPricingMutationVersion();
     } else {
       triggerPricingRefresh(now);
+      syncPricingMutationVersion();
     }
+    const ver = mutationVersion;
+    const pricingVersionAtStart = currentPricingVersion();
 
     const { ignoredIds } = getIgnoredOptions();
     const activeMap = new Map(observedPricingModels);
     const addActive = (id, platform = '') => {
       const rawId = typeof id === 'string' ? id.trim() : '';
       if (!rawId) return;
-      const plat = typeof platform === 'string' ? platform.trim() : '';
+      const plat = normalizeObservedPlatform(platform);
       activeMap.set(`${rawId}\u0000${plat}`, {
         id: rawId,
         ...(plat ? { platform: plat } : {}),
@@ -970,17 +1013,24 @@ function createQuotaRuntime(options = {}) {
     };
 
     try {
-      const codex = collectCodexTokenAnalytics({ codexDir, nowMs: now, pricingRegistry, ignoredIds });
+      const codex = collectCodexTokenAnalytics({
+        codexDir,
+        dataDir,
+        nowMs: now,
+        pricingRegistry,
+        ignoredIds,
+      });
       for (const record of codex?.records || []) {
         addActive(record.model, 'GPT');
       }
     } catch {
       // ignore collector failure
     }
-    if (openCodeDbPath && fs.existsSync(openCodeDbPath)) {
+    const effectiveOpenCodeDbPath = openCodeDbPath || DEFAULT_OPENCODE_DB_PATH;
+    if (effectiveOpenCodeDbPath && fs.existsSync(effectiveOpenCodeDbPath)) {
       try {
         const opc = await collectOpenCodeTokenAnalytics({
-          openCodeDbPath,
+          openCodeDbPath: effectiveOpenCodeDbPath,
           execImpl,
           range: 'all',
           nowMs: now,
@@ -1016,6 +1066,18 @@ function createQuotaRuntime(options = {}) {
       activeModels: [...activeMap.values()],
       nowMs: now,
     });
+    if (
+      ver === mutationVersion &&
+      pricingVersionAtStart === currentPricingVersion()
+    ) {
+      // Only remember active models when no mutation/pricing update raced us.
+      for (const entry of snapshot.activeModels || []) {
+        const rawId = typeof entry?.id === 'string' ? entry.id.trim() : '';
+        if (!rawId) continue;
+        const plat = typeof entry?.platform === 'string' ? entry.platform.trim() : '';
+        if (plat) rememberActivePricingModel(rawId, plat);
+      }
+    }
     let fx = { rate: 7.25, mode: 'fallback', stale: true };
     try {
       fx = await resolveAgyFx(embedManager, { force: false, nowMs: now });
@@ -1064,6 +1126,8 @@ function createQuotaRuntime(options = {}) {
     const scope = normalizeDiagScope(params.scope);
     const force = params.force === true || params.force === '1' || params.force === 'true';
     triggerPricingRefresh(now);
+    syncPricingMutationVersion();
+    const ver = mutationVersion;
     const ignoredOptions = getIgnoredOptions();
 
     let quota;
@@ -1111,11 +1175,11 @@ function createQuotaRuntime(options = {}) {
       ignoredIds: ignoredOptions.ignoredIds,
       ignoredRecords: ignoredOptions.ignoredRecords,
     });
-    for (const item of payload?.items || []) {
-      rememberActivePricingModel(item?.model, item?.platform || item?.pool || '');
-    }
-    for (const modelName of payload?.facets?.models || []) {
-      rememberActivePricingModel(modelName);
+    if (ver === mutationVersion) {
+      for (const item of payload?.items || []) {
+        const platform = item?.platform || item?.pool || '';
+        if (platform) rememberActivePricingModel(item?.model, platform);
+      }
     }
     return payload;
   }
@@ -1146,6 +1210,8 @@ function createQuotaRuntime(options = {}) {
     const scopeNorm = normalizeTokenScope(scope);
     const normalizedRange = normalizeTokenRange(range);
     const datesList = normalizeDateList(dates);
+    triggerPricingRefresh(now);
+    const pricingVersion = syncPricingMutationVersion();
     const cacheKey = [
       scopeNorm,
       normalizedRange,
@@ -1155,14 +1221,20 @@ function createQuotaRuntime(options = {}) {
       String(project || ''),
       String(tier || ''),
       toGmt8DateKey(now),
+      `pv:${pricingVersion}`,
     ].join('|');
     const cached = tokensCache.get(cacheKey);
-    if (!force && cached && now - cached.at < cacheTtlMs) {
+    if (
+      !force &&
+      cached &&
+      cached.pricingVersion === pricingVersion &&
+      now - cached.at < cacheTtlMs
+    ) {
       return cached.payload;
     }
 
     const epoch = ++tokensRequestEpoch;
-    triggerPricingRefresh(now);
+    const ver = mutationVersion;
     const ignoredOptions = getIgnoredOptions();
     const payload = await collectHubTokenAnalytics({
       codexDir,
@@ -1182,6 +1254,11 @@ function createQuotaRuntime(options = {}) {
       pricingRegistry,
       ignoredIds: ignoredOptions.ignoredIds,
     });
+    if (ver !== mutationVersion || pricingVersion !== currentPricingVersion()) {
+      // A mutation or pricing update happened while this query was in flight;
+      // do not persist stale results into shared caches.
+      return payload;
+    }
     for (const entry of payload?.view?.models || []) {
       rememberActivePricingModel(entry?.model, entry?.platform || entry?.tier || '');
     }
@@ -1200,7 +1277,7 @@ function createQuotaRuntime(options = {}) {
         if (oldestKey === undefined) break;
         tokensCache.delete(oldestKey);
       }
-      tokensCache.set(cacheKey, { at: now, epoch, payload });
+      tokensCache.set(cacheKey, { at: now, epoch, payload, pricingVersion });
     }
     return payload;
   }

@@ -11,6 +11,10 @@ const BJ_OFFSET_MS = 8 * 3600 * 1000;
 const HOUR_MS = 3600 * 1000;
 const MODELS_CACHE_TTL_MS = 24 * HOUR_MS;
 const HOLIDAY_CACHE_TTL_MS = 7 * DAY_MS;
+const HOLIDAY_FAIL_BACKOFF_MS = 15 * 60 * 1000;
+const DEFAULT_FETCH_TIMEOUT_MS = 8000;
+const OVERRIDES_CHECK_INTERVAL_MS = 2000;
+const DEEPSEEK_FLASH_RE = /^deepseek-(v4(\.\d+)?-)?flash/;
 
 export const MODELS_DEV_API_URL = 'https://models.dev/api.json';
 export const CN_HOLIDAY_URLS = (year) => [
@@ -593,6 +597,7 @@ export function isDeepSeekOffPeak(timestampMs, holidayMap) {
     minute: status.minute,
     inPeakHour: status.inPeakHour,
     offPeak: status.offPeak,
+    isOffPeak: status.offPeak,
     period: status.period,
     reason: status.reason,
     holidayName: status.holidayName,
@@ -625,6 +630,17 @@ function pickRateWithWrite(source) {
     cache: nonNeg(source.cache),
     cacheWrite: writeRaw === null ? rateIn : nonNeg(writeRaw),
     out: nonNeg(source.out),
+  };
+}
+
+function pickOptionalWriteRate(source) {
+  if (!source || typeof source !== 'object') return null;
+  const writeRaw = finiteNum(source.cacheWrite, null);
+  return {
+    in: nonNeg(source.in),
+    cache: nonNeg(source.cache),
+    out: nonNeg(source.out),
+    ...(writeRaw !== null ? { cacheWrite: nonNeg(writeRaw) } : {}),
   };
 }
 
@@ -674,23 +690,31 @@ function fallbackEntry(model, provider = '') {
   };
 }
 
-function doubleRates(rate) {
-  return {
-    in: roundCost(nonNeg(rate.in) * 2),
-    cache: Math.round(nonNeg(rate.cache) * 2 * 1e6) / 1e6,
-    out: Math.round(nonNeg(rate.out) * 2 * 1e6) / 1e6,
+function scaleRates(rate, factor) {
+  const out = {
+    in: Math.round(nonNeg(rate.in) * factor * 1e6) / 1e6,
+    cache: Math.round(nonNeg(rate.cache) * factor * 1e6) / 1e6,
+    out: Math.round(nonNeg(rate.out) * factor * 1e6) / 1e6,
   };
+  const writeRaw = finiteNum(rate.cacheWrite, null);
+  if (writeRaw !== null) {
+    out.cacheWrite = Math.round(nonNeg(writeRaw) * factor * 1e6) / 1e6;
+  }
+  return out;
+}
+
+function doubleRates(rate) {
+  return scaleRates(rate, 2);
 }
 
 function halfRates(rate) {
-  return {
-    in: Math.round(nonNeg(rate.in) * 0.5 * 1e6) / 1e6,
-    cache: Math.round(nonNeg(rate.cache) * 0.5 * 1e6) / 1e6,
-    out: Math.round(nonNeg(rate.out) * 0.5 * 1e6) / 1e6,
-  };
+  return scaleRates(rate, 0.5);
 }
 
-function computeEffective(entry, { timestampMs, contextTokens, holidayMap } = {}) {
+function computeEffective(
+  entry,
+  { timestampMs, contextTokens, holidayMap, nonTimestamped = false } = {},
+) {
   const entrySupportsOffPeak = Boolean(entry.supportsOffPeak && entry.peak && entry.offPeak);
   let period = null;
   let offPeak = false;
@@ -700,14 +724,20 @@ function computeEffective(entry, { timestampMs, contextTokens, holidayMap } = {}
 
   let base;
   if (entrySupportsOffPeak) {
-    const ts = Number.isFinite(Number(timestampMs)) ? Number(timestampMs) : Date.now();
-    const ds = isDeepSeekOffPeak(ts, holidayMap);
-    offPeak = ds.offPeak;
-    period = ds.period;
-    offPeakReason = ds.reason;
-    holidayName = ds.holidayName;
-    nextTransitionAt = ds.nextTransitionAt;
-    base = offPeak ? entry.offPeak : entry.peak;
+    if (nonTimestamped) {
+      // Multi-request aggregates carry no single wall-clock timestamp: use the
+      // standard (peak) rate instead of guessing the live period.
+      base = entry.peak;
+    } else {
+      const ts = Number.isFinite(Number(timestampMs)) ? Number(timestampMs) : Date.now();
+      const ds = isDeepSeekOffPeak(ts, holidayMap);
+      offPeak = ds.offPeak;
+      period = ds.period;
+      offPeakReason = ds.reason;
+      holidayName = ds.holidayName;
+      nextTransitionAt = ds.nextTransitionAt;
+      base = offPeak ? entry.offPeak : entry.peak;
+    }
   } else {
     base = entry;
   }
@@ -747,8 +777,8 @@ function computeEffective(entry, { timestampMs, contextTokens, holidayMap } = {}
     cacheWrite: rates.cacheWrite,
     out: rates.out,
     supportsOffPeak: entrySupportsOffPeak,
-    peakRate: entrySupportsOffPeak ? pickRate(entry.peak) : null,
-    offPeakRate: entrySupportsOffPeak ? pickRate(entry.offPeak) : null,
+    peakRate: entrySupportsOffPeak ? pickOptionalWriteRate(entry.peak) : null,
+    offPeakRate: entrySupportsOffPeak ? pickOptionalWriteRate(entry.offPeak) : null,
     longContextThreshold: threshold,
     longContextRate: entry.longContext ? pickRateWithWrite(entry.longContext) : null,
     period,
@@ -757,6 +787,7 @@ function computeEffective(entry, { timestampMs, contextTokens, holidayMap } = {}
     holidayName,
     nextTransitionAt,
     longContextApplied,
+    nonTimestamped: Boolean(nonTimestamped && entrySupportsOffPeak),
     rate: { in: rates.in, cache: rates.cache, out: rates.out },
   };
 }
@@ -780,14 +811,31 @@ function compactModelsDev(data) {
       const canonical = normalizePricingModelId(rawId || info.id);
       if (!canonical) continue;
       const cost = info.cost && typeof info.cost === 'object' ? info.cost : {};
-      const input = finiteNum(cost.input, null);
-      const output = finiteNum(cost.output, null);
-      const inputN = input === null ? 0 : nonNeg(input);
-      const outputN = output === null ? 0 : nonNeg(output);
+      const baseline = BASELINE_ENTRIES.get(canonical);
+      const inputRaw = finiteNum(cost.input, null);
+      const outputRaw = finiteNum(cost.output, null);
+      if (inputRaw === null && outputRaw === null) continue;
+      const inputN = inputRaw !== null ? nonNeg(inputRaw) : nonNeg(baseline?.in ?? 0);
+      const outputN = outputRaw !== null ? nonNeg(outputRaw) : nonNeg(baseline?.out ?? 0);
       if (inputN === 0 && outputN === 0) continue;
 
-      const cacheRead = nonNeg(cost.cache_read ?? cost.cacheRead ?? 0);
+      // Distinguish missing fields (undefined/null) from explicit zero. When
+      // models.dev omits fields for a known baseline model, inherit the rule
+      // fields instead of wiping cache_read/cache_write or long-context tiers.
+      const cacheRaw = finiteNum(cost.cache_read ?? cost.cacheRead, null);
+      const cacheRead =
+        cacheRaw !== null
+          ? nonNeg(cacheRaw)
+          : baseline && baseline.cache !== undefined
+            ? nonNeg(baseline.cache)
+            : 0;
       const cacheWriteRaw = finiteNum(cost.cache_write ?? cost.cacheWrite, null);
+      const cacheWriteVal =
+        cacheWriteRaw !== null
+          ? nonNeg(cacheWriteRaw)
+          : baseline && baseline.cacheWrite !== undefined
+            ? nonNeg(baseline.cacheWrite)
+            : null;
       const displayName = typeof info.name === 'string' && info.name.trim()
         ? info.name.trim()
         : humanizeModelId(canonical);
@@ -818,28 +866,25 @@ function compactModelsDev(data) {
         };
         break;
       }
+      if (!longContext && baseline?.longContext && baseline?.longContextThreshold) {
+        longContextThreshold = baseline.longContextThreshold;
+        longContext = { ...baseline.longContext };
+      }
 
       let entry;
       if (providerId === 'deepseek') {
         const base = { in: inputN, cache: cacheRead, out: outputN };
-        const baseline = BASELINE_ENTRIES.get(canonical);
-        let offPeakRate;
-        let peakRate;
-        if (inputN <= 0.2) {
-          offPeakRate = base;
-          peakRate = doubleRates(base);
-        } else {
-          peakRate = base;
-          if (baseline?.offPeak && Math.abs(nonNeg(baseline.offPeak.in) - inputN * 0.5) <= 0.02) {
-            offPeakRate = { ...baseline.offPeak };
-          } else {
-            offPeakRate = halfRates(base);
-          }
-        }
+        if (cacheWriteVal !== null) base.cacheWrite = cacheWriteVal;
+        // models.dev publishes Flash at its Off-Peak base rate and Pro/Chat at
+        // its Standard (Peak) rate. Derive both sides from the same base so
+        // peak is always exactly 2x offPeak (including cacheWrite).
+        const flash = DEEPSEEK_FLASH_RE.test(canonical);
+        const offPeakRate = flash ? { ...base } : halfRates(base);
+        const peakRate = flash ? doubleRates(base) : { ...base };
         entry = {
           in: base.in,
           cache: base.cache,
-          ...(cacheWriteRaw !== null ? { cacheWrite: nonNeg(cacheWriteRaw) } : {}),
+          ...(cacheWriteVal !== null ? { cacheWrite: cacheWriteVal } : {}),
           out: base.out,
           supportsOffPeak: true,
           peak: peakRate,
@@ -854,7 +899,7 @@ function compactModelsDev(data) {
         entry = {
           in: inputN,
           cache: cacheRead,
-          ...(cacheWriteRaw !== null ? { cacheWrite: nonNeg(cacheWriteRaw) } : {}),
+          ...(cacheWriteVal !== null ? { cacheWrite: cacheWriteVal } : {}),
           out: outputN,
           provider: providerId,
           displayName,
@@ -996,15 +1041,40 @@ function normalizeOverrideFile(parsed) {
 /* Network helpers                                                     */
 /* ------------------------------------------------------------------ */
 
-async function fetchJson(fetchFn, url) {
-  const res = await fetchFn(url, { headers: { Accept: 'application/json' } });
-  if (!res) throw new Error('no_response');
-  if (res.ok === false || (typeof res.status === 'number' && (res.status < 200 || res.status >= 300))) {
-    throw new Error(`http_${res.status || 'error'}`);
+async function fetchJson(fetchFn, url, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
+  const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_FETCH_TIMEOUT_MS;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      try {
+        controller?.abort?.();
+      } catch {}
+      reject(new Error('timeout'));
+    }, ms);
+  });
+  try {
+    const init = { headers: { Accept: 'application/json' } };
+    if (controller) init.signal = controller.signal;
+    const res = await Promise.race([
+      Promise.resolve().then(() => fetchFn(url, init)),
+      timeoutPromise,
+    ]);
+    if (!res) throw new Error('no_response');
+    if (res.ok === false || (typeof res.status === 'number' && (res.status < 200 || res.status >= 300))) {
+      throw new Error(`http_${res.status || 'error'}`);
+    }
+    if (typeof res.json === 'function') {
+      return await Promise.race([Promise.resolve().then(() => res.json()), timeoutPromise]);
+    }
+    if (typeof res.text === 'function') {
+      const text = await Promise.race([Promise.resolve().then(() => res.text()), timeoutPromise]);
+      return JSON.parse(text);
+    }
+    return res;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  if (typeof res.json === 'function') return await res.json();
-  if (typeof res.text === 'function') return JSON.parse(await res.text());
-  return res;
 }
 
 function normalizeHolidayDays(days) {
@@ -1059,18 +1129,31 @@ export function createPricingRegistry(options = {}) {
   const modelsCachePath = opts.modelsCachePath || (dataDir ? path.join(dataDir, 'pricing-registry-cache.json') : null);
   const holidaysCachePath =
     opts.holidaysCachePath || (dataDir ? path.join(dataDir, 'cn-holidays-cache.json') : null);
+  const fetchTimeoutMs =
+    Number.isFinite(opts.fetchTimeoutMs) && opts.fetchTimeoutMs > 0
+      ? opts.fetchTimeoutMs
+      : DEFAULT_FETCH_TIMEOUT_MS;
 
+  let pricingVersion = 0;
   let modelsEntries = new Map();
   let modelsSyncedAtMs = null;
   let modelsSource = 'baseline';
   let overridesEntries = new Map();
+  let overridesSignature = null;
+  let lastOverrideCheckAt = 0;
+  let overridesBatchDepth = 0;
   let holidayYearsCache = {};
+  let holidayYearMeta = {};
   let holidaySyncedAtMs = null;
   const observedYears = new Set();
   let inflightRefresh = null;
 
   let mergedHolidayMapCache = null;
   let holidayStateVersion = 0;
+
+  function bumpPricingVersion() {
+    pricingVersion += 1;
+  }
 
   function recomputeHolidayMap() {
     const yearsData = {};
@@ -1087,12 +1170,28 @@ export function createPricingRegistry(options = {}) {
 
   function loadOverridesFromDisk() {
     if (!overridesPath) {
-      overridesEntries = new Map();
-      return;
+      if (overridesEntries.size > 0) {
+        overridesEntries = new Map();
+        overridesSignature = null;
+        bumpPricingVersion();
+      }
+      return false;
     }
-    const parsed = loadJsonFile(overridesPath);
+    let stat = null;
+    try {
+      stat = fs.statSync(overridesPath);
+    } catch {
+      stat = null;
+    }
+    const sig = stat ? `${Math.floor(stat.mtimeMs)}:${stat.size}` : null;
+    if (sig === overridesSignature) return false;
+    const hadPrevious = overridesSignature !== null || overridesEntries.size > 0;
+    overridesSignature = sig;
+    const parsed = sig ? loadJsonFile(overridesPath) : null;
     const map = normalizeOverrideFile(parsed);
     overridesEntries = new Map(Object.entries(map));
+    if (hadPrevious || sig !== null) bumpPricingVersion();
+    return true;
   }
 
   function loadFromDisk() {
@@ -1132,6 +1231,25 @@ export function createPricingRegistry(options = {}) {
         }
         const synced = Date.parse(String(cached.syncedAt || ''));
         holidaySyncedAtMs = Number.isFinite(synced) ? synced : null;
+        if (cached.yearMeta && typeof cached.yearMeta === 'object') {
+          const meta = {};
+          for (const [year, rawMeta] of Object.entries(cached.yearMeta)) {
+            if (!rawMeta || typeof rawMeta !== 'object') continue;
+            const fetched = Date.parse(String(rawMeta.fetchedAt || ''));
+            const failed = Date.parse(String(rawMeta.lastFailedAt || ''));
+            meta[String(year)] = {
+              fetchedAt: Number.isFinite(fetched) ? fetched : null,
+              lastFailedAt: Number.isFinite(failed) ? failed : null,
+            };
+          }
+          holidayYearMeta = meta;
+        } else if (holidaySyncedAtMs !== null) {
+          const meta = {};
+          for (const year of Object.keys(holidayYearsCache)) {
+            meta[year] = { fetchedAt: holidaySyncedAtMs, lastFailedAt: null };
+          }
+          holidayYearMeta = meta;
+        }
       }
     }
     loadOverridesFromDisk();
@@ -1140,12 +1258,30 @@ export function createPricingRegistry(options = {}) {
 
   loadFromDisk();
 
-  function refreshOverridesIfChanged() {
-    if (overridesPath) loadOverridesFromDisk();
+  function refreshOverridesIfChanged(force = false) {
+    if (!overridesPath) return;
+    if (force) {
+      lastOverrideCheckAt = Date.now();
+      loadOverridesFromDisk();
+      return;
+    }
+    const nowReal = Date.now();
+    if (lastOverrideCheckAt && nowReal - lastOverrideCheckAt < OVERRIDES_CHECK_INTERVAL_MS) {
+      // If the override file has never been observed, keep cheaply detecting
+      // its creation so a newly added override takes effect immediately.
+      if (overridesSignature !== null) return;
+      try {
+        if (!fs.existsSync(overridesPath)) return;
+      } catch {
+        return;
+      }
+    }
+    lastOverrideCheckAt = nowReal;
+    loadOverridesFromDisk();
   }
 
   function resolveEntryCanonical(canonicalId, rawModel = '') {
-    refreshOverridesIfChanged();
+    if (overridesBatchDepth === 0) refreshOverridesIfChanged();
     if (canonicalId && overridesEntries.has(canonicalId)) {
       return overridesEntries.get(canonicalId);
     }
@@ -1176,7 +1312,8 @@ export function createPricingRegistry(options = {}) {
     const entry = resolveEntryCanonical(canonicalId, String(model || ''));
     const rawTs = ropt.timestampMs;
     const ts = Number.isFinite(Number(rawTs)) ? Number(rawTs) : null;
-    if (ts !== null) {
+    const nonTimestamped = ropt.nonTimestamped === true;
+    if (ts !== null && !nonTimestamped) {
       const year = beijingParts(ts).year;
       if (Number.isFinite(year)) observedYears.add(year);
     }
@@ -1185,6 +1322,7 @@ export function createPricingRegistry(options = {}) {
       timestampMs: ts !== null ? ts : nowFn(),
       contextTokens: ropt.contextTokens,
       holidayMap,
+      nonTimestamped,
     });
     return {
       ...effective,
@@ -1213,6 +1351,7 @@ export function createPricingRegistry(options = {}) {
       contextTokens,
       holidayMap: p.holidayMap,
       pool: p.pool,
+      nonTimestamped: p.nonTimestamped === true,
     });
     const writeRate = resolved.cacheWrite ?? resolved.in;
     const inCostUsd = (inTok / 1e6) * resolved.in + (cacheWrite / 1e6) * writeRate;
@@ -1223,7 +1362,8 @@ export function createPricingRegistry(options = {}) {
       cacheCostUsd,
       outCostUsd,
       costUsd: inCostUsd + cacheCostUsd + outCostUsd,
-      approx: Boolean(resolved.approx),
+      approx: Boolean(resolved.approx || resolved.nonTimestamped),
+      nonTimestamped: Boolean(resolved.nonTimestamped),
       rate: { in: resolved.in, cache: resolved.cache, out: resolved.out },
       pricingSource: resolved.source,
       pricingPeriod: resolved.period,
@@ -1257,7 +1397,7 @@ export function createPricingRegistry(options = {}) {
   async function fetchModels(now) {
     if (!fetchFn) return false;
     try {
-      const data = await fetchJson(fetchFn, modelsUrl);
+      const data = await fetchJson(fetchFn, modelsUrl, fetchTimeoutMs);
       const compacted = compactModelsDev(data);
       if (!Object.keys(compacted).length) return false;
       const next = new Map();
@@ -1267,6 +1407,7 @@ export function createPricingRegistry(options = {}) {
       modelsEntries = next;
       modelsSyncedAtMs = now;
       modelsSource = 'models.dev';
+      bumpPricingVersion();
       if (modelsCachePath) {
         writeJsonAtomic(modelsCachePath, {
           version: 1,
@@ -1294,29 +1435,59 @@ export function createPricingRegistry(options = {}) {
     return [...years].sort((a, b) => a - b);
   }
 
-  function holidayCacheAgeMs(now) {
-    if (!holidaySyncedAtMs) return Number.POSITIVE_INFINITY;
-    return now - holidaySyncedAtMs;
+  function yearNeedsFetch(year, now, force) {
+    if (force) return true;
+    const yKey = String(year);
+    const hasData = Array.isArray(holidayYearsCache[yKey]);
+    const meta = holidayYearMeta[yKey] || {};
+    const fetchedAt = Number.isFinite(meta.fetchedAt)
+      ? meta.fetchedAt
+      : hasData && Number.isFinite(holidaySyncedAtMs)
+        ? holidaySyncedAtMs
+        : null;
+    const fresh = fetchedAt !== null && now - fetchedAt <= HOLIDAY_CACHE_TTL_MS;
+    if (hasData && fresh) return false;
+    if (Number.isFinite(meta.lastFailedAt) && now - meta.lastFailedAt < HOLIDAY_FAIL_BACKOFF_MS) {
+      return false;
+    }
+    return true;
   }
 
   function needsHolidayFetch(now, force) {
     if (force) return true;
-    if (holidayCacheAgeMs(now) > HOLIDAY_CACHE_TTL_MS) return true;
     for (const year of requiredHolidayYears(now)) {
-      if (!Array.isArray(holidayYearsCache[String(year)])) return true;
+      if (yearNeedsFetch(year, now, false)) return true;
     }
     return false;
   }
 
-  async function fetchHolidays(now) {
+  function serializeHolidayMeta() {
+    const out = {};
+    for (const [year, meta] of Object.entries(holidayYearMeta)) {
+      if (!meta || typeof meta !== 'object') continue;
+      out[year] = {
+        ...(Number.isFinite(meta.fetchedAt) ? { fetchedAt: new Date(meta.fetchedAt).toISOString() } : {}),
+        ...(Number.isFinite(meta.lastFailedAt)
+          ? { lastFailedAt: new Date(meta.lastFailedAt).toISOString() }
+          : {}),
+      };
+    }
+    return out;
+  }
+
+  async function fetchHolidays(now, force = false) {
     if (!fetchFn) return false;
     const years = requiredHolidayYears(now);
+    const toFetch = force ? years : years.filter((year) => yearNeedsFetch(year, now, false));
+    if (toFetch.length === 0) return false;
     let any = false;
-    for (const year of years) {
+    let metaChanged = false;
+    for (const year of toFetch) {
+      const yKey = String(year);
       let days = null;
       for (const url of CN_HOLIDAY_URLS(year)) {
         try {
-          const data = await fetchJson(fetchFn, url);
+          const data = await fetchJson(fetchFn, url, fetchTimeoutMs);
           const parsed = normalizeHolidayDays(data?.days ?? data);
           if (parsed && parsed.length > 0) {
             days = parsed;
@@ -1327,20 +1498,32 @@ export function createPricingRegistry(options = {}) {
         }
       }
       if (days) {
-        holidayYearsCache[String(year)] = days;
+        holidayYearsCache[yKey] = days;
+        holidayYearMeta[yKey] = { fetchedAt: now, lastFailedAt: null };
         any = true;
+        metaChanged = true;
+      } else {
+        // Keep last-known-good data; record per-year failure for backoff.
+        const prev = holidayYearMeta[yKey] || {};
+        holidayYearMeta[yKey] = {
+          fetchedAt: Number.isFinite(prev.fetchedAt) ? prev.fetchedAt : null,
+          lastFailedAt: now,
+        };
+        metaChanged = true;
       }
     }
     if (any) {
       holidaySyncedAtMs = now;
       recomputeHolidayMap();
-      if (holidaysCachePath) {
-        writeJsonAtomic(holidaysCachePath, {
-          version: 1,
-          syncedAt: new Date(now).toISOString(),
-          years: holidayYearsCache,
-        });
-      }
+      bumpPricingVersion();
+    }
+    if (metaChanged && holidaysCachePath) {
+      writeJsonAtomic(holidaysCachePath, {
+        version: 2,
+        syncedAt: new Date(holidaySyncedAtMs ?? now).toISOString(),
+        years: holidayYearsCache,
+        yearMeta: serializeHolidayMeta(),
+      });
     }
     return any;
   }
@@ -1372,7 +1555,7 @@ export function createPricingRegistry(options = {}) {
       }
       if (needsHolidayFetch(now, force)) {
         tasks.push(
-          fetchHolidays(now).then((updated) => {
+          fetchHolidays(now, force).then((updated) => {
             result.holidaysUpdated = updated;
           }),
         );
@@ -1429,38 +1612,43 @@ export function createPricingRegistry(options = {}) {
     const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : nowFn();
     refreshOverridesIfChanged();
 
-    const knownCanonical = new Set();
-    for (const id of BASELINE_ENTRIES.keys()) knownCanonical.add(id);
-    for (const id of modelsEntries.keys()) knownCanonical.add(id);
-    for (const id of overridesEntries.keys()) knownCanonical.add(id);
+    let allModels = [];
+    let activeEntries = [];
+    overridesBatchDepth += 1;
+    try {
+      const knownCanonical = new Set();
+      for (const id of BASELINE_ENTRIES.keys()) knownCanonical.add(id);
+      for (const id of modelsEntries.keys()) knownCanonical.add(id);
+      for (const id of overridesEntries.keys()) knownCanonical.add(id);
 
-    const allModels = [];
-    for (const canonicalId of [...knownCanonical].sort((a, b) => a.localeCompare(b))) {
-      const resolved = resolveModelPricing(canonicalId, { timestampMs: now });
-      allModels.push(buildCatalogEntry(canonicalId, canonicalId, resolved, null));
-    }
-
-    const activeEntries = [];
-    const seenActive = new Set();
-    const activeList = Array.isArray(activeModels) ? activeModels : [];
-    for (const item of activeList) {
-      let rawId = '';
-      let platform = null;
-      if (typeof item === 'string') {
-        rawId = item.trim();
-      } else if (item && typeof item === 'object') {
-        rawId = String(item.id ?? item.model ?? item.modelId ?? '').trim();
-        const p = item.platform ?? item.pool ?? item.tier;
-        if (typeof p === 'string' && p.trim()) platform = p.trim();
+      for (const canonicalId of [...knownCanonical].sort((a, b) => a.localeCompare(b))) {
+        const resolved = resolveModelPricing(canonicalId, { timestampMs: now });
+        allModels.push(buildCatalogEntry(canonicalId, canonicalId, resolved, null));
       }
-      if (!rawId) continue;
-      const canonicalId = normalizePricingModelId(rawId);
-      if (!canonicalId) continue;
-      const dedupeKey = `${rawId}\u0000${platform || ''}`;
-      if (seenActive.has(dedupeKey)) continue;
-      seenActive.add(dedupeKey);
-      const resolved = resolveModelPricing(rawId, { timestampMs: now });
-      activeEntries.push(buildCatalogEntry(rawId, canonicalId, resolved, platform));
+
+      const seenActive = new Set();
+      const activeList = Array.isArray(activeModels) ? activeModels : [];
+      for (const item of activeList) {
+        let rawId = '';
+        let platform = null;
+        if (typeof item === 'string') {
+          rawId = item.trim();
+        } else if (item && typeof item === 'object') {
+          rawId = String(item.id ?? item.model ?? item.modelId ?? '').trim();
+          const p = item.platform ?? item.pool ?? item.tier;
+          if (typeof p === 'string' && p.trim()) platform = p.trim();
+        }
+        if (!rawId) continue;
+        const canonicalId = normalizePricingModelId(rawId);
+        if (!canonicalId) continue;
+        const dedupeKey = `${rawId}\u0000${platform || ''}`;
+        if (seenActive.has(dedupeKey)) continue;
+        seenActive.add(dedupeKey);
+        const resolved = resolveModelPricing(rawId, { timestampMs: now });
+        activeEntries.push(buildCatalogEntry(rawId, canonicalId, resolved, platform));
+      }
+    } finally {
+      overridesBatchDepth -= 1;
     }
 
     const nowFresh = modelsSyncedAtMs !== null && now - modelsSyncedAtMs <= MODELS_CACHE_TTL_MS;
@@ -1471,12 +1659,18 @@ export function createPricingRegistry(options = {}) {
       syncedAt: modelsSyncedAtMs ? new Date(modelsSyncedAtMs).toISOString() : null,
       source: modelsSource,
       stale,
+      pricingVersion,
       holidaySyncedAt: holidaySyncedAtMs ? new Date(holidaySyncedAtMs).toISOString() : null,
       holidayYears: getHolidayYears(),
       deepseekStatus: getDeepSeekStatus(now),
       activeModels: activeEntries,
       allModels,
     };
+  }
+
+  function getPricingVersion() {
+    refreshOverridesIfChanged();
+    return pricingVersion;
   }
 
   return {
@@ -1487,9 +1681,16 @@ export function createPricingRegistry(options = {}) {
     getHolidayMap,
     getDeepSeekStatus,
     getCatalogSnapshot,
+    getPricingVersion,
+    get pricingVersion() {
+      return pricingVersion;
+    },
     refresh,
     ensureFresh,
-    reloadOverrides: loadOverridesFromDisk,
+    reloadOverrides: () => {
+      lastOverrideCheckAt = Date.now();
+      return loadOverridesFromDisk();
+    },
   };
 }
 

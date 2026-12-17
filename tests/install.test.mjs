@@ -470,6 +470,8 @@ test('verify passes end-to-end against real Quota Hub server and fails on broken
   assert.ok(passRes.overviewCheck.recommendedPlatform);
   assert.equal(passRes.diagCheck.ok, true);
   assert.equal(passRes.diagCheck.scope, 'gpt');
+  assert.equal(passRes.pricingCheck.ok, true);
+  assert.equal(passRes.ignoredRecordsCheck.ok, true);
   assert.equal(passRes.resetMonitorCheck.ok, true);
   assert.equal(passRes.resetMonitorCheck.antigravityOk, true);
   assert.ok(passRes.resetMonitorCheck.feedStatus);
@@ -882,4 +884,50 @@ test('install deploys sidebar assets/logo.svg matching plugin.json and status de
   const afterRemove = await installer.status();
   assert.equal(afterRemove.deployedAssetsComplete, false);
   assert.ok(afterRemove.missingAssets.includes('assets/logo.svg'));
+});
+
+test('install detects an old running sidecar missing /api/hub/pricing as restartRequired', async (t) => {
+  const env = createIsolatedEnv(t);
+  const oldSidecar = http.createServer((req, res) => {
+    if (req.url === '/global') {
+      res.setHeader('Content-Type', 'text/html');
+      res.end('<html><title>额度中枢</title></html>');
+      return;
+    }
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/health') {
+      res.end(JSON.stringify({ ok: true }));
+    } else if (req.url === '/api/embed/status') {
+      res.end(JSON.stringify({ ok: true, targets: { diag: {}, token: {} } }));
+    } else if (req.url?.startsWith('/api/hub/diag')) {
+      res.end(JSON.stringify({ ok: true, scope: 'gpt', quotaCards: [], summary: {}, items: [] }));
+    } else if (req.url === '/api/hub/ignored-records') {
+      res.end(JSON.stringify({ ok: true, records: [] }));
+    } else if (req.url === '/api/hub/pricing') {
+      res.statusCode = 404;
+      res.end(JSON.stringify({ ok: false, error: 'not_found' }));
+    } else {
+      res.statusCode = 404;
+      res.end(JSON.stringify({ ok: false, error: 'not_found' }));
+    }
+  });
+  await new Promise((resolve) => oldSidecar.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => oldSidecar.close(resolve)));
+
+  const installer = createInstaller({
+    repoDir: REPO_ROOT,
+    homeDir: env.homeDir,
+    geminiDir: env.geminiDir,
+    pluginsRoot: env.pluginsRoot,
+    pluginDir: env.pluginDir,
+    themeUserDir: env.themeUserDir,
+    themeBackupRoot: env.themeBackupRoot,
+    configJsonPath: env.configJsonPath,
+    port: oldSidecar.address().port,
+    waitForSidecarMs: 1000,
+  });
+  const res = await installer.install();
+  assert.equal(res.ok, true);
+  assert.equal(res.sidecarHealth.ok, true);
+  assert.equal(res.restartRequired, true, 'old sidecar without /api/hub/pricing must require restart');
 });

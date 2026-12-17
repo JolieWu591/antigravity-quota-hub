@@ -223,6 +223,9 @@ function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload }) {
       getAttribute(k) {
         return attrs.has(k) ? attrs.get(k) : null;
       },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
       addEventListener(t, fn) {
         if (!listeners.has(t)) listeners.set(t, []);
         listeners.get(t).push(fn);
@@ -362,6 +365,7 @@ function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload }) {
     clearInterval: () => {},
     fetch: async (url) => {
       const s = String(url);
+      fetchCalls.push(s);
       if (s.includes('/api/health')) return jsonResponse({ ok: true, version: '1.0.0' });
       if (s.includes('/api/hub/pricing')) return jsonResponse(pricingPayload);
       if (s.includes('/api/hub/tokens')) return jsonResponse(tokensPayload);
@@ -369,8 +373,19 @@ function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload }) {
       return jsonResponse({ ok: true, quotaCards: [], summary: {}, items: [] });
     },
   };
+  const fetchCalls = [];
 
-  return { context, elementsById, localStorageMap, currencyButtons, tabButtons, primaryTabsEl };
+  return {
+    context,
+    documentObj,
+    docListeners,
+    elementsById,
+    localStorageMap,
+    currencyButtons,
+    tabButtons,
+    primaryTabsEl,
+    fetchCalls,
+  };
 }
 
 test('hub.js runtime renders DeepSeek pills, pricing drawer dual-tier/long-context rows and shared CNY toggle', async () => {
@@ -383,8 +398,9 @@ test('hub.js runtime renders DeepSeek pills, pricing drawer dual-tier/long-conte
     stale: false,
     holidaySyncedAt: '2026-12-17T02:00:00.000Z',
     holidayYears: ['2026', '2027'],
+    // Real backend payload shape: uses `offPeak` (isOffPeak is also returned).
     deepseekStatus: {
-      isOffPeak: true,
+      offPeak: true,
       period: 'off_peak',
       reason: 'off_peak_hour',
       holidayName: null,
@@ -445,6 +461,25 @@ test('hub.js runtime renders DeepSeek pills, pricing drawer dual-tier/long-conte
         approx: false,
         source: 'baseline',
       },
+      // Duplicate platform+canonicalId entry must not inflate the active model count badge.
+      {
+        id: 'openai/gpt-6.3-astra',
+        canonicalId: 'gpt-6.3-astra',
+        displayName: 'GPT-6.3 Astra',
+        provider: 'openai',
+        platform: 'GPT',
+        in: 8,
+        cache: 0.4,
+        cacheWrite: 10,
+        out: 40,
+        supportsOffPeak: false,
+        peakRate: null,
+        offPeakRate: null,
+        longContextThreshold: 272000,
+        longContextRate: { in: 16, cache: 0.8, cacheWrite: 20, out: 60 },
+        approx: false,
+        source: 'baseline',
+      },
     ],
     allModels: [],
     fx: { rate: 6.71, mode: 'live', stale: false },
@@ -499,7 +534,36 @@ test('hub.js runtime renders DeepSeek pills, pricing drawer dual-tier/long-conte
         offPeakReason: 'off_peak_hour',
         holidayName: null,
         longContextApplied: true,
+        longContextThreshold: 272000,
         rate: { in: 0.15, cache: 0.003, out: 0.6 },
+      },
+      {
+        platform: 'opc',
+        model: 'deepseek-v4-pro',
+        reqId: 'msg-rec-2',
+        stepIdx: 1,
+        ts: 1797470100,
+        cid: 'c2',
+        title: '长上下文测试会话',
+        projectName: '测试项目',
+        inTok: 250000,
+        cacheRead: 0,
+        outTok: 100,
+        cacheRate: 0,
+        deltaSec: 12,
+        inCostUsd: 0.4,
+        cacheCostUsd: 0,
+        outCostUsd: 0.0002,
+        costUsd: 0.4002,
+        diagStatus: 'ok',
+        kind: 'chat',
+        pricingPeriod: 'peak',
+        offPeak: false,
+        offPeakReason: 'peak_hour',
+        holidayName: null,
+        longContextApplied: true,
+        longContextThreshold: 200000,
+        rate: { in: 0.66, cache: 0.022, out: 1.98 },
       },
     ],
     fx: { rate: 6.71, mode: 'live', stale: false },
@@ -528,7 +592,21 @@ test('hub.js runtime renders DeepSeek pills, pricing drawer dual-tier/long-conte
         subagentConversations: 0,
         costUsd: 0.0123,
       },
-      daily: [],
+      daily: [
+        {
+          date: '2026-12-15',
+          dayOfWeek: 2,
+          month: 12,
+          dayOfMonth: 15,
+          inRange: true,
+          calls: 1,
+          weighted: 15,
+          total: 15,
+          billable: 15,
+          costUsd: 0.0123,
+          topProject: '测试项目',
+        },
+      ],
       pools: [],
       models: [
         {
@@ -565,6 +643,7 @@ test('hub.js runtime renders DeepSeek pills, pricing drawer dual-tier/long-conte
   const diagTbody = env.elementsById.get('qh-diag-tbody').innerHTML;
   assert.ok(diagTbody.includes('错峰 5 折'), 'diag row should show 错峰 5 折 pill');
   assert.ok(diagTbody.includes('>272k'), 'diag row should show >272k pill');
+  assert.ok(diagTbody.includes('>200k'), 'diag row should show dynamic >200k pill from longContextThreshold');
   assert.ok(diagTbody.includes('data-ignore-req="msg-rec-1"'), 'OPC row should expose ignore button');
   assert.ok(diagTbody.includes('单价：入 $0.15 / 缓 $0.003 / 出 $0.60 每 1M'), 'cost tooltip must include applied unit rate');
   const ignoredToggle = env.elementsById.get('qh-diag-ignored-toggle');
@@ -589,6 +668,10 @@ test('hub.js runtime renders DeepSeek pills, pricing drawer dual-tier/long-conte
   assert.ok(pricingBody.includes('入 $16.00 / 缓 $0.80 / 出 $60.00'), 'long-context tier line rates');
   assert.ok(pricingBody.includes('models.dev'));
   assert.ok(pricingBody.includes('官方基线'));
+  assert.ok(
+    env.elementsById.get('qh-pricing-foot').textContent.includes('共 3 个模型'),
+    'active model count must be computed after platform+canonicalId deduplication',
+  );
   const statusHtml = env.elementsById.get('qh-pricing-status').innerHTML;
   assert.ok(statusHtml.includes('models.dev · 同步于'));
   assert.ok(statusHtml.includes('中国节假日 2026–2027 · 已同步'));
@@ -616,4 +699,91 @@ test('hub.js runtime renders DeepSeek pills, pricing drawer dual-tier/long-conte
   assert.ok(taPanel.includes('ta-rate-tag'), 'Tab 2 model row should show rate summary tag');
   assert.ok(taPanel.includes('错峰 ¥1.01/¥0.020/¥4.03'), `unexpected CNY rate tag in ${taPanel}`);
   assert.ok(env.elementsById.get('qh-ta-kpi-grid').innerHTML.includes('¥0.08'), 'Tab 2 KPI cost pill should use CNY');
+
+  // Hovered day detail re-renders in the shared currency when switching currencies.
+  const hmWrap = env.elementsById.get('qh-ta-heatmap-wrap');
+  const hmCell = env.context.document.createElement('i');
+  hmCell.dataset.hmDate = '2026-12-15';
+  hmWrap.dispatch('mouseover', { target: hmCell });
+  const detailEl = env.elementsById.get('qh-ta-day-detail');
+  assert.ok(detailEl.textContent.includes('¥'), 'day detail should render hovered day in CNY');
+
+  // Refresh catalog (force=1) also reloads loaded diag/tokens views.
+  const diagCallsBefore = env.fetchCalls.filter((u) => u.includes('/api/hub/diag')).length;
+  const tokenCallsBefore = env.fetchCalls.filter((u) => u.includes('/api/hub/tokens')).length;
+  env.elementsById.get('qh-pricing-refresh').dispatch('click');
+  await new Promise((r) => setTimeout(r, 40));
+  assert.ok(env.fetchCalls.some((u) => u.includes('/api/hub/pricing?force=1')));
+  assert.ok(
+    env.fetchCalls.filter((u) => u.includes('/api/hub/diag')).length > diagCallsBefore,
+    'force pricing refresh should reload loaded diag view',
+  );
+  assert.ok(
+    env.fetchCalls.filter((u) => u.includes('/api/hub/tokens')).length > tokenCallsBefore,
+    'force pricing refresh should reload loaded tokens view',
+  );
+});
+
+test('pricing drawer traps focus, restores focus, and refreshes DeepSeek status on visibilitychange', async () => {
+  const { html, js } = readUi();
+  const pricingPayload = {
+    ok: true,
+    deepseekStatus: { offPeak: false, period: 'peak', reason: 'peak_hour' },
+    activeModels: [],
+    allModels: [],
+    fx: { rate: 7.25 },
+  };
+  const env = makeFakeHubEnv({
+    html,
+    pricingPayload,
+    diagPayload: { ok: true, summary: {}, items: [], quotaCards: [], facets: { models: [], projects: [] } },
+    tokensPayload: { ok: true, view: { kpi: {}, daily: [], models: [] } },
+  });
+  vm.runInNewContext(js, env.context);
+  await new Promise((r) => setTimeout(r, 30));
+
+  const opener = env.elementsById.get('qh-diag-pricing-btn');
+  opener.focus = () => {
+    env.documentObj.activeElement = opener;
+  };
+  env.documentObj.activeElement = opener;
+  env.elementsById.get('qh-pricing-drawer').querySelectorAll = () => [];
+  opener.dispatch('click');
+  await new Promise((r) => setTimeout(r, 20));
+
+  const shell = env.elementsById.get('qh-shell');
+  assert.equal(env.elementsById.get('qh-pricing-drawer').hidden, false);
+  assert.equal(shell.inert, true);
+  assert.equal(shell.getAttribute('inert'), '');
+  assert.equal(env.elementsById.get('qh-diag-ds-pill').textContent, 'DeepSeek 高峰');
+
+  // Tab is trapped within the drawer's focusable elements.
+  const firstFocusable = env.context.document.createElement('button');
+  const lastFocusable = env.context.document.createElement('button');
+  firstFocusable.focus = () => {
+    env.documentObj.activeElement = firstFocusable;
+  };
+  lastFocusable.focus = () => {
+    env.documentObj.activeElement = lastFocusable;
+  };
+  env.elementsById.get('qh-pricing-drawer').querySelectorAll = () => [firstFocusable, lastFocusable];
+  env.documentObj.activeElement = lastFocusable;
+  let prevented = false;
+  for (const fn of env.docListeners.get('keydown') || []) {
+    fn({ key: 'Tab', shiftKey: false, preventDefault: () => { prevented = true; } });
+  }
+  assert.equal(prevented, true, 'Tab at the last drawer control must be intercepted');
+  assert.equal(env.documentObj.activeElement, firstFocusable, 'Tab should wrap to the first drawer control');
+
+  // Visibility change refreshes pricing status.
+  const before = env.fetchCalls.filter((u) => u.includes('/api/hub/pricing')).length;
+  env.documentObj.visibilityState = 'visible';
+  for (const fn of env.docListeners.get('visibilitychange') || []) fn({});
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(env.fetchCalls.filter((u) => u.includes('/api/hub/pricing')).length > before);
+
+  env.elementsById.get('qh-pricing-close').dispatch('click');
+  assert.equal(env.elementsById.get('qh-pricing-drawer').hidden, true);
+  assert.equal(shell.inert, false);
+  assert.equal(env.documentObj.activeElement, opener, 'focus should restore to the opener control');
 });
