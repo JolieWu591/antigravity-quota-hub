@@ -68,6 +68,8 @@ test('normalizePricingModelId strips provider prefixes, free suffixes and maps A
   assert.equal(normalizePricingModelId('Gemini 4 Neon (High)'), 'gemini-4-neon');
   assert.equal(normalizePricingModelId('Orchestrator (Carbon)'), 'gemini-4-carbon');
   assert.equal(normalizePricingModelId('Orchestrator (Neon)'), 'gemini-4-neon');
+  assert.equal(normalizePricingModelId('Orchestrator (Neon · High)'), 'gemini-4-neon');
+  assert.equal(normalizePricingModelId('Orchestrator (Argon)'), 'gemini-4-argon');
   assert.equal(normalizePricingModelId('Gemini 4 Hydrogen (Orchestrator)'), 'gemini-4-hydrogen');
   assert.equal(normalizePricingModelId('Claude Opus 5.5 (High)'), 'claude-opus-5-5');
   assert.equal(normalizePricingModelId('Claude Sonnet 5.5 (Medium)'), 'claude-sonnet-5-5');

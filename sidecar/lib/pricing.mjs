@@ -423,6 +423,13 @@ export function normalizePricingModelId(raw) {
   // Friendly AGY labels (spaces / parentheses).
   if (FRIENDLY_MODEL_ALIASES[text]) return FRIENDLY_MODEL_ALIASES[text];
 
+  if (text.startsWith('orchestrator')) {
+    if (text.includes('neon')) return 'gemini-4-neon';
+    if (text.includes('argon')) return 'gemini-4-argon';
+    if (text.includes('hydrogen')) return 'gemini-4-hydrogen';
+    if (text.includes('carbon')) return 'gemini-4-carbon';
+  }
+
   if (/\s/.test(text)) {
     // "Claude Opus 5.5 (High)" -> strip trailing parenthetical qualifiers.
     const stripped = text.replace(/\s*\([^)]*\)\s*$/g, '').trim();
