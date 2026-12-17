@@ -2615,7 +2615,7 @@
 
   const PRICING_DEEPSEEK_SCHEDULE_HINT =
     '忙时：工作日 09-12 / 14-18（北京时间，含法定调休补班）；其余时段及周末/节假日为闲时 5 折';
-  const PRICING_FAVORITES_STORAGE_KEY = 'qh-pricing-favorites-v1';
+  const PRICING_FAVORITES_STORAGE_ID = 'qh-pricing-favorites-v1';
   const DEFAULT_PRICING_FAVORITES = Object.freeze([
     'gemini-4-neon',
     'gpt-6.3-astra',
@@ -2675,7 +2675,7 @@
 
   function readPricingFavorites() {
     try {
-      const raw = window.localStorage.getItem(PRICING_FAVORITES_STORAGE_KEY);
+      const raw = window.localStorage.getItem(PRICING_FAVORITES_STORAGE_ID);
       if (raw === null || raw === undefined) return [...DEFAULT_PRICING_FAVORITES];
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [...DEFAULT_PRICING_FAVORITES];
@@ -2683,7 +2683,7 @@
       // Migrate legacy PLATFORM:canonicalId entries transparently on read.
       if (JSON.stringify(normalized) !== JSON.stringify(parsed)) {
         try {
-          window.localStorage.setItem(PRICING_FAVORITES_STORAGE_KEY, JSON.stringify(normalized));
+          window.localStorage.setItem(PRICING_FAVORITES_STORAGE_ID, JSON.stringify(normalized));
         } catch {}
       }
       return normalized;
@@ -2694,7 +2694,7 @@
 
   function writePricingFavorites(list) {
     try {
-      window.localStorage.setItem(PRICING_FAVORITES_STORAGE_KEY, JSON.stringify(list));
+      window.localStorage.setItem(PRICING_FAVORITES_STORAGE_ID, JSON.stringify(list));
     } catch {}
   }
 
@@ -3823,14 +3823,14 @@
   try {
     window.addEventListener('storage', (event) => {
       const key = event?.key;
-      if (key === PRICING_FAVORITES_STORAGE_KEY || key === null || key === undefined) {
+      if (key === PRICING_FAVORITES_STORAGE_ID || key === null || key === undefined) {
         let next = null;
-        if (key === PRICING_FAVORITES_STORAGE_KEY && typeof event?.newValue === 'string') {
+        if (key === PRICING_FAVORITES_STORAGE_ID && typeof event?.newValue === 'string') {
           try {
             const parsed = JSON.parse(event.newValue);
             if (Array.isArray(parsed)) next = normalizePricingFavoritesList(parsed);
           } catch {}
-        } else if (key === PRICING_FAVORITES_STORAGE_KEY && event?.newValue === null) {
+        } else if (key === PRICING_FAVORITES_STORAGE_ID && event?.newValue === null) {
           next = [...DEFAULT_PRICING_FAVORITES];
         }
         pricingState.favorites = next || readPricingFavorites();

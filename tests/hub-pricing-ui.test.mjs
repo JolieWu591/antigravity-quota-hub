@@ -1228,19 +1228,21 @@ test('multi-tab favorites/currency storage sync and latest-read toggles prevent 
   assert.equal(env.elementsById.get('qh-pricing-foot').textContent.includes('共 3 个常用模型'), true);
 
   // Another tab writes favorites -> storage event updates the open drawer immediately.
+  const favStorageId = 'qh-pricing-favorites-v1';
+  const curStorageId = 'qh-diag-currency-v1';
   const remoteFavs = ['gpt-6.3-astra', 'gemini-4-argon'];
-  env.localStorageMap.set('qh-pricing-favorites-v1', JSON.stringify(remoteFavs));
+  env.localStorageMap.set(favStorageId, JSON.stringify(remoteFavs));
   for (const fn of env.windowListeners.get('storage') || []) {
-    fn({ key: 'qh-pricing-favorites-v1', newValue: JSON.stringify(remoteFavs) });
+    fn({ key: favStorageId, newValue: JSON.stringify(remoteFavs) });
   }
   assert.ok(tbody.innerHTML.includes('data-fav-id="gemini-4-argon"'));
   assert.equal(tbody.innerHTML.includes('data-fav-id="gemini-4-neon"'), false);
   assert.equal(env.elementsById.get('qh-pricing-foot').textContent.includes('共 2 个常用模型'), true);
 
   // External edit without a storage event: toggle must re-read latest before writing.
-  env.localStorageMap.set('qh-pricing-favorites-v1', JSON.stringify(['gemini-4-neon']));
+  env.localStorageMap.set(favStorageId, JSON.stringify(['gemini-4-neon']));
   clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'gpt-6.3-astra' });
-  assert.deepEqual(JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')), [
+  assert.deepEqual(JSON.parse(env.localStorageMap.get(favStorageId)), [
     'gemini-4-neon',
     'gpt-6.3-astra',
   ]);
@@ -1248,9 +1250,9 @@ test('multi-tab favorites/currency storage sync and latest-read toggles prevent 
   assert.ok(tbody.innerHTML.includes('data-fav-id="gpt-6.3-astra"'));
 
   // Currency change in another tab syncs the drawer and shared controls.
-  env.localStorageMap.set('qh-diag-currency-v1', 'CNY');
+  env.localStorageMap.set(curStorageId, 'CNY');
   for (const fn of env.windowListeners.get('storage') || []) {
-    fn({ key: 'qh-diag-currency-v1', newValue: 'CNY' });
+    fn({ key: curStorageId, newValue: 'CNY' });
   }
   assert.equal(env.elementsById.get('qh-pricing-unit').textContent, '每百万 Token（CNY）');
   assert.equal(env.currencyButtons.find((b) => b.dataset.pricingCur === 'CNY').classList.contains('active'), true);
