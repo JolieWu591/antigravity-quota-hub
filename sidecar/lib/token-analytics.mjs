@@ -4,6 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { redactTitleCredentials } from './hub-diag.mjs';
+import {
+  estimateCallCost,
+  getDefaultPricingRegistry,
+  resolveModelPricing,
+} from './pricing.mjs';
 
 let cachedDatabaseSyncPromise = null;
 
@@ -50,7 +55,7 @@ const HEATMAP_DAYS = HEATMAP_WEEKS * 7;
 const MAX_RECENT_SESSIONS = 30;
 const MAX_SCAN_DEPTH = 8;
 const CLI_TIMEOUT_MS = 6000;
-const CODEX_INDEX_VERSION = 3;
+const CODEX_INDEX_VERSION = 4;
 const UNKNOWN_PROJECT = '未标注项目';
 const ALL_PLATFORM_KEYS = ['agy', 'gpt', 'opc', 'opc-go', 'opc-zen'];
 const EXT_PLATFORM_KEYS = ['gpt', 'opc', 'opc-go', 'opc-zen'];
@@ -70,14 +75,6 @@ const DEFAULT_OPENCODE_DB_PATH = path.join(
   'opencode',
   'opencode.db',
 );
-
-const PRICING_TABLE = [
-  { pattern: /^gpt-6/i, input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 1.25 },
-  { pattern: /^gpt-5/i, input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 1.25 },
-  { pattern: /^(o3|o4)(\b|-|$)/i, input: 2, output: 8, cacheRead: 0.5, cacheWrite: 2 },
-  { pattern: /^deepseek/i, input: 0.27, output: 1.1, cacheRead: 0.07, cacheWrite: 0.27 },
-];
-const DEFAULT_PRICING = { input: 1, output: 4, cacheRead: 0.25, cacheWrite: 1 };
 
 function num(value) {
   if (value === null || value === undefined || value === '') return 0;
@@ -149,29 +146,77 @@ function sanitizeErrorReason(raw, fallback = 'unavailable') {
   return fallback;
 }
 
-function resolvePricing(model) {
-  const name = String(model || '').trim().toLowerCase();
-  for (const entry of PRICING_TABLE) {
-    if (entry.pattern.test(name)) return entry;
-  }
-  return DEFAULT_PRICING;
-}
-
-function estimateCostUsd(model, usage) {
-  const pricing = resolvePricing(model);
+function estimateCostUsd(model, usage, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const registry = opts.pricingRegistry || opts.registry || getDefaultPricingRegistry();
   const input = nonNeg(usage?.input);
   const cacheRead = nonNeg(usage?.cacheRead);
   const cacheWrite = nonNeg(usage?.cacheWrite);
   const output = nonNeg(usage?.output);
   const reasoning = usage?.reasoningSeparate ? nonNeg(usage?.reasoning) : 0;
   const billableOutput = output + reasoning;
-  const cost =
-    (input * pricing.input +
-      cacheRead * pricing.cacheRead +
-      cacheWrite * pricing.cacheWrite +
-      billableOutput * pricing.output) /
-    1_000_000;
-  return roundCost(cost);
+  const ctxTokens = input + cacheRead + cacheWrite;
+  const est = estimateCallCost({
+    inTok: input,
+    cacheRead,
+    cacheWrite,
+    outTok: billableOutput,
+    model,
+    timestampMs: opts.timestampMs,
+    contextTokens: ctxTokens,
+    registry,
+    holidayMap: opts.holidayMap,
+  });
+  return roundCost(est.costUsd);
+}
+
+function normalizeIgnoredIdSet(raw) {
+  if (raw instanceof Set) {
+    const out = new Set();
+    for (const id of raw) {
+      if (typeof id === 'string' && id.trim()) out.add(id.trim());
+    }
+    return out;
+  }
+  if (Array.isArray(raw)) {
+    const out = new Set();
+    for (const item of raw) {
+      if (typeof item === 'string' && item.trim()) out.add(item.trim());
+      else if (item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim()) {
+        out.add(item.id.trim());
+      }
+    }
+    return out;
+  }
+  return new Set();
+}
+
+function isIgnoredRecordId(record, ignoredSet) {
+  if (!ignoredSet || ignoredSet.size === 0 || !record) return false;
+  const id = record.recordId ?? record.messageId ?? record.id ?? '';
+  return typeof id === 'string' && id !== '' && ignoredSet.has(id);
+}
+
+function buildRateSummary(model, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const registry = opts.pricingRegistry || opts.registry || getDefaultPricingRegistry();
+  const resolved = resolveModelPricing(model, {
+    timestampMs: opts.timestampMs,
+    registry,
+    holidayMap: opts.holidayMap,
+  });
+  return {
+    in: resolved.in,
+    cache: resolved.cache,
+    out: resolved.out,
+    supportsOffPeak: Boolean(resolved.supportsOffPeak),
+    peakRate: resolved.peakRate || null,
+    offPeakRate: resolved.offPeakRate || null,
+    longContextThreshold: resolved.longContextThreshold ?? null,
+    longContextRate: resolved.longContextRate || null,
+    approx: Boolean(resolved.approx),
+    source: resolved.source || 'fallback',
+  };
 }
 
 export function normalizeTokenRange(raw) {
@@ -713,7 +758,7 @@ function extractUserTitleFromMessagePayload(payload) {
   return '';
 }
 
-function parseCodexSessionFile(filePath, fallbackMtimeMs) {
+function parseCodexSessionFile(filePath, fallbackMtimeMs, pricingOptions = {}) {
   let text = '';
   try {
     text = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
@@ -886,7 +931,8 @@ function parseCodexSessionFile(filePath, fallbackMtimeMs) {
   const fallbackSessionId = sanitizeId(path.basename(filePath, path.extname(filePath)));
   const resolvedSessionId = sessionId || fallbackSessionId || 'session';
   const records = [];
-  for (const entry of chosen) {
+  for (let i = 0; i < chosen.length; i += 1) {
+    const entry = chosen[i];
     const normalized = normalizeCodexUsage(entry.usage, {
       lastUsageIncludesReasoning: entry.lastUsageIncludesReasoning,
     });
@@ -903,17 +949,22 @@ function parseCodexSessionFile(filePath, fallbackMtimeMs) {
     const rawCwd = entry.cwd || finalCwd || currentCwd;
     const projectName = safeProjectName(rawCwd) || finalProject;
     const projectKey = makeProjectKey(rawCwd, projectName);
-    const costUsd =
-      entry.costRaw > 0
-        ? roundCost(entry.costRaw)
-        : estimateCostUsd(entry.model, {
-            input: normalized.input,
-            cacheRead: normalized.cacheRead,
-            cacheWrite: normalized.cacheWrite,
-            output: normalized.output,
-            reasoning: normalized.reasoning,
-            reasoningSeparate: normalized.reasoningSeparate,
-          });
+    const costUsd = estimateCostUsd(
+      entry.model,
+      {
+        input: normalized.input,
+        cacheRead: normalized.cacheRead,
+        cacheWrite: normalized.cacheWrite,
+        output: normalized.output,
+        reasoning: normalized.reasoning,
+        reasoningSeparate: normalized.reasoningSeparate,
+      },
+      {
+        timestampMs: entry.ts,
+        pricingRegistry: pricingOptions.pricingRegistry || pricingOptions.registry,
+        holidayMap: pricingOptions.holidayMap,
+      },
+    );
     const resolvedProjectName =
       projectName === UNKNOWN_PROJECT && finalProject !== UNKNOWN_PROJECT ? finalProject : projectName;
     const billableOutput =
@@ -924,7 +975,10 @@ function parseCodexSessionFile(filePath, fallbackMtimeMs) {
       billableOutput,
     });
     const scenario = hasToolCall ? 'tools' : 'chat';
+    const recordId = `${resolvedSessionId}:${i}`;
     records.push({
+      recordId,
+      messageId: recordId,
       ts: entry.ts,
       platform: 'gpt',
       tier: 'gpt',
@@ -996,7 +1050,18 @@ function writeCodexCache(cachePath, dataDir, payload) {
   }
 }
 
-export function collectCodexTokenAnalytics({ codexDir, dataDir, nowMs } = {}) {
+export function collectCodexTokenAnalytics({
+  codexDir,
+  dataDir,
+  nowMs,
+  pricingRegistry,
+  registry,
+  ignoredIds,
+  ignoredSet,
+  holidayMap,
+} = {}) {
+  const reg = pricingRegistry || registry || null;
+  const ignored = normalizeIgnoredIdSet(ignoredIds ?? ignoredSet);
   const dir = codexDir || path.join(os.homedir(), '.codex');
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
   const sessionsDir = path.join(dir, 'sessions');
@@ -1028,7 +1093,10 @@ export function collectCodexTokenAnalytics({ codexDir, dataDir, nowMs } = {}) {
       nextFiles[file] = entry;
       records.push(...entry.records);
     } else {
-      const parsed = parseCodexSessionFile(file, mtimeMs);
+      const parsed = parseCodexSessionFile(file, mtimeMs, {
+        pricingRegistry: reg,
+        holidayMap,
+      });
       if (parsed.ok) {
         parsedFiles += 1;
         changed = true;
@@ -1064,7 +1132,10 @@ export function collectCodexTokenAnalytics({ codexDir, dataDir, nowMs } = {}) {
     if (wrote) cachePersisted = true;
   }
 
-  records.sort((a, b) => a.ts - b.ts);
+  const filteredRecords = ignored.size
+    ? records.filter((record) => !isIgnoredRecordId(record, ignored))
+    : records;
+  filteredRecords.sort((a, b) => a.ts - b.ts);
   return {
     available: true,
     source: 'codex',
@@ -1073,7 +1144,7 @@ export function collectCodexTokenAnalytics({ codexDir, dataDir, nowMs } = {}) {
     cacheHits,
     filesScanned: files.length,
     cachePersisted,
-    records,
+    records: filteredRecords,
   };
 }
 
@@ -1266,7 +1337,7 @@ function classifyOpenCodeScenario(d, isSubagent) {
   return 'tools';
 }
 
-function buildOpenCodeRecord({ d, row, sessionModel, cls, ts }) {
+function buildOpenCodeRecord({ d, row, sessionModel, cls, ts, pricingOptions = {} }) {
   const tokens = normalizeOpenCodeTokens(d.tokens);
   const modelID =
     String(
@@ -1292,25 +1363,32 @@ function buildOpenCodeRecord({ d, row, sessionModel, cls, ts }) {
   const isSubagent = Boolean(rawParentId);
   const rawTitle = typeof row.session_title === 'string' ? redactTitleCredentials(row.session_title.trim()) : '';
   const title = rawTitle ? (rawTitle.length > 80 ? `${rawTitle.slice(0, 79)}…` : rawTitle) : `OpenCode · ${projectName}`;
-  const rawCost = nonNeg(firstDefined(d.cost, d.costUsd, d.cost_usd));
-  const costUsd =
-    rawCost > 0
-      ? roundCost(rawCost)
-      : estimateCostUsd(modelID, {
-          input: tokens.input,
-          cacheRead: tokens.cacheRead,
-          cacheWrite: tokens.cacheWrite,
-          output: tokens.output,
-          reasoning: tokens.reasoning,
-          reasoningSeparate: true,
-        });
+  const costUsd = estimateCostUsd(
+    modelID,
+    {
+      input: tokens.input,
+      cacheRead: tokens.cacheRead,
+      cacheWrite: tokens.cacheWrite,
+      output: tokens.output,
+      reasoning: tokens.reasoning,
+      reasoningSeparate: true,
+    },
+    {
+      timestampMs: ts,
+      pricingRegistry: pricingOptions.pricingRegistry || pricingOptions.registry,
+      holidayMap: pricingOptions.holidayMap,
+    },
+  );
   const billableOutput = tokens.output + tokens.reasoning;
+  const recordId = row.id !== undefined && row.id !== null ? String(row.id) : '';
   const weighted = calcWeightedTokens({
     input: tokens.input,
     cacheRead: tokens.cacheRead,
     billableOutput,
   });
   return {
+    recordId,
+    messageId: recordId,
     ts,
     platform: 'opc',
     tier: cls.tier,
@@ -1338,7 +1416,7 @@ function buildOpenCodeRecord({ d, row, sessionModel, cls, ts }) {
   };
 }
 
-function readOpenCodeSqliteRecords(DatabaseSyncCtor, dbPath) {
+function readOpenCodeSqliteRecords(DatabaseSyncCtor, dbPath, pricingOptions = {}) {
   const db = new DatabaseSyncCtor(dbPath, { open: true, readOnly: true });
   try {
     const tables = getTableNames(db);
@@ -1405,7 +1483,7 @@ function readOpenCodeSqliteRecords(DatabaseSyncCtor, dbPath) {
           const ts = normalizeTimestampMs(row.time_created);
           if (!Number.isFinite(ts)) continue;
           if (id) seenIds.add(id);
-          const record = buildOpenCodeRecord({ d, row, sessionModel, cls, ts });
+          const record = buildOpenCodeRecord({ d, row, sessionModel, cls, ts, pricingOptions });
           record.providerID = providerID.toLowerCase();
           records.push(record);
         }
@@ -1467,7 +1545,7 @@ function readOpenCodeSqliteRecords(DatabaseSyncCtor, dbPath) {
           const ts = normalizeTimestampMs(row.time_created);
           if (!Number.isFinite(ts)) continue;
           if (id) seenIds.add(id);
-          const record = buildOpenCodeRecord({ d, row, sessionModel, cls, ts });
+          const record = buildOpenCodeRecord({ d, row, sessionModel, cls, ts, pricingOptions });
           record.providerID = providerID.toLowerCase();
           records.push(record);
         }
@@ -1502,7 +1580,7 @@ function rangeToCliDays(range) {
   }
 }
 
-function parseCliOpenCodeRecords(raw, nowMs) {
+function parseCliOpenCodeRecords(raw, nowMs, pricingOptions = {}) {
   const parsed = parseJsonLoose(raw);
   if (!parsed) throw new Error('invalid_cli_output');
   const models = Array.isArray(parsed)
@@ -1587,19 +1665,23 @@ function parseCliOpenCodeRecords(raw, nowMs) {
       tokens = normalizeOpenCodeTokens({});
     }
 
-    const rawCost = nonNeg(firstDefined(entry.cost, entry.costUsd, entry.cost_usd));
     const modelName = String(modelID || 'unknown').trim() || 'unknown';
-    const costUsd =
-      rawCost > 0
-        ? roundCost(rawCost)
-        : estimateCostUsd(modelName, {
-            input: tokens.input,
-            cacheRead: tokens.cacheRead,
-            cacheWrite: tokens.cacheWrite,
-            output: tokens.output,
-            reasoning: tokens.reasoning,
-            reasoningSeparate: true,
-          });
+    const costUsd = estimateCostUsd(
+      modelName,
+      {
+        input: tokens.input,
+        cacheRead: tokens.cacheRead,
+        cacheWrite: tokens.cacheWrite,
+        output: tokens.output,
+        reasoning: tokens.reasoning,
+        reasoningSeparate: true,
+      },
+      {
+        timestampMs: nowMs,
+        pricingRegistry: pricingOptions.pricingRegistry || pricingOptions.registry,
+        holidayMap: pricingOptions.holidayMap,
+      },
+    );
     const callsRaw = firstDefined(entry.calls, entry.requests, entry.prompts, entry.steps, entry.count);
     const calls = callsRaw === undefined ? 1 : nonNeg(callsRaw);
     if (tokens.totalTokens === 0 && tokens.netTokens === 0) continue;
@@ -1633,10 +1715,22 @@ export async function collectOpenCodeTokenAnalytics({
   execImpl,
   range,
   nowMs,
+  pricingRegistry,
+  registry,
+  ignoredIds,
+  ignoredSet,
+  holidayMap,
 } = {}) {
   const rangeNorm = normalizeTokenRange(range);
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
   const dbPath = openCodeDbPath || DEFAULT_OPENCODE_DB_PATH;
+  const pricingOptions = {
+    pricingRegistry: pricingRegistry || registry || null,
+    holidayMap,
+  };
+  const ignored = normalizeIgnoredIdSet(ignoredIds ?? ignoredSet);
+  const filterIgnored = (records) =>
+    ignored.size ? records.filter((record) => !isIgnoredRecordId(record, ignored)) : records;
 
   let sqliteFailureReason = null;
   if (dbPath && fs.existsSync(dbPath)) {
@@ -1645,13 +1739,13 @@ export async function collectOpenCodeTokenAnalytics({
       sqliteFailureReason = 'sqlite_unsupported';
     } else {
       try {
-        const records = readOpenCodeSqliteRecords(DatabaseSyncCtor, dbPath);
+        const records = readOpenCodeSqliteRecords(DatabaseSyncCtor, dbPath, pricingOptions);
         return {
           available: true,
           source: 'sqlite',
           reason: null,
           message: null,
-          records,
+          records: filterIgnored(records),
         };
       } catch (err) {
         sqliteFailureReason = sanitizeErrorReason(
@@ -1670,8 +1764,9 @@ export async function collectOpenCodeTokenAnalytics({
     const runner = typeof execImpl === 'function' ? execImpl : defaultExecImpl;
     const args = ['stats', '--days', String(rangeToCliDays(rangeNorm)), '--models', '--json'];
     const raw = await Promise.resolve().then(() => runner(args, CLI_TIMEOUT_MS));
-    const { records, unidentifiedProviderCount } = parseCliOpenCodeRecords(raw, now);
-    if (records.length === 0 && unidentifiedProviderCount > 0) {
+    const { records, unidentifiedProviderCount } = parseCliOpenCodeRecords(raw, now, pricingOptions);
+    const keptRecords = filterIgnored(records);
+    if (keptRecords.length === 0 && unidentifiedProviderCount > 0) {
       return {
         available: false,
         source: 'unavailable',
@@ -1685,7 +1780,7 @@ export async function collectOpenCodeTokenAnalytics({
       source: 'cli',
       reason: sqliteFailureReason,
       message: null,
-      records,
+      records: keptRecords,
     };
   } catch (err) {
     const reason = sanitizeErrorReason(
@@ -2262,7 +2357,8 @@ function dayHasAgy(keys) {
   return keys.includes('agy');
 }
 
-function buildModelRanking(records, extraModels = []) {
+function buildModelRanking(records, extraModels = [], options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
   const map = new Map();
   const ensure = (platform, tier, model) => {
     const key = `${platform}\u0000${tier}\u0000${model}`;
@@ -2294,7 +2390,14 @@ function buildModelRanking(records, extraModels = []) {
     addKpiToAccum(acc, normalizeAgyKpi(entry));
   }
   return Array.from(map.values())
-    .map(({ acc, ...meta }) => ({ ...meta, ...finalizeKpi(acc) }))
+    .map(({ acc, ...meta }) => ({
+      ...meta,
+      ...finalizeKpi(acc),
+      rateSummary: buildRateSummary(meta.model, {
+        pricingRegistry: opts.pricingRegistry || opts.registry,
+        timestampMs: opts.nowMs,
+      }),
+    }))
     .sort(
       (a, b) =>
         b.totalTokens - a.totalTokens ||
@@ -2648,6 +2751,8 @@ function buildTokenView({
   gptAllRecords,
   opcAllRecords,
   agy,
+  pricingRegistry,
+  registry,
 }) {
   const baseRecords =
     scope === 'gpt'
@@ -2775,7 +2880,11 @@ function buildTokenView({
     : ctx.span || Math.max(activeDays, historyDays, 1);
 
   const pools = buildViewPools(poolScopeRecords, includeAgy ? agy?.pools || [] : []);
-  const models = buildModelRanking(modelScopeRecords, includeAgy ? agy?.models || [] : []);
+  const models = buildModelRanking(
+    modelScopeRecords,
+    includeAgy ? agy?.models || [] : [],
+    { pricingRegistry: pricingRegistry || registry, nowMs: ctx.now },
+  );
   const scenarios = buildViewScenarios(matchedRangeRecords, includeAgy ? agy?.scenarios || [] : []);
   const projects = buildViewProjects(projectScopeRecords, includeAgy ? agy?.projects || [] : []);
   const topConversations = buildViewConversations(
@@ -2846,25 +2955,52 @@ export async function collectHubTokenAnalytics({
   tier,
   force,
   nowMs,
+  pricingRegistry,
+  registry,
+  ignoredIds,
+  ignoredSet,
 } = {}) {
   const scopeNorm = normalizeTokenScope(scope);
   const ctx = buildRangeContext(range, nowMs, dates);
   const now = ctx.now;
+  const reg = pricingRegistry || registry || null;
+  const ignored = normalizeIgnoredIdSet(ignoredIds ?? ignoredSet);
 
   const [codex, opc, agy] = await Promise.all([
     scopeNorm !== 'opc'
-      ? Promise.resolve().then(() => collectCodexTokenAnalytics({ codexDir, dataDir, nowMs: now }))
+      ? Promise.resolve().then(() =>
+          collectCodexTokenAnalytics({
+            codexDir,
+            dataDir,
+            nowMs: now,
+            pricingRegistry: reg,
+            ignoredIds: ignored,
+          }),
+        )
       : null,
     scopeNorm !== 'gpt'
-      ? collectOpenCodeTokenAnalytics({ openCodeDbPath, execImpl, range: ctx.range, nowMs: now })
+      ? collectOpenCodeTokenAnalytics({
+          openCodeDbPath,
+          execImpl,
+          range: ctx.range,
+          nowMs: now,
+          pricingRegistry: reg,
+          ignoredIds: ignored,
+        })
       : null,
     scopeNorm === 'all'
       ? probeAgyTokenAnalytics({ embedManager, range: ctx.range, dates: ctx.selectedDates, pool, model, project, force, nowMs: now })
       : null,
   ]);
 
-  const gptAllRecords = Array.isArray(codex?.records) ? codex.records : [];
-  const opcAllRecords = Array.isArray(opc?.records) ? opc.records : [];
+  const gptRawRecords = Array.isArray(codex?.records) ? codex.records : [];
+  const opcRawRecords = Array.isArray(opc?.records) ? opc.records : [];
+  const gptAllRecords = ignored.size
+    ? gptRawRecords.filter((record) => !isIgnoredRecordId(record, ignored))
+    : gptRawRecords;
+  const opcAllRecords = ignored.size
+    ? opcRawRecords.filter((record) => !isIgnoredRecordId(record, ignored))
+    : opcRawRecords;
   const allRecords = [...gptAllRecords, ...opcAllRecords];
 
   const gptRangeRecords = filterRecordsByRange(gptAllRecords, ctx);
@@ -2929,8 +3065,13 @@ export async function collectHubTokenAnalytics({
   );
   const extHeatmap = buildHeatmapFromRecords(allRecords, ctx, EXT_PLATFORM_KEYS, null);
 
-  const summaryModels = buildModelRanking(extRangeRecords, agy?.models || []);
-  const extModels = buildModelRanking(extRangeRecords, []);
+  const modelRankingOpts = { pricingRegistry: reg, nowMs: now };
+  const summaryModels = buildModelRanking(
+    extRangeRecords,
+    agy?.models || [],
+    modelRankingOpts,
+  );
+  const extModels = buildModelRanking(extRangeRecords, [], modelRankingOpts);
   const summaryProjects = buildProjectRanking(extRangeRecords, agy?.projects || []);
   const extProjects = buildProjectRanking(extRangeRecords, []);
   const recentSessions = buildRecentSessions(extRangeRecords);
@@ -2952,6 +3093,7 @@ export async function collectHubTokenAnalytics({
     gptAllRecords,
     opcAllRecords,
     agy,
+    pricingRegistry: reg,
   });
 
   return {

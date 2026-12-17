@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { createQuotaServer } from '../sidecar/server.mjs';
+import { createQuotaServer, startQuotaSidecar } from '../sidecar/server.mjs';
 
 const NOW = Date.parse('2026-07-01T08:00:00.000Z');
 const HOUR = 3600 * 1000;
@@ -20,7 +20,7 @@ function iso(ms) {
  * @param {import('node:test').TestContext} t
  * @param {{ withKey?: boolean, cacheTtlMs?: number }} [options]
  */
-async function startServer(t, { withKey = true, cacheTtlMs = 30000 } = {}) {
+async function startServer(t, { withKey = true, cacheTtlMs = 30000, pricingFetchImpl } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eqb-server-'));
   const dataDir = path.join(root, 'data');
   const codexDir = path.join(root, 'codex');
@@ -80,6 +80,7 @@ async function startServer(t, { withKey = true, cacheTtlMs = 30000 } = {}) {
     execImpl,
     cacheTtlMs,
     nowFn: () => NOW,
+    ...(pricingFetchImpl ? { pricingFetchImpl } : {}),
   });
 
   await new Promise((resolve, reject) => {
@@ -975,4 +976,243 @@ test('cold-start /api/hub/diag?scope=gpt does not block on OpenCode Go retries',
   assert.ok(goCalls >= 1);
   // Let background Go probe finish before tmp cleanup
   await new Promise((r) => setTimeout(r, 1600));
+});
+
+test('GET /api/hub/pricing returns catalog snapshot with active models and fx without network', async (t) => {
+  const { base, codexDir, fetchCalls } = await startServer(t, { withKey: false });
+  fs.appendFileSync(
+    path.join(codexDir, 'sessions', 'session.jsonl'),
+    [
+      JSON.stringify({
+        timestamp: iso(NOW - 1000),
+        type: 'session_meta',
+        payload: { id: 'srv-gpt', cwd: 'C:\\repo\\pricing' },
+      }),
+      JSON.stringify({
+        timestamp: iso(NOW - 500),
+        type: 'token_usage_record',
+        payload: {
+          model: 'gpt-6.3-astra',
+          usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100 },
+        },
+      }),
+    ].join('\n') + '\n',
+    'utf8',
+  );
+
+  const diag = await (await fetch(`${base}/api/hub/diag?scope=gpt&range=1h`)).json();
+  assert.equal(diag.ok, true);
+
+  const response = await fetch(`${base}/api/hub/pricing`);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.ok('syncedAt' in body);
+  assert.ok('source' in body);
+  assert.ok('stale' in body);
+  assert.ok('holidaySyncedAt' in body);
+  assert.ok(Array.isArray(body.holidayYears));
+  assert.ok(body.deepseekStatus && typeof body.deepseekStatus.offPeak === 'boolean');
+  assert.ok(body.fx && Number.isFinite(body.fx.rate));
+  assert.ok(Array.isArray(body.allModels));
+  assert.ok(body.allModels.some((m) => m.canonicalId === 'gpt-6.3-astra' && m.in === 8));
+  const active = body.activeModels.find((m) => m.canonicalId === 'gpt-6.3-astra');
+  assert.ok(active, 'activeModels should include model observed in diag');
+  assert.equal(active.in, 8);
+  assert.equal(active.out, 40);
+
+  // Existing test fetchImpl must not be used for live pricing sync.
+  assert.equal(
+    fetchCalls.some((call) => String(call.url).includes('models.dev') || String(call.url).includes('holiday-cn')),
+    false,
+  );
+});
+
+test('ignored-records routes persist, filter diag + tokens, restore, and reject invalid ids', async (t) => {
+  const { base, codexDir, dataDir } = await startServer(t, { withKey: false });
+  fs.appendFileSync(
+    path.join(codexDir, 'sessions', 'session.jsonl'),
+    [
+      JSON.stringify({
+        timestamp: iso(NOW - 1000),
+        type: 'session_meta',
+        payload: { id: 'srv-ign', cwd: 'C:\\repo\\ignored' },
+      }),
+      JSON.stringify({
+        timestamp: iso(NOW - 500),
+        type: 'token_usage_record',
+        payload: {
+          model: 'gpt-6.3-astra',
+          usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100 },
+        },
+      }),
+    ].join('\n') + '\n',
+    'utf8',
+  );
+
+  const empty = await (await fetch(`${base}/api/hub/ignored-records`)).json();
+  assert.deepEqual(empty, { ok: true, records: [] });
+
+  const createdRes = await fetch(`${base}/api/hub/ignored-records`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 'srv-ign:0',
+      model: 'gpt-6.3-astra',
+      platform: 'GPT',
+      note: 'skip me',
+    }),
+  });
+  assert.equal(createdRes.status, 200);
+  const created = await createdRes.json();
+  assert.equal(created.ok, true);
+  assert.equal(created.records.length, 1);
+  assert.equal(created.records[0].id, 'srv-ign:0');
+  assert.equal(fs.existsSync(path.join(dataDir, 'ignored-records.json')), true);
+
+  const listed = await (await fetch(`${base}/api/hub/ignored-records`)).json();
+  assert.equal(listed.records.length, 1);
+
+  const diagIgnored = await (await fetch(`${base}/api/hub/diag?scope=gpt&range=1h`)).json();
+  assert.equal(diagIgnored.summary.totalCalls, 0);
+  assert.equal(diagIgnored.items.length, 0);
+  assert.equal(diagIgnored.ignoredRecords.length, 1);
+  assert.equal(diagIgnored.ignoredRecords[0].id, 'srv-ign:0');
+
+  const tokensIgnored = await (await fetch(`${base}/api/hub/tokens?scope=gpt&range=all`)).json();
+  assert.equal(tokensIgnored.ok, true);
+  assert.equal(tokensIgnored.summary.kpi.totalTokens, 0);
+
+  const restoreRes = await fetch(`${base}/api/hub/ignored-records/restore`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'srv-ign:0' }),
+  });
+  assert.equal(restoreRes.status, 200);
+  const restored = await restoreRes.json();
+  assert.equal(restored.ok, true);
+  assert.deepEqual(restored.records, []);
+
+  const diagRestored = await (await fetch(`${base}/api/hub/diag?scope=gpt&range=1h`)).json();
+  assert.equal(diagRestored.summary.totalCalls, 1);
+  assert.equal(diagRestored.items[0].reqId, 'srv-ign:0');
+
+  const tokensRestored = await (await fetch(`${base}/api/hub/tokens?scope=gpt&range=all`)).json();
+  assert.equal(tokensRestored.summary.kpi.totalTokens, 1100);
+
+  const badRes = await fetch(`${base}/api/hub/ignored-records`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: '' }),
+  });
+  assert.equal(badRes.status, 400);
+  const badBody = await badRes.json();
+  assert.equal(badBody.ok, false);
+  assert.equal(badBody.error, 'invalid_record_id');
+});
+
+test('GET /api/hub/pricing?force=1 refreshes models.dev with injected fetch and persists cache', async (t) => {
+  const pricingUrls = [];
+  const pricingFetchImpl = async (url) => {
+    const u = String(url);
+    pricingUrls.push(u);
+    if (u === 'https://models.dev/api.json') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          openai: {
+            models: {
+              'gpt-6.3-astra': {
+                name: 'GPT-6.3 Astra',
+                cost: { input: 9, output: 45, cache_read: 0.45 },
+              },
+            },
+          },
+        }),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  const { base, dataDir } = await startServer(t, { withKey: false, pricingFetchImpl });
+  const response = await fetch(`${base}/api/hub/pricing?force=1`);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.source, 'models.dev');
+  assert.equal(body.stale, false);
+  assert.equal(pricingUrls.filter((u) => u === 'https://models.dev/api.json').length, 1);
+  assert.ok(pricingUrls.some((u) => u.includes('holiday-cn')));
+  assert.ok(fs.existsSync(path.join(dataDir, 'pricing-registry-cache.json')));
+  const model = body.allModels.find((m) => m.canonicalId === 'gpt-6.3-astra');
+  assert.ok(model);
+  assert.equal(model.in, 9);
+  assert.equal(model.out, 45);
+});
+
+test('SDK SidecarApp handler registers pricing and ignored-records routes', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eqb-sdk-'));
+  const dataDir = path.join(root, 'data');
+  const codexDir = path.join(root, 'codex');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(path.join(codexDir, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'secrets.local.json'), JSON.stringify({ opencodeGoApiKey: FAKE_KEY }), 'utf8');
+
+  class FakeResponse {
+    constructor(body, opts = {}) {
+      this.body = body;
+      this.status = opts.status || 200;
+      this.contentType = opts.contentType || '';
+    }
+  }
+  class FakeSidecarApp {
+    constructor() {
+      this.apis = new Map();
+    }
+    page() {}
+    api(route, handler, method = 'GET') {
+      this.apis.set(`${method} ${route}`, handler);
+    }
+    async run() {}
+    async close() {}
+  }
+
+  const handle = await startQuotaSidecar({
+    port: 0,
+    dataDir,
+    codexDir,
+    standalone: true,
+    sidecarSdk: { SidecarApp: FakeSidecarApp, Response: FakeResponse },
+    fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}) }),
+    execImpl: () => JSON.stringify({ prompts: 1, tokens: 10, activeTokens: 5 }),
+    nowFn: () => NOW,
+  });
+  t.after(async () => {
+    await handle.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const { apis } = handle.sidecarApp;
+  assert.equal(typeof apis.get('GET /api/hub/pricing'), 'function');
+  assert.equal(typeof apis.get('GET /api/hub/ignored-records'), 'function');
+  assert.equal(typeof apis.get('POST /api/hub/ignored-records'), 'function');
+  assert.equal(typeof apis.get('POST /api/hub/ignored-records/restore'), 'function');
+
+  const pricing = await apis.get('GET /api/hub/pricing')({});
+  assert.equal(pricing.ok, true);
+  assert.ok(Array.isArray(pricing.allModels));
+  assert.ok(pricing.fx && Number.isFinite(pricing.fx.rate));
+
+  const ignored = await apis.get('POST /api/hub/ignored-records')({ id: 'sdk-rec-1', model: 'gpt-6.3-astra' });
+  assert.equal(ignored.ok, true);
+  assert.equal(ignored.records.length, 1);
+  const listed = await apis.get('GET /api/hub/ignored-records')();
+  assert.equal(listed.records.length, 1);
+  const restored = await apis.get('POST /api/hub/ignored-records/restore')({ id: 'sdk-rec-1' });
+  assert.equal(restored.ok, true);
+  assert.deepEqual(restored.records, []);
+
+  const bad = await apis.get('POST /api/hub/ignored-records')({});
+  assert.equal(bad.status, 400);
+  assert.equal(JSON.parse(bad.body).error, 'invalid_record_id');
 });

@@ -5,16 +5,21 @@ import { fileURLToPath } from 'node:url';
 
 import { listRecentCodexSessions, probeCodexWithRaw } from './lib/codex.mjs';
 import { EMBED_TARGETS, createEmbedManager } from './lib/embed-proxy.mjs';
-import { normalizeDiagScope, queryHubDiagnostics } from './lib/hub-diag.mjs';
+import { normalizeDiagScope, queryHubDiagnostics, resolveAgyFx } from './lib/hub-diag.mjs';
 import { buildHubOverview, probeAgyOverview } from './lib/hub-overview.mjs';
+import { createIgnoredRecordStore } from './lib/ignored-records.mjs';
 import { probeOpenCode } from './lib/opencode.mjs';
+import { createPricingRegistry } from './lib/pricing.mjs';
 import { createResetCardStore, decorateCards } from './lib/reset-cards.mjs';
 import { createResetMonitor, normalizeResetPlatform } from './lib/reset-monitor.mjs';
 import {
+  collectCodexTokenAnalytics,
   collectHubTokenAnalytics,
+  collectOpenCodeTokenAnalytics,
   normalizeDateList,
   normalizeTokenRange,
   normalizeTokenScope,
+  probeAgyTokenAnalytics,
   toGmt8DateKey,
 } from './lib/token-analytics.mjs';
 
@@ -264,6 +269,27 @@ function createQuotaRuntime(options = {}) {
       : 30000;
 
   const store = createResetCardStore(path.join(dataDir, 'reset-cards.json'));
+  const ignoredStore =
+    options.ignoredStore || createIgnoredRecordStore(path.join(dataDir, 'ignored-records.json'));
+  const disablePricingSync =
+    options.disableAutoSync === true || options.disablePricingSync === true;
+  const pricingFetchFn =
+    typeof options.pricingFetchImpl === 'function'
+      ? options.pricingFetchImpl
+      : disablePricingSync || typeof options.fetchImpl === 'function'
+        ? null
+        : typeof fetch === 'function'
+          ? fetch
+          : null;
+  const pricingRegistry =
+    options.pricingRegistry ||
+    createPricingRegistry({
+      dataDir,
+      nowFn,
+      fetchFn: pricingFetchFn,
+      disableAutoSync: disablePricingSync || !pricingFetchFn,
+    });
+  const observedPricingModels = new Map();
   const snapshotPath = path.join(dataDir, 'quota-snapshot.json');
   const resetMonitor = createResetMonitor({
     filePath: path.join(dataDir, 'reset-monitor.json'),
@@ -859,6 +885,143 @@ function createQuotaRuntime(options = {}) {
     return setLocalResetEventDismissed(id, obj);
   }
 
+  function rememberActivePricingModel(id, platform = '') {
+    const rawId = typeof id === 'string' ? id.trim() : '';
+    if (!rawId) return;
+    const plat = typeof platform === 'string' ? platform.trim() : '';
+    observedPricingModels.set(`${rawId}\u0000${plat}`, {
+      id: rawId,
+      ...(plat ? { platform: plat } : {}),
+    });
+  }
+
+  function getIgnoredOptions() {
+    const records = ignoredStore.list();
+    return {
+      ignoredIds: new Set(records.map((rec) => rec.id)),
+      ignoredRecords: records,
+    };
+  }
+
+  function triggerPricingRefresh(now) {
+    if (disablePricingSync || !pricingRegistry || typeof pricingRegistry.ensureFresh !== 'function') {
+      return;
+    }
+    try {
+      Promise.resolve(pricingRegistry.ensureFresh({ nowMs: now })).catch(() => {});
+    } catch {
+      // Pricing refresh is optional; never block requests.
+    }
+  }
+
+  function invalidateAnalyticsCaches() {
+    tokensCache.clear();
+  }
+
+  function listIgnoredRecords() {
+    return { ok: true, records: ignoredStore.list() };
+  }
+
+  function ignoreRecord(body) {
+    const obj = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+    ignoredStore.ignore({
+      id: obj.id,
+      model: obj.model,
+      platform: obj.platform,
+      note: obj.note,
+    });
+    invalidateAnalyticsCaches();
+    return { ok: true, records: ignoredStore.list() };
+  }
+
+  function restoreRecord(body) {
+    const obj = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+    ignoredStore.restore(obj.id);
+    invalidateAnalyticsCaches();
+    return { ok: true, records: ignoredStore.list() };
+  }
+
+  /**
+   * @param {{ force?: boolean }} [params]
+   */
+  async function getHubPricing({ force = false } = {}) {
+    const now = Number(nowFn());
+    if (force) {
+      try {
+        await pricingRegistry.refresh({ force: true, nowMs: now });
+      } catch {
+        // Offline fallback: keep baseline/cache snapshot.
+      }
+    } else {
+      triggerPricingRefresh(now);
+    }
+
+    const activeMap = new Map(observedPricingModels);
+    const addActive = (id, platform = '') => {
+      const rawId = typeof id === 'string' ? id.trim() : '';
+      if (!rawId) return;
+      const plat = typeof platform === 'string' ? platform.trim() : '';
+      activeMap.set(`${rawId}\u0000${plat}`, {
+        id: rawId,
+        ...(plat ? { platform: plat } : {}),
+      });
+    };
+
+    try {
+      const codex = collectCodexTokenAnalytics({ codexDir, nowMs: now, pricingRegistry });
+      for (const record of codex?.records || []) {
+        addActive(record.model, 'GPT');
+      }
+    } catch {
+      // ignore collector failure
+    }
+    if (openCodeDbPath && fs.existsSync(openCodeDbPath)) {
+      try {
+        const opc = await collectOpenCodeTokenAnalytics({
+          openCodeDbPath,
+          execImpl,
+          range: 'all',
+          nowMs: now,
+          pricingRegistry,
+        });
+        for (const record of opc?.records || []) {
+          if (record.isRangeAggregate) continue;
+          addActive(record.model, record.pool || record.tier || 'OPC');
+        }
+      } catch {
+        // ignore collector failure
+      }
+    }
+    if (embedManager) {
+      try {
+        const agy = await probeAgyTokenAnalytics({
+          embedManager,
+          range: '30d',
+          nowMs: now,
+        });
+        if (agy?.available && Array.isArray(agy.models)) {
+          for (const entry of agy.models) {
+            addActive(entry?.model, entry?.platform || 'AGY');
+          }
+        }
+      } catch {
+        // ignore AGY failure
+      }
+    }
+
+    const snapshot = pricingRegistry.getCatalogSnapshot({
+      activeModels: [...activeMap.values()],
+      nowMs: now,
+    });
+    let fx = { rate: 7.25, mode: 'fallback', stale: true };
+    try {
+      fx = await resolveAgyFx(embedManager, { force: false, nowMs: now });
+    } catch {
+      // keep fallback FX
+    }
+    return { ...snapshot, fx };
+  }
+
   /**
    * @param {{ force?: boolean }} [params]
    */
@@ -897,6 +1060,8 @@ function createQuotaRuntime(options = {}) {
     const now = Number(nowFn());
     const scope = normalizeDiagScope(params.scope);
     const force = params.force === true || params.force === '1' || params.force === 'true';
+    triggerPricingRefresh(now);
+    const ignoredOptions = getIgnoredOptions();
 
     let quota;
     let agyOverview = null;
@@ -925,7 +1090,7 @@ function createQuotaRuntime(options = {}) {
       ]);
     }
 
-    return queryHubDiagnostics({
+    const payload = await queryHubDiagnostics({
       ...params,
       scope,
       force,
@@ -939,7 +1104,17 @@ function createQuotaRuntime(options = {}) {
       agyOverview,
       resetCards: quota.resetCards,
       nowMs: now,
+      pricingRegistry,
+      ignoredIds: ignoredOptions.ignoredIds,
+      ignoredRecords: ignoredOptions.ignoredRecords,
     });
+    for (const item of payload?.items || []) {
+      rememberActivePricingModel(item?.model, item?.platform || item?.pool || '');
+    }
+    for (const modelName of payload?.facets?.models || []) {
+      rememberActivePricingModel(modelName);
+    }
+    return payload;
   }
 
   /**
@@ -984,6 +1159,8 @@ function createQuotaRuntime(options = {}) {
     }
 
     const epoch = ++tokensRequestEpoch;
+    triggerPricingRefresh(now);
+    const ignoredOptions = getIgnoredOptions();
     const payload = await collectHubTokenAnalytics({
       codexDir,
       dataDir,
@@ -999,7 +1176,15 @@ function createQuotaRuntime(options = {}) {
       tier: String(tier || ''),
       force,
       nowMs: now,
+      pricingRegistry,
+      ignoredIds: ignoredOptions.ignoredIds,
     });
+    for (const entry of payload?.view?.models || []) {
+      rememberActivePricingModel(entry?.model, entry?.platform || entry?.tier || '');
+    }
+    for (const entry of payload?.summary?.models || []) {
+      rememberActivePricingModel(entry?.model, entry?.platform || entry?.tier || '');
+    }
     const current = tokensCache.get(cacheKey);
     if (!current || epoch >= current.epoch) {
       for (const [k, v] of tokensCache.entries()) {
@@ -1035,6 +1220,15 @@ function createQuotaRuntime(options = {}) {
     getHubOverview,
     getHubDiag,
     getHubTokens,
+    getHubPricing,
+    pricingRegistry,
+    ignoredStore,
+    listIgnoredRecords,
+    getIgnoredRecords: listIgnoredRecords,
+    ignoreRecord,
+    addIgnoredRecord: ignoreRecord,
+    restoreRecord,
+    restoreIgnoredRecord: restoreRecord,
     listResetCards,
     addResetCard,
     updateResetCard,
@@ -1185,6 +1379,29 @@ export function createQuotaServer(options = {}) {
         200,
         await runtime.getHubTokens({ scope, range, dates, pool, model, project, tier, force }),
       );
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/hub/pricing') {
+      const force = url.searchParams.get('force') === '1';
+      sendOkJson(200, await runtime.getHubPricing({ force }));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/hub/ignored-records') {
+      sendOkJson(200, runtime.listIgnoredRecords());
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/hub/ignored-records') {
+      const body = await readJsonBody(req);
+      sendOkJson(200, runtime.ignoreRecord(body));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/hub/ignored-records/restore') {
+      const body = await readJsonBody(req);
+      sendOkJson(200, runtime.restoreRecord(body));
       return;
     }
 
@@ -1549,6 +1766,14 @@ export async function startQuotaSidecar(options = {}) {
         }),
       'GET',
     );
+    sidecarApp.api(
+      '/api/hub/pricing',
+      (data) =>
+        runtime.getHubPricing({
+          force: data?.force === true || data?.force === '1' || data?.force === 'true',
+        }),
+      'GET',
+    );
     const withSdkErrorResponse = (fn) => async (data) => {
       try {
         return await fn(data);
@@ -1564,6 +1789,21 @@ export async function startQuotaSidecar(options = {}) {
       }
     };
 
+    sidecarApp.api(
+      '/api/hub/ignored-records',
+      () => runtime.listIgnoredRecords(),
+      'GET',
+    );
+    sidecarApp.api(
+      '/api/hub/ignored-records',
+      withSdkErrorResponse((data) => runtime.ignoreRecord(data)),
+      'POST',
+    );
+    sidecarApp.api(
+      '/api/hub/ignored-records/restore',
+      withSdkErrorResponse((data) => runtime.restoreRecord(data)),
+      'POST',
+    );
     sidecarApp.api('/api/reset-cards', () => runtime.listResetCards(), 'GET');
     sidecarApp.api('/api/reset-cards', withSdkErrorResponse((data) => runtime.addResetCard(data)), 'POST');
     sidecarApp.api(

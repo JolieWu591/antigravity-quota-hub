@@ -608,12 +608,18 @@ test('OpenCode SQLite reads v2+v1, dedupes ids, splits Go/Zen and drops MiniMax'
   assert.equal(m1.netTokens, 1250);
   assert.ok(m1.costUsd > 0);
 
-  const m4 = result.records.find((r) => r.sessionId === 'ses_v2' && r.tier === 'opc-zen' && r.costUsd === 0.5);
+  const m4 = result.records.find(
+    (r) => r.sessionId === 'ses_v2' && r.ts === Date.parse('2026-12-14T12:00:00.000Z'),
+  );
   assert.ok(m4);
+  assert.equal(m4.tier, 'opc-zen');
+  assert.equal(m4.recordId, 'm4');
   assert.equal(m4.input, 100);
   assert.equal(m4.cacheRead, 0);
   assert.equal(m4.totalTokens, 110);
   assert.equal(m4.netTokens, 110);
+  // Official off-peak DeepSeek Flash pricing replaces the stale DB cost=0.5.
+  assert.equal(m4.costUsd, 0.000021);
 
   const m5 = result.records.find((r) => r.sessionId === 'ses_v2' && r.model === 'gpt-5-mini');
   assert.ok(m5);
@@ -715,7 +721,8 @@ test('OpenCode CLI fallback applies exact provider whitelist and preserves args'
   assert.equal(go.reasoning, 20);
   assert.equal(go.totalTokens, 1620);
   assert.equal(go.netTokens, 1120);
-  assert.equal(go.costUsd, 0.02);
+  // Official gpt-5 prefix pricing: 1000*1.25 + 500*0.125 + 120*10 (output+reasoning) per 1M.
+  assert.equal(go.costUsd, 0.002513);
   assert.equal(go.calls, 3);
   assert.ok(go.costUsd > 0);
   const zen = result.records.filter((r) => r.tier === 'opc-zen');
@@ -1952,6 +1959,55 @@ test('exposes cacheWriteTokens on view.kpi and redacts oc_sk_ / opencodeGoApiKey
   assert.equal(result.view.kpi.cacheWriteTokens, 50);
   assert.equal(result.view.topConversations[0].title.includes('oc_sk_token98765'), false);
   assert.equal(result.view.models[0].billableOutput, result.view.kpi.outputTokens);
+});
+
+test('ignored record ids are excluded from KPIs, heatmaps, models, projects and sessions; view.models carries rateSummary', async (t) => {
+  const root = makeTempDir(t);
+  const dbPath = path.join(root, 'opencode.db');
+  createOpenCodeDb(t, dbPath);
+  const codexDir = path.join(root, 'empty-codex');
+
+  const raw = await collectOpenCodeTokenAnalytics({
+    openCodeDbPath: dbPath,
+    range: 'all',
+    nowMs: NOW,
+    ignoredIds: new Set(['m4']),
+  });
+  assert.equal(raw.records.length, 3);
+  assert.deepEqual(raw.records.map((r) => r.recordId).sort(), ['m1', 'm5', 'm6']);
+
+  const result = await collectHubTokenAnalytics({
+    codexDir,
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: dbPath,
+    range: 'all',
+    nowMs: NOW,
+    embedManager: null,
+    ignoredIds: new Set(['m1']),
+    execImpl: () => {
+      throw new Error('CLI must not be called');
+    },
+  });
+
+  // m1 (5350) is ignored; remaining: m6 (3100 Go) + m4 (110 Zen) + m5 (15 Zen) = 3225.
+  assert.equal(result.summary.kpi.totalTokens, 3225);
+  assert.equal(result.summary.platforms.opc.totalTokens, 3225);
+  assert.equal(result.summary.tiers['opc-go'].totalTokens, 3100);
+  assert.equal(result.summary.tiers['opc-zen'].totalTokens, 125);
+  assert.equal(result.ext.projects.find((p) => p.projectName === 'proj-v2').totalTokens, 125);
+  assert.equal(result.ext.projects.find((p) => p.projectName === 'proj-v1').totalTokens, 3100);
+  assert.equal(result.ext.models.some((m) => m.totalTokens === 5350), false);
+  assert.equal(result.ext.recentSessions.some((s) => s.tier === 'opc-go' && s.sessionId === 'ses_v2'), false);
+
+  const modelEntry = result.view.models.find((m) => m.model === 'deepseek-v4.1-flash-free');
+  assert.ok(modelEntry);
+  assert.ok(modelEntry.rateSummary);
+  assert.equal(modelEntry.rateSummary.source, 'baseline');
+  assert.equal(modelEntry.rateSummary.approx, false);
+  assert.equal(modelEntry.rateSummary.supportsOffPeak, true);
+  assert.deepEqual(modelEntry.rateSummary.peakRate, { in: 0.3, cache: 0.006, out: 1.2 });
+  assert.deepEqual(modelEntry.rateSummary.offPeakRate, { in: 0.15, cache: 0.003, out: 0.6 });
+  assert.equal(modelEntry.rateSummary.longContextThreshold, null);
 });
 
 

@@ -1,0 +1,630 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+
+import {
+  BUILTIN_PRICING_BASELINE,
+  CN_HOLIDAY_URLS,
+  MODELS_DEV_API_URL,
+  createPricingRegistry,
+  estimateCallCost,
+  getDefaultPricingRegistry,
+  isDeepSeekOffPeak,
+  normalizePricingModelId,
+  resolveModelPricing,
+} from '../sidecar/lib/pricing.mjs';
+
+function makeTempDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eqb-pricing-'));
+  t.after(() => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {}
+  });
+  return dir;
+}
+
+function jsonResponse(payload, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => payload,
+    text: async () => JSON.stringify(payload),
+  };
+}
+
+const NOW = Date.parse('2026-12-15T12:00:00.000Z'); // Beijing 2026-12-15 20:00 (Tue, off-peak)
+
+/* ------------------------------------------------------------------ */
+/* Baseline, normalization and standard / long-context rates           */
+/* ------------------------------------------------------------------ */
+
+test('baseline table contains official rates for GPT, DeepSeek, Google, Anthropic and MiniMax', () => {
+  assert.equal(BUILTIN_PRICING_BASELINE['gpt-6.3-astra'].in, 8);
+  assert.equal(BUILTIN_PRICING_BASELINE['gpt-6.3-astra'].cache, 0.4);
+  assert.equal(BUILTIN_PRICING_BASELINE['gpt-6.3-astra'].out, 40);
+  assert.deepEqual(BUILTIN_PRICING_BASELINE['gpt-6.3-astra'].longContext, {
+    in: 16,
+    cache: 0.8,
+    cacheWrite: 20,
+    out: 60,
+  });
+  assert.equal(BUILTIN_PRICING_BASELINE['gpt-6.2-sol'].in, 2);
+  assert.equal(BUILTIN_PRICING_BASELINE['gpt-6-luna'].cacheWrite, 0.125);
+  assert.equal(BUILTIN_PRICING_BASELINE['deepseek-v4.1-flash'].peak.in, 0.3);
+  assert.equal(BUILTIN_PRICING_BASELINE['deepseek-v4.1-flash'].offPeak.in, 0.15);
+  assert.equal(BUILTIN_PRICING_BASELINE['gemini-4-neon'].out, 15);
+  assert.equal(BUILTIN_PRICING_BASELINE['claude-opus-5-5'].cacheWrite, 5);
+  assert.equal(BUILTIN_PRICING_BASELINE['minimax-m3.1-flash'].in, 0.15);
+});
+
+test('normalizePricingModelId strips provider prefixes, free suffixes and maps AGY labels', () => {
+  assert.equal(normalizePricingModelId('openai/gpt-6.3-astra'), 'gpt-6.3-astra');
+  assert.equal(normalizePricingModelId('deepseek/deepseek-v4.1-flash-free'), 'deepseek-v4.1-flash');
+  assert.equal(normalizePricingModelId('opencode/deepseek-v4.1-flash:free'), 'deepseek-v4.1-flash');
+  assert.equal(normalizePricingModelId('opencode-go/deepseek-v4-flash-free'), 'deepseek-v4-flash');
+  assert.equal(normalizePricingModelId('Gemini 4 Neon (High)'), 'gemini-4-neon');
+  assert.equal(normalizePricingModelId('Orchestrator (Carbon)'), 'gemini-4-carbon');
+  assert.equal(normalizePricingModelId('Orchestrator (Neon)'), 'gemini-4-neon');
+  assert.equal(normalizePricingModelId('Gemini 4 Hydrogen (Orchestrator)'), 'gemini-4-hydrogen');
+  assert.equal(normalizePricingModelId('Claude Opus 5.5 (High)'), 'claude-opus-5-5');
+  assert.equal(normalizePricingModelId('Claude Sonnet 5.5 (Medium)'), 'claude-sonnet-5-5');
+});
+
+test('gpt-6.3-astra and gpt-6.2-sol apply standard rates <=272k and long-context rates >272k', () => {
+  const astraStd = estimateCallCost({
+    model: 'gpt-6.3-101',
+  });
+  assert.equal(astraStd.costUsd, 0);
+
+  const astraBase = resolveModelPricing('gpt-6.3-astra', { timestampMs: NOW });
+  assert.equal(astraBase.source, 'baseline');
+  assert.equal(astraBase.approx, false);
+  assert.equal(astraBase.in, 8);
+  assert.equal(astraBase.cache, 0.4);
+  assert.equal(astraBase.out, 40);
+  assert.equal(astraBase.longContextApplied, false);
+
+  const astraLong = resolveModelPricing('gpt-6.3-astra', {
+    timestampMs: NOW,
+    contextTokens: 300_000,
+  });
+  assert.equal(astraLong.longContextApplied, true);
+  assert.equal(astraLong.in, 16);
+  assert.equal(astraLong.cache, 0.8);
+  assert.equal(astraLong.out, 60);
+
+  const baseCost = estimateCallCost({
+    model: 'gpt-6.3-astra',
+    inTok: 272_000,
+    cacheRead: 0,
+    outTok: 1000,
+    timestampMs: NOW,
+  });
+  assert.equal(baseCost.longContextApplied, false);
+  assert.equal(baseCost.costUsd, 272_000 / 1e6 * 8 + 1000 / 1e6 * 40);
+
+  const longCost = estimateCallCost({
+    model: 'gpt-6.3-astra',
+    inTok: 272_001,
+    outTok: 1000,
+    timestampMs: NOW,
+  });
+  assert.equal(longCost.longContextApplied, true);
+  assert.equal(longCost.costUsd, 272_001 / 1e6 * 16 + 1000 / 1e6 * 60);
+
+  const solBase = resolveModelPricing('gpt-6.2-sol', { timestampMs: NOW });
+  assert.equal(solBase.in, 2);
+  assert.equal(solBase.cache, 0.1);
+  assert.equal(solBase.out, 10);
+  assert.equal(solBase.longContextApplied, false);
+  const solLong = resolveModelPricing('gpt-6.2-sol', { timestampMs: NOW, contextTokens: 500_000 });
+  assert.equal(solLong.longContextApplied, true);
+  assert.equal(solLong.in, 4);
+  assert.equal(solLong.cache, 0.2);
+  assert.equal(solLong.out, 15);
+});
+
+/* ------------------------------------------------------------------ */
+/* DeepSeek peak / off-peak + holidays                                 */
+/* ------------------------------------------------------------------ */
+
+test('isDeepSeekOffPeak handles weekday peak/off-peak, weekend, holiday and workday swap', () => {
+  const weekdayPeak = isDeepSeekOffPeak(Date.parse('2026-12-15T02:00:00.000Z'));
+  assert.equal(weekdayPeak.offPeak, false);
+  assert.equal(weekdayPeak.period, 'peak');
+  assert.equal(weekdayPeak.reason, 'peak_hour');
+  assert.equal(weekdayPeak.dateKey, '2026-12-15');
+  assert.equal(weekdayPeak.hour, 10);
+  assert.equal(weekdayPeak.nextTransitionAt, '2026-12-15T04:00:00.000Z');
+  assert.equal(weekdayPeak.nextOffPeak, true);
+
+  const weekdayPeak2 = isDeepSeekOffPeak(Date.parse('2026-12-15T06:30:00.000Z')); // Beijing 14:30
+  assert.equal(weekdayPeak2.offPeak, false);
+  assert.equal(weekdayPeak2.reason, 'peak_hour');
+
+  const lunch = isDeepSeekOffPeak(Date.parse('2026-12-15T04:00:00.000Z')); // Beijing 12:00
+  assert.equal(lunch.offPeak, true);
+  assert.equal(lunch.period, 'off_peak');
+  assert.equal(lunch.reason, 'off_peak_hour');
+
+  const evening = isDeepSeekOffPeak(Date.parse('2026-12-15T10:00:00.000Z')); // Beijing 18:00
+  assert.equal(evening.offPeak, true);
+  assert.equal(evening.reason, 'off_peak_hour');
+
+  const weekend = isDeepSeekOffPeak(Date.parse('2026-12-19T02:00:00.000Z')); // Sat 10:00 Beijing
+  assert.equal(weekend.offPeak, true);
+  assert.equal(weekend.reason, 'weekend');
+  assert.equal(weekend.dateKey, '2026-12-19');
+
+  const holiday = isDeepSeekOffPeak(Date.parse('2026-10-01T02:00:00.000Z')); // Thu 10:00 Beijing
+  assert.equal(holiday.offPeak, true);
+  assert.equal(holiday.reason, 'holiday');
+  assert.equal(holiday.holidayName, '国庆节');
+
+  const swap = isDeepSeekOffPeak(Date.parse('2026-09-20T02:00:00.000Z')); // Sun 10:00 Beijing
+  assert.equal(swap.offPeak, false);
+  assert.equal(swap.period, 'peak');
+  assert.equal(swap.reason, 'workday_swap_peak');
+  assert.equal(swap.isWorkdaySwap, true);
+
+  const swapOffPeak = isDeepSeekOffPeak(Date.parse('2026-09-20T04:00:00.000Z')); // Sun 12:00 Beijing
+  assert.equal(swapOffPeak.offPeak, true);
+  assert.equal(swapOffPeak.reason, 'workday_swap_off_peak');
+
+  // Explicit holiday map overrides built-in snapshots.
+  const customMap = new Map([
+    ['2026-12-15', { isOffDay: true, name: '公司假日' }],
+  ]);
+  const customHoliday = isDeepSeekOffPeak(Date.parse('2026-12-15T02:00:00.000Z'), customMap);
+  assert.equal(customHoliday.offPeak, true);
+  assert.equal(customHoliday.reason, 'holiday');
+  assert.equal(customHoliday.holidayName, '公司假日');
+});
+
+test('deepseek-v4.1-flash and -free resolve peak/off-peak/holiday/swap official rates', () => {
+  const peakTs = Date.parse('2026-12-15T02:00:00.000Z'); // Tue 10:00 Beijing
+  const offPeakTs = Date.parse('2026-12-15T12:00:00.000Z'); // Tue 20:00 Beijing
+  const weekendTs = Date.parse('2026-12-19T02:00:00.000Z');
+  const holidayTs = Date.parse('2026-10-01T02:00:00.000Z');
+  const swapTs = Date.parse('2026-09-20T02:00:00.000Z');
+
+  const peak = resolveModelPricing('deepseek-v4.1-flash', { timestampMs: peakTs });
+  assert.equal(peak.source, 'baseline');
+  assert.equal(peak.supportsOffPeak, true);
+  assert.equal(peak.pricingPeriod ?? peak.period, 'peak');
+  assert.equal(peak.in, 0.3);
+  assert.equal(peak.cache, 0.006);
+  assert.equal(peak.out, 1.2);
+  assert.deepEqual(peak.peakRate, { in: 0.3, cache: 0.006, out: 1.2 });
+  assert.deepEqual(peak.offPeakRate, { in: 0.15, cache: 0.003, out: 0.6 });
+
+  const offPeak = resolveModelPricing('deepseek-v4.1-flash-free', { timestampMs: offPeakTs });
+  assert.equal(offPeak.canonicalId, 'deepseek-v4.1-flash');
+  assert.equal(offPeak.source, 'baseline');
+  assert.equal(offPeak.offPeak, true);
+  assert.equal(offPeak.in, 0.15);
+  assert.equal(offPeak.cache, 0.003);
+  assert.equal(offPeak.out, 0.6);
+  assert.equal(offPeak.offPeakReason, 'off_peak_hour');
+
+  const weekendEst = estimateCallCost({
+    model: 'deepseek-v4.1-flash-free',
+    inTok: 1_000_000,
+    cacheRead: 1_000_000,
+    outTok: 1_000_000,
+    timestampMs: weekendTs,
+  });
+  assert.equal(weekendEst.costUsd, 0.15 + 0.003 + 0.6);
+  assert.equal(weekendEst.offPeak, true);
+  assert.equal(weekendEst.offPeakReason, 'weekend');
+
+  const holidayEst = estimateCallCost({
+    model: 'deepseek-v4.1-flash',
+    inTok: 1_000_000,
+    cacheRead: 1_000_000,
+    outTok: 1_000_000,
+    timestampMs: holidayTs,
+  });
+  assert.equal(holidayEst.costUsd, 0.15 + 0.003 + 0.6);
+  assert.equal(holidayEst.offPeakReason, 'holiday');
+  assert.equal(holidayEst.holidayName, '国庆节');
+
+  const swapEst = estimateCallCost({
+    model: 'deepseek-v4.1-flash',
+    inTok: 1_000_000,
+    cacheRead: 1_000_000,
+    outTok: 1_000_000,
+    timestampMs: swapTs,
+  });
+  assert.equal(swapEst.costUsd, 0.3 + 0.006 + 1.2);
+  assert.equal(swapEst.offPeak, false);
+  assert.equal(swapEst.offPeakReason, 'workday_swap_peak');
+  assert.equal(swapEst.holidayName, '国庆节');
+
+  const peakEst = estimateCallCost({
+    model: 'deepseek-v4.1-flash',
+    inTok: 1_000_000,
+    cacheRead: 1_000_000,
+    outTok: 1_000_000,
+    timestampMs: peakTs,
+  });
+  assert.equal(peakEst.costUsd, 1.506);
+  assert.equal(peakEst.pricingPeriod, 'peak');
+});
+
+/* ------------------------------------------------------------------ */
+/* Dynamic models.dev sync, cache, offline fallback, overrides         */
+/* ------------------------------------------------------------------ */
+
+const MODELS_DEV_SAMPLE = {
+  openai: {
+    models: {
+      'gpt-6.3-astra': {
+        name: 'GPT-6.3 Astra',
+        cost: {
+          input: 9,
+          output: 45,
+          cache_read: 0.45,
+          cache_write: 11,
+          tiers: [
+            {
+              type: 'context',
+              size: 200_000,
+              input: 18,
+              output: 54,
+              cache_read: 0.9,
+              cache_write: 22,
+            },
+          ],
+        },
+      },
+      'free-openai-model': { name: 'Free', cost: { input: 0, output: 0 } },
+    },
+  },
+  deepseek: {
+    models: {
+      'deepseek-v4-flash': {
+        name: 'DeepSeek V4 Flash',
+        // models.dev stores the off-peak rate.
+        cost: { input: 0.15, output: 0.6, cache_read: 0.003 },
+      },
+      'deepseek-v4.1-flash-free': {
+        name: 'Free DeepSeek',
+        cost: { input: 0, output: 0 },
+      },
+    },
+  },
+  opencode: {
+    models: {
+      'deepseek-v4.1-flash-free': { cost: { input: 0, output: 0 } },
+      'gpt-6.3-astra': { cost: { input: 0, output: 0 } },
+    },
+  },
+};
+
+test('models.dev sync persists cache, applies overrides, skips $0 opencode entries and falls back offline', async (t) => {
+  const dataDir = makeTempDir(t);
+  const calls = [];
+  const fetchFn = async (url) => {
+    calls.push(String(url));
+    if (String(url) === MODELS_DEV_API_URL) {
+      return jsonResponse(MODELS_DEV_SAMPLE);
+    }
+    return jsonResponse({}, 404);
+  };
+
+  const registry = createPricingRegistry({
+    dataDir,
+    nowFn: () => NOW,
+    fetchFn,
+    disableAutoSync: true,
+  });
+
+  const refreshed = await registry.refresh({ force: true, nowMs: NOW });
+  assert.equal(refreshed.ok, true);
+  assert.equal(refreshed.modelsUpdated, true);
+  assert.equal(calls.filter((u) => u === MODELS_DEV_API_URL).length, 1);
+
+  // models.dev beats baseline for gpt-6.3-astra.
+  const gpt = registry.resolveModelPricing('openai/gpt-6.3-astra', { timestampMs: NOW });
+  assert.equal(gpt.source, 'models.dev');
+  assert.equal(gpt.approx, false);
+  assert.equal(gpt.in, 9);
+  assert.equal(gpt.cache, 0.45);
+  assert.equal(gpt.out, 45);
+  assert.equal(gpt.longContextThreshold, 200_000);
+  assert.deepEqual(gpt.longContextRate, { in: 18, cache: 0.9, cacheWrite: 22, out: 54 });
+  assert.equal(gpt.longContextApplied, false);
+
+  const longGpt = registry.estimateCallCost({
+    model: 'gpt-6.3-astra',
+    inTok: 1_000_000,
+    outTok: 1_000_000,
+    timestampMs: NOW,
+  });
+  assert.equal(longGpt.longContextApplied, true);
+  assert.equal(longGpt.costUsd, 18 + 54);
+
+  // DeepSeek flash off-peak in models.dev -> peak is doubled.
+  const dsPeak = registry.resolveModelPricing('deepseek-v4-flash', {
+    timestampMs: Date.parse('2026-12-15T02:00:00.000Z'),
+  });
+  assert.equal(dsPeak.source, 'models.dev');
+  assert.equal(dsPeak.supportsOffPeak, true);
+  assert.equal(dsPeak.offPeak, false);
+  assert.deepEqual(dsPeak.offPeakRate, { in: 0.15, cache: 0.003, out: 0.6 });
+  assert.deepEqual(dsPeak.peakRate, { in: 0.3, cache: 0.006, out: 1.2 });
+  assert.equal(dsPeak.in, 0.3);
+  const dsOff = registry.resolveModelPricing('deepseek-v4-flash', { timestampMs: NOW });
+  assert.equal(dsOff.offPeak, true);
+  assert.equal(dsOff.in, 0.15);
+  assert.equal(dsOff.out, 0.6);
+
+  // $0 entries are ignored: opencode/$0 never shadows canonical DeepSeek baseline.
+  const dsBaseline = registry.resolveModelPricing('opencode/deepseek-v4.1-flash-free', {
+    timestampMs: NOW,
+  });
+  assert.equal(dsBaseline.source, 'baseline');
+  assert.equal(dsBaseline.in, 0.15);
+  assert.ok(registry.estimateCallCost({
+    model: 'deepseek-v4.1-flash-free',
+    inTok: 1000,
+    outTok: 100,
+    timestampMs: NOW,
+  }).costUsd > 0);
+
+  // Unknown models use approx fallback.
+  const unknown = registry.resolveModelPricing('totally-unknown-x', { timestampMs: NOW });
+  assert.equal(unknown.source, 'fallback');
+  assert.equal(unknown.approx, true);
+  assert.equal(unknown.in, 1.0);
+  assert.equal(unknown.cache, 0.1);
+  assert.equal(unknown.out, 4.0);
+
+  // Cache persisted atomically.
+  const cachePath = path.join(dataDir, 'pricing-registry-cache.json');
+  assert.ok(fs.existsSync(cachePath));
+  const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+  assert.equal(cached.source, 'models.dev');
+  assert.ok(cached.models['gpt-6.3-astra']);
+  assert.equal(cached.models['free-openai-model'], undefined);
+  assert.equal(cached.models['deepseek-v4.1-flash-free'], undefined);
+
+  // Offline registry reloads the persisted cache and keeps working without network.
+  const offlineRegistry = createPricingRegistry({
+    dataDir,
+    nowFn: () => NOW,
+    fetchFn: async () => {
+      throw new Error('network offline');
+    },
+    disableAutoSync: true,
+  });
+  const cachedGpt = offlineRegistry.resolveModelPricing('gpt-6.3-astra', { timestampMs: NOW });
+  assert.equal(cachedGpt.source, 'models.dev');
+  assert.equal(cachedGpt.in, 9);
+  assert.equal(cachedGpt.out, 45);
+
+  const offlineRefresh = await offlineRegistry.refresh({ force: true, nowMs: NOW });
+  assert.equal(offlineRefresh.ok, true);
+  assert.equal(offlineRefresh.modelsUpdated, false);
+  assert.equal(offlineRegistry.resolveModelPricing('gpt-6.3-astra', { timestampMs: NOW }).in, 9);
+
+  // Local overrides beat models.dev and baseline.
+  fs.writeFileSync(
+    path.join(dataDir, 'pricing-overrides.json'),
+    JSON.stringify({
+      models: {
+        'gpt-6.3-astra': { in: 3, cache: 0.3, out: 30, provider: 'custom', displayName: 'Custom Astra' },
+      },
+    }),
+  );
+  const override = registry.resolveModelPricing('gpt-6.3-astra', { timestampMs: NOW });
+  assert.equal(override.source, 'override');
+  assert.equal(override.in, 3);
+  assert.equal(override.cache, 0.3);
+  assert.equal(override.out, 30);
+  assert.equal(override.displayName, 'Custom Astra');
+});
+
+test('new registry with failing fetch never throws and keeps baseline pricing', async (t) => {
+  const dataDir = makeTempDir(t);
+  let attempts = 0;
+  const registry = createPricingRegistry({
+    dataDir,
+    nowFn: () => NOW,
+    fetchFn: async () => {
+      attempts += 1;
+      throw new Error('offline proxy');
+    },
+    disableAutoSync: true,
+  });
+  const res = await registry.refresh({ force: true, nowMs: NOW });
+  assert.equal(res.ok, true);
+  assert.equal(res.modelsUpdated, false);
+  assert.equal(res.holidaysUpdated, false);
+  assert.ok(attempts > 0);
+  const gpt = registry.resolveModelPricing('gpt-6.3-astra', { timestampMs: NOW });
+  assert.equal(gpt.source, 'baseline');
+  assert.equal(gpt.in, 8);
+  assert.equal(fs.existsSync(path.join(dataDir, 'pricing-registry-cache.json')), false);
+});
+
+/* ------------------------------------------------------------------ */
+/* Dynamic multi-year holiday-cn sync, fallback mirror, cache/offline  */
+/* ------------------------------------------------------------------ */
+
+test('dynamic holiday sync fetches current+next year, falls back to raw mirror, persists cache and works offline', async (t) => {
+  const dataDir = makeTempDir(t);
+  const urls = [];
+  const fetchFn = async (url) => {
+    const u = String(url);
+    urls.push(u);
+    if (u === MODELS_DEV_API_URL) return jsonResponse({});
+    if (u === CN_HOLIDAY_URLS(2026)[0]) {
+      return jsonResponse({
+        year: 2026,
+        days: [
+          { name: '临时假', date: '2026-12-15', isOffDay: true },
+          { name: '调休', date: '2026-12-20', isOffDay: false },
+        ],
+      });
+    }
+    if (u === CN_HOLIDAY_URLS(2027)[0]) {
+      return jsonResponse({ error: 'mirror down' }, 502);
+    }
+    if (u === CN_HOLIDAY_URLS(2027)[1]) {
+      return jsonResponse({
+        year: 2027,
+        days: [{ name: '年末假', date: '2027-12-31', isOffDay: true }],
+      });
+    }
+    return jsonResponse({}, 404);
+  };
+
+  const registry = createPricingRegistry({
+    dataDir,
+    nowFn: () => NOW,
+    fetchFn,
+    disableAutoSync: true,
+  });
+  const res = await registry.refresh({ force: true, nowMs: NOW });
+  assert.equal(res.ok, true);
+  assert.equal(res.holidaysUpdated, true);
+
+  assert.ok(urls.includes(CN_HOLIDAY_URLS(2026)[0]));
+  assert.ok(urls.includes(CN_HOLIDAY_URLS(2027)[0]), 'tries jsdelivr first for 2027');
+  assert.ok(urls.includes(CN_HOLIDAY_URLS(2027)[1]), 'falls back to raw github mirror for 2027');
+
+  const customHoliday = registry.getDeepSeekStatus(Date.parse('2026-12-15T02:00:00.000Z'));
+  assert.equal(customHoliday.offPeak, true);
+  assert.equal(customHoliday.reason, 'holiday');
+  assert.equal(customHoliday.holidayName, '临时假');
+
+  const nextYearHoliday = registry.getDeepSeekStatus(Date.parse('2027-12-31T02:00:00.000Z'));
+  assert.equal(nextYearHoliday.offPeak, true);
+  assert.equal(nextYearHoliday.reason, 'holiday');
+  assert.equal(nextYearHoliday.holidayName, '年末假');
+
+  const snapshot = registry.getCatalogSnapshot({ nowMs: NOW });
+  assert.ok(snapshot.holidayYears.includes(2026));
+  assert.ok(snapshot.holidayYears.includes(2027));
+  assert.equal(snapshot.deepseekStatus.offPeak, true);
+
+  const holidaysCachePath = path.join(dataDir, 'cn-holidays-cache.json');
+  assert.ok(fs.existsSync(holidaysCachePath));
+  const cached = JSON.parse(fs.readFileSync(holidaysCachePath, 'utf8'));
+  assert.ok(Array.isArray(cached.years['2026']));
+  assert.ok(Array.isArray(cached.years['2027']));
+
+  // Persisted multi-year cache works offline in a fresh registry.
+  const offlineRegistry = createPricingRegistry({
+    dataDir,
+    nowFn: () => NOW,
+    fetchFn: async () => {
+      throw new Error('offline');
+    },
+    disableAutoSync: true,
+  });
+  const persisted = offlineRegistry.getDeepSeekStatus(Date.parse('2027-12-31T02:00:00.000Z'));
+  assert.equal(persisted.offPeak, true);
+  assert.equal(persisted.holidayName, '年末假');
+
+  // Fresh offline registry still has embedded 2026/2027 snapshots.
+  const freshOffline = createPricingRegistry({
+    dataDir: makeTempDir(t),
+    nowFn: () => NOW,
+    fetchFn: async () => {
+      throw new Error('offline');
+    },
+    disableAutoSync: true,
+  });
+  const builtinHoliday = freshOffline.getDeepSeekStatus(Date.parse('2026-10-01T02:00:00.000Z'));
+  assert.equal(builtinHoliday.offPeak, true);
+  assert.equal(builtinHoliday.reason, 'holiday');
+  assert.equal(builtinHoliday.holidayName, '国庆节');
+});
+
+/* ------------------------------------------------------------------ */
+/* Catalog snapshot + standalone helpers                               */
+/* ------------------------------------------------------------------ */
+
+test('getCatalogSnapshot returns required shape with activeModels and allModels metadata', async (t) => {
+  const dataDir = makeTempDir(t);
+  const registry = createPricingRegistry({ dataDir, nowFn: () => NOW, disableAutoSync: true });
+  const snapshot = registry.getCatalogSnapshot({
+    activeModels: [
+      { id: 'gpt-6.3-astra', platform: 'GPT' },
+      { id: 'deepseek-v4.1-flash-free', platform: 'OPC · Zen' },
+      'gemini-4-neon',
+    ],
+    nowMs: NOW,
+  });
+
+  for (const key of [
+    'ok',
+    'syncedAt',
+    'source',
+    'stale',
+    'holidaySyncedAt',
+    'holidayYears',
+    'deepseekStatus',
+    'activeModels',
+    'allModels',
+  ]) {
+    assert.ok(key in snapshot, `snapshot should include ${key}`);
+  }
+  assert.equal(snapshot.ok, true);
+  assert.equal(snapshot.source, 'baseline');
+  assert.equal(snapshot.stale, true);
+  assert.ok(Array.isArray(snapshot.allModels));
+  assert.ok(snapshot.allModels.some((m) => m.canonicalId === 'gpt-6.3-astra'));
+
+  assert.equal(snapshot.activeModels.length, 3);
+  const byId = new Map(snapshot.activeModels.map((m) => [m.canonicalId, m]));
+  const gpt = byId.get('gpt-6.3-astra');
+  assert.equal(gpt.id, 'gpt-6.3-astra');
+  assert.equal(gpt.displayName, 'GPT-6.3 Astra');
+  assert.equal(gpt.provider, 'openai');
+  assert.equal(gpt.platform, 'GPT');
+  assert.equal(gpt.in, 8);
+  assert.equal(gpt.cache, 0.4);
+  assert.equal(gpt.cacheWrite, 10);
+  assert.equal(gpt.out, 40);
+  assert.equal(gpt.supportsOffPeak, false);
+  assert.equal(gpt.peakRate, null);
+  assert.equal(gpt.offPeakRate, null);
+  assert.equal(gpt.longContextThreshold, 272000);
+  assert.deepEqual(gpt.longContextRate, { in: 16, cache: 0.8, cacheWrite: 20, out: 60 });
+  assert.equal(gpt.approx, false);
+  assert.equal(gpt.source, 'baseline');
+
+  const ds = byId.get('deepseek-v4.1-flash');
+  assert.equal(ds.platform, 'OPC · Zen');
+  assert.equal(ds.supportsOffPeak, true);
+  assert.deepEqual(ds.peakRate, { in: 0.3, cache: 0.006, out: 1.2 });
+  assert.deepEqual(ds.offPeakRate, { in: 0.15, cache: 0.003, out: 0.6 });
+  // NOW is Beijing 20:00, so effective catalog rate reflects off-peak.
+  assert.equal(ds.in, 0.15);
+  assert.equal(ds.out, 0.6);
+});
+
+test('standalone helpers work without a registry instance', () => {
+  assert.equal(normalizePricingModelId('openai/gpt-6.2-sol'), 'gpt-6.2-sol');
+  assert.ok(getDefaultPricingRegistry());
+  const resolved = resolveModelPricing('gpt-6.2-sol', { timestampMs: NOW });
+  assert.equal(resolved.in, 2);
+  assert.equal(resolved.source, 'baseline');
+  const cost = estimateCallCost({
+    model: 'gpt-6.2-sol',
+    inTok: 1_000_000,
+    outTok: 1_000_000,
+    timestampMs: NOW,
+  });
+  // 1M context > 272k threshold -> long-context rate 4 / 15.
+  assert.equal(cost.longContextApplied, true);
+  assert.equal(cost.costUsd, 19);
+  assert.equal(cost.pricingSource, 'baseline');
+});

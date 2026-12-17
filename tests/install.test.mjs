@@ -28,6 +28,11 @@ const NOW = Date.parse('2026-07-01T08:00:00.000Z');
 const HOUR = 3600 * 1000;
 const TEST_SECRET = 'oc_sk_test_install_verify_secret_987654';
 
+test('REQUIRED_LIB_FILES includes pricing.mjs and ignored-records.mjs', () => {
+  assert.ok(REQUIRED_LIB_FILES.includes('pricing.mjs'));
+  assert.ok(REQUIRED_LIB_FILES.includes('ignored-records.mjs'));
+});
+
 function createIsolatedEnv(t, { withChuanban = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qh-install-'));
   const homeDir = path.join(root, 'home');

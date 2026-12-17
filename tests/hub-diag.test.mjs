@@ -273,9 +273,9 @@ test('normalizeDiagScope accepts only all/gpt/opc', () => {
 
 test('resolveDiagModelPricing covers GPT, o3/o4, DeepSeek, fallback', () => {
   assert.deepEqual(resolveDiagModelPricing('gpt-6.3-astra', 'GPT'), {
-    in: 1.25,
-    cache: 0.125,
-    out: 10,
+    in: 8,
+    cache: 0.4,
+    out: 40,
     approx: false,
   });
   assert.deepEqual(resolveDiagModelPricing('gpt-5.2', 'GPT'), {
@@ -290,19 +290,26 @@ test('resolveDiagModelPricing covers GPT, o3/o4, DeepSeek, fallback', () => {
     out: 8,
     approx: false,
   });
-  assert.deepEqual(resolveDiagModelPricing('deepseek-v4.1-flash', 'OPC · Go'), {
-    in: 0.27,
-    cache: 0.07,
-    out: 1.1,
+  const peakTs = Date.parse('2026-12-15T02:00:00.000Z'); // Beijing 10:00 weekday peak
+  assert.deepEqual(resolveDiagModelPricing('deepseek-v4.1-flash', 'OPC · Go', { timestampMs: peakTs }), {
+    in: 0.3,
+    cache: 0.006,
+    out: 1.2,
     approx: false,
   });
   assert.deepEqual(resolveDiagModelPricing('claude-sonnet-5', 'Claude'), {
-    in: 1.0,
-    cache: 0.1,
-    out: 4.0,
-    approx: true,
+    in: 2,
+    cache: 0.2,
+    out: 10,
+    approx: false,
   });
   assert.deepEqual(resolveDiagModelPricing('gemini-4-neon', 'Gemini'), {
+    in: 3,
+    cache: 0.15,
+    out: 15,
+    approx: false,
+  });
+  assert.deepEqual(resolveDiagModelPricing('totally-unknown-model', 'GPT'), {
     in: 1.0,
     cache: 0.1,
     out: 4.0,
@@ -317,13 +324,16 @@ test('estimateDiagCallCost and estimateCacheWasteUsd match 1:1 math', () => {
     outTok: 1_000_000,
     model: 'gpt-6.3-astra',
     pool: 'GPT',
+    timestampMs: NOW_SEC * 1000,
   });
-  assert.equal(cost.inCostUsd, 1.25);
-  assert.equal(cost.cacheCostUsd, 0.125);
-  assert.equal(cost.outCostUsd, 10);
-  assert.equal(cost.costUsd, 11.375);
+  // inTok + cacheRead = 2M > 272k long-context threshold -> 16 / 0.8 / 60
+  assert.equal(cost.longContextApplied, true);
+  assert.equal(cost.inCostUsd, 16);
+  assert.equal(cost.cacheCostUsd, 0.8);
+  assert.equal(cost.outCostUsd, 60);
+  assert.equal(cost.costUsd, 76.8);
 
-  assert.equal(estimateCacheWasteUsd(1_000_000, cost.rate), 1.125);
+  assert.equal(estimateCacheWasteUsd(1_000_000, cost.rate), 15.2);
   assert.equal(estimateCacheWasteUsd(0, cost.rate), 0);
   assert.equal(estimateCacheWasteUsd(-1, cost.rate), 0);
 });
@@ -411,7 +421,7 @@ test('analyzeConversationCalls detects cache_drop with lostCacheTok/wasteUsd/adv
   assert.equal(drop.dropHintCode, 'partial_invalidation');
   assert.equal(drop.prevCacheRate, 0.95);
   assert.equal(drop.lostCacheTok, 19000);
-  assert.ok(Math.abs(drop.wasteUsd - 0.021375) < 1e-9);
+  assert.ok(Math.abs(drop.wasteUsd - 0.1444) < 1e-9);
   assert.match(drop.adviceZh, /部分缓存前缀失效/);
   assert.equal(drop.deltaSec, 60);
 });
@@ -468,12 +478,13 @@ test('analyzeConversationCalls handles compaction calls and post_compaction mark
   assert.match(analyzed[1].adviceZh, /预期重置/);
 });
 
-test('analyzeConversationCalls honors explicit per-call costUsd (OpenCode billing)', () => {
+test('analyzeConversationCalls always prices via official API rates, ignoring channel-reported costUsd', () => {
   const analyzed = analyzeConversationCalls([
     makeCall({ stepIdx: 0, ts: NOW_SEC - 60, inTok: 400, cacheRead: 800, outTok: 80, costUsd: 0.02, reqId: 'a' }),
   ]);
-  assert.equal(analyzed[0].costUsd, 0.02);
-  assert.equal(analyzed[0].inCostUsd + analyzed[0].cacheCostUsd + analyzed[0].outCostUsd, 0.02);
+  // gpt-6.3-astra: 400*8/1e6 + 800*0.4/1e6 + 80*40/1e6 = 0.00672
+  assert.equal(analyzed[0].costUsd, 0.00672);
+  assert.equal(analyzed[0].inCostUsd + analyzed[0].cacheCostUsd + analyzed[0].outCostUsd, 0.00672);
 });
 
 test('queryHubDiagnostics collects GPT Codex + OPC SQLite (zero MiniMax), builds scoped cards, pins cycles, and merges AGY cleanly', async (t) => {
@@ -1025,7 +1036,9 @@ test('queryHubDiagnostics merges full AGY summary/facets beyond 200 items, pagin
 
   assert.equal(fxCalls, 1, 'FX should be cached across consecutive queries');
   assert.equal(resAll.summary.totalCalls, 2529);
-  assert.ok(Math.abs(resAll.summary.totalCostUsd - 186.350295) < 1e-6);
+  // Upstream AGY summary totalCostUsd (186.0) + official-priced local calls:
+  // codex gpt-6.3-astra 0.012 + opc-go off-peak 0.000216 + opc-zen off-peak 0.0001095
+  assert.ok(Math.abs(resAll.summary.totalCostUsd - 186.0123255) < 1e-6);
   assert.equal(resAll.summary.bySource.desktop, 2496);
   assert.equal(resAll.summary.bySource.cli, 30);
   assert.equal(resAll.summary.bySource.codex, 1);
@@ -1149,7 +1162,8 @@ test('cache writes contribute to context, throughput and estimated call spend', 
   }
   assert.equal(estimateDiagCallCost(call).inCostUsd, 0.005);
   const [billed] = analyzeConversationCalls([{ ...call, costUsd: 0.5 }]);
-  assert.ok(Math.abs(billed.inCostUsd - 0.5 * item.inCostUsd / item.costUsd) < 1e-12);
+  assert.equal(billed.costUsd, item.costUsd);
+  assert.equal(billed.inCostUsd, item.inCostUsd);
 });
 
 test('diagnostics weight local and upstream cache rates by input context including cache writes', async (t) => {
@@ -1373,4 +1387,60 @@ test('round-2 diag fixes: oc_sk_/opencodeGoApiKey redaction, respTok split, null
   });
   assert.equal(splitRes.items[0].thinkTok, 10);
   assert.equal(splitRes.items[0].respTok, 30);
+});
+
+test('queryHubDiagnostics filters ignored record ids, exposes ignoredRecords, and attaches pricing metadata', async (t) => {
+  const root = makeTmpRoot(t);
+  const codexDir = path.join(root, 'codex');
+  const sessions = path.join(codexDir, 'sessions');
+  fs.mkdirSync(sessions, { recursive: true });
+  const t1 = new Date(NOW - 1000).toISOString();
+  const t2 = new Date(NOW - 500).toISOString();
+  fs.writeFileSync(path.join(sessions, 'ign.jsonl'), jsonl([
+    { timestamp: t1, type: 'session_meta', payload: { id: 'ign-1', cwd: 'C:\\repo\\ign' } },
+    { timestamp: t1, type: 'token_usage_record', payload: { model: 'gpt-6.3-astra', usage: { input_tokens: 1000, output_tokens: 100 } } },
+    { timestamp: t2, type: 'token_usage_record', payload: { model: 'gpt-6.3-astra', usage: { input_tokens: 2000, output_tokens: 200 } } },
+  ]));
+  fs.writeFileSync(path.join(sessions, 'ds.jsonl'), jsonl([
+    { timestamp: t1, type: 'session_meta', payload: { id: 'ds-1', cwd: 'C:\\repo\\ds' } },
+    { timestamp: t1, type: 'token_usage_record', payload: { model: 'deepseek-v4.1-flash-free', usage: { input_tokens: 1000, cache_read_input_tokens: 4000, output_tokens: 200 } } },
+  ]));
+
+  const ignoredRecords = [
+    { id: 'ign-1:1', model: 'gpt-6.3-astra', platform: 'GPT', note: 'noise', ignoredAt: new Date(NOW).toISOString() },
+  ];
+  const response = await queryHubDiagnostics({
+    scope: 'gpt',
+    rangePreset: '1h',
+    codexDir,
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: path.join(root, 'missing.db'),
+    nowMs: NOW,
+    ignoredIds: new Set(['ign-1:1']),
+    ignoredRecords,
+  });
+
+  assert.equal(response.summary.totalCalls, 2);
+  assert.equal(response.items.some((it) => it.reqId === 'ign-1:1'), false);
+  assert.deepEqual(
+    response.items.map((it) => it.reqId).sort(),
+    ['ds-1:0', 'ign-1:0'],
+  );
+  assert.deepEqual(response.ignoredRecords, ignoredRecords);
+
+  const gptItem = response.items.find((it) => it.reqId === 'ign-1:0');
+  assert.equal(gptItem.pricingSource, 'baseline');
+  assert.equal(gptItem.pricingPeriod, null);
+  assert.equal(gptItem.offPeak, false);
+  assert.equal(gptItem.longContextApplied, false);
+  assert.deepEqual(gptItem.rate, { in: 8, cache: 0.4, out: 40 });
+
+  const dsItem = response.items.find((it) => it.reqId === 'ds-1:0');
+  assert.equal(dsItem.pricingSource, 'baseline');
+  assert.equal(dsItem.pricingPeriod, 'off_peak');
+  assert.equal(dsItem.offPeak, true);
+  assert.equal(dsItem.offPeakReason, 'off_peak_hour');
+  assert.deepEqual(dsItem.rate, { in: 0.15, cache: 0.003, out: 0.6 });
+  // Official value replaces channel-reported $0/$stale costs.
+  assert.ok(dsItem.costUsd > 0);
 });

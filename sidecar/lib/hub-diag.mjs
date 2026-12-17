@@ -3,6 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import {
+  estimateCallCost,
+  getDefaultPricingRegistry,
+  resolveModelPricing,
+} from './pricing.mjs';
+
 /**
  * Quota Hub diagnostics & quota-pace engine for Tab 1 (`额度与诊断`).
  *
@@ -28,7 +34,7 @@ const DEFAULT_OPENCODE_DB_PATH = path.join(
   'opencode.db',
 );
 const CODEX_INDEX_FILE = 'diag-index-codex.json';
-const CODEX_INDEX_VERSION = 2;
+const CODEX_INDEX_VERSION = 3;
 const MAX_CODEX_SCAN_DEPTH = 8;
 
 function num(value) {
@@ -488,40 +494,69 @@ export function classifyDropAdvice(item, en = false) {
 /* Pricing & context windows                                           */
 /* ------------------------------------------------------------------ */
 
-const DIAG_PRICING_TABLE = [
-  { pattern: /^gpt-6/i, in: 1.25, cache: 0.125, out: 10 },
-  { pattern: /^gpt-5/i, in: 1.25, cache: 0.125, out: 10 },
-  { pattern: /^(o3|o4)(\b|-|$)/i, in: 2, cache: 0.5, out: 8 },
-  { pattern: /^deepseek/i, in: 0.27, cache: 0.07, out: 1.1 },
-];
-
-const DIAG_DEFAULT_PRICING = { in: 1.0, cache: 0.1, out: 4.0 };
-
-export function resolveDiagModelPricing(modelName, poolName = '') {
-  const s = String(modelName || '').trim().toLowerCase();
-  for (const entry of DIAG_PRICING_TABLE) {
-    if (entry.pattern.test(s)) {
-      const { pattern, ...rate } = entry;
-      return { ...rate, approx: false };
-    }
-  }
-  void poolName;
-  return { ...DIAG_DEFAULT_PRICING, approx: true };
+export function resolveDiagModelPricing(modelName, poolName = '', options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const registry = opts.pricingRegistry || opts.registry || getDefaultPricingRegistry();
+  const resolved = resolveModelPricing(modelName, {
+    ...opts,
+    pool: poolName,
+    registry,
+  });
+  return {
+    in: resolved.in,
+    cache: resolved.cache,
+    out: resolved.out,
+    approx: Boolean(resolved.approx),
+  };
 }
 
-export function estimateDiagCallCost({ inTok = 0, cacheRead = 0, cacheWrite = 0, outTok = 0, model = '', pool = '' } = {}) {
-  const rate = resolveDiagModelPricing(model, pool);
-  const writeRate = rate.cacheWrite ?? rate.in;
-  const inCostUsd = (nonNeg(inTok) / 1e6) * rate.in + (nonNeg(cacheWrite) / 1e6) * writeRate;
-  const cacheCostUsd = (nonNeg(cacheRead) / 1e6) * rate.cache;
-  const outCostUsd = (nonNeg(outTok) / 1e6) * rate.out;
+export function estimateDiagCallCost({
+  inTok = 0,
+  cacheRead = 0,
+  cacheWrite = 0,
+  outTok = 0,
+  model = '',
+  pool = '',
+  timestampMs,
+  contextTokens,
+  pricingRegistry,
+  registry,
+  holidayMap,
+  recordTs,
+} = {}) {
+  const reg = pricingRegistry || registry || getDefaultPricingRegistry();
+  const tsMs = Number.isFinite(Number(timestampMs))
+    ? Number(timestampMs)
+    : Number.isFinite(Number(recordTs)) && Number(recordTs) > 0
+      ? Number(recordTs) * 1000
+      : undefined;
+  const est = estimateCallCost({
+    inTok,
+    cacheRead,
+    cacheWrite,
+    outTok,
+    model,
+    pool,
+    timestampMs: tsMs,
+    contextTokens,
+    registry: reg,
+    holidayMap,
+  });
   return {
-    inCostUsd,
-    cacheCostUsd,
-    outCostUsd,
-    costUsd: inCostUsd + cacheCostUsd + outCostUsd,
-    approx: Boolean(rate.approx),
-    rate,
+    inCostUsd: est.inCostUsd,
+    cacheCostUsd: est.cacheCostUsd,
+    outCostUsd: est.outCostUsd,
+    costUsd: est.costUsd,
+    approx: Boolean(est.approx),
+    rate: { in: est.rate.in, cache: est.rate.cache, out: est.rate.out },
+    pricingSource: est.pricingSource,
+    pricingPeriod: est.pricingPeriod,
+    offPeak: Boolean(est.offPeak),
+    offPeakReason: est.offPeakReason ?? null,
+    holidayName: est.holidayName ?? null,
+    longContextApplied: Boolean(est.longContextApplied),
+    canonicalModel: est.resolved?.canonicalId || '',
+    cacheWriteRate: est.resolved?.cacheWrite ?? est.rate.in,
   };
 }
 
@@ -562,38 +597,34 @@ export function getDiagModelContextWindow(modelName, poolName = '', sessionMeta 
 /* Per-request diagnostics (ported from diagnostics.mjs)               */
 /* ------------------------------------------------------------------ */
 
-function computeCallCost(call) {
-  const est = estimateDiagCallCost({
+function computeCallCost(call, pricingOptions = {}) {
+  // Always value calls with the unified official API pricing engine, ignoring
+  // channel-reported `$0` free-tier costs and stale OpenCode DB cost fields.
+  const tsSec = Number(call?.ts);
+  return estimateDiagCallCost({
     inTok: call.inTok,
     cacheRead: call.cacheRead,
     cacheWrite: call.cacheWrite,
     outTok: call.outTok,
     model: call.model,
     pool: call.pool,
+    timestampMs: Number.isFinite(tsSec) && tsSec > 0 ? tsSec * 1000 : undefined,
+    contextTokens:
+      nonNeg(call.inTok) + nonNeg(call.cacheRead) + nonNeg(call.cacheWrite),
+    pricingRegistry: pricingOptions.pricingRegistry || pricingOptions.registry,
+    holidayMap: pricingOptions.holidayMap,
   });
-  const provided = Number(call.costUsd);
-  if (Number.isFinite(provided) && provided > 0) {
-    if (est.costUsd > 0) {
-      const factor = provided / est.costUsd;
-      return {
-        inCostUsd: est.inCostUsd * factor,
-        cacheCostUsd: est.cacheCostUsd * factor,
-        outCostUsd: est.outCostUsd * factor,
-        costUsd: provided,
-        approx: false,
-        rate: est.rate,
-      };
-    }
-    return {
-      inCostUsd: provided,
-      cacheCostUsd: 0,
-      outCostUsd: 0,
-      costUsd: provided,
-      approx: false,
-      rate: est.rate,
-    };
-  }
-  return est;
+}
+
+function toPricingItemFields(cost) {
+  return {
+    pricingSource: cost.pricingSource || null,
+    pricingPeriod: cost.pricingPeriod ?? null,
+    offPeak: Boolean(cost.offPeak),
+    offPeakReason: cost.offPeakReason ?? null,
+    holidayName: cost.holidayName ?? null,
+    longContextApplied: Boolean(cost.longContextApplied),
+  };
 }
 
 /**
@@ -604,8 +635,12 @@ function computeCallCost(call) {
 export function analyzeConversationCalls(
   resolvedCalls = [],
   compactionMarkers = [],
-  { thresholds = DEFAULT_DIAG_THRESHOLDS } = {},
+  { thresholds = DEFAULT_DIAG_THRESHOLDS, pricingRegistry, registry, holidayMap } = {},
 ) {
+  const pricingOptions = {
+    pricingRegistry: pricingRegistry || registry,
+    holidayMap,
+  };
   const maxIntervalSec = Number(thresholds?.maxIntervalSec ?? 300);
   const minContextTok = Number(thresholds?.minContextTok ?? 16000);
   const minCacheRate = Number(thresholds?.minCacheRate ?? 0.5);
@@ -666,7 +701,7 @@ export function analyzeConversationCalls(
     const ctxTok = inTok + cacheRead + cacheWrite;
     const totalTok = ctxTok + outTok;
     const cacheRate = ctxTok > 0 ? cacheRead / ctxTok : null;
-    const cost = computeCallCost({ ...c, inTok, cacheRead, cacheWrite, outTok });
+    const cost = computeCallCost({ ...c, inTok, cacheRead, cacheWrite, outTok, ts: c.ts }, pricingOptions);
     const ctxLimitTok = getDiagModelContextWindow(c.model, c.pool, c.sessionMeta || null);
     const ctxUtilPct = ctxLimitTok ? Math.round((ctxTok / ctxLimitTok) * 1000) / 10 : null;
 
@@ -706,6 +741,7 @@ export function analyzeConversationCalls(
         costUsd: cost.costUsd,
         approxCost: cost.approx,
         rate: cost.rate,
+        ...toPricingItemFields(cost),
       };
       item.adviceZh = classifyDropAdvice(item, false);
       analyzed.push(item);
@@ -807,6 +843,7 @@ export function analyzeConversationCalls(
       costUsd: cost.costUsd,
       approxCost: cost.approx,
       rate: cost.rate,
+      ...toPricingItemFields(cost),
     };
     item.adviceZh = classifyDropAdvice(item, false);
     analyzed.push(item);
@@ -1257,7 +1294,6 @@ function parseCodexDiagFile(filePath, fallbackMtimeMs) {
       projectName,
       projectKey,
     };
-    if (entry.costRaw > 0) call.costUsd = entry.costRaw;
     resolvedCalls.push(call);
   }
 
@@ -1327,7 +1363,51 @@ function writeCodexDiagIndex(cachePath, dataDir, payload) {
  *
  * @returns {Array<Record<string, any>>} conversation objects
  */
-export function collectCodexDiagConversations({ codexDir, dataDir, nowMs } = {}) {
+function normalizeIgnoredIdSet(ignoredIds) {
+  if (ignoredIds instanceof Set) {
+    const out = new Set();
+    for (const id of ignoredIds) {
+      if (typeof id === 'string' && id.trim()) out.add(id.trim());
+    }
+    return out;
+  }
+  if (Array.isArray(ignoredIds)) {
+    const out = new Set();
+    for (const item of ignoredIds) {
+      if (typeof item === 'string' && item.trim()) out.add(item.trim());
+      else if (item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim()) {
+        out.add(item.id.trim());
+      }
+    }
+    return out;
+  }
+  return new Set();
+}
+
+function filterConversationsByIgnored(conversations, ignoredIds) {
+  const ignored = normalizeIgnoredIdSet(ignoredIds);
+  if (!ignored.size || !Array.isArray(conversations)) return conversations;
+  const out = [];
+  for (const conv of conversations) {
+    if (!conv || typeof conv !== 'object') continue;
+    const calls = Array.isArray(conv.resolvedCalls) ? conv.resolvedCalls : [];
+    const keptCalls = calls.filter((call) => {
+      const id = call && call.reqId !== undefined && call.reqId !== null ? String(call.reqId) : '';
+      return !(id && ignored.has(id));
+    });
+    if (keptCalls.length === calls.length) {
+      out.push(conv);
+      continue;
+    }
+    if (keptCalls.length === 0 && !(Array.isArray(conv.compactionMarkers) && conv.compactionMarkers.length)) {
+      continue;
+    }
+    out.push({ ...conv, resolvedCalls: keptCalls });
+  }
+  return out;
+}
+
+export function collectCodexDiagConversations({ codexDir, dataDir, nowMs, ignoredIds } = {}) {
   const dir = codexDir || DEFAULT_CODEX_DIR;
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
   const sessionsDir = path.join(dir, 'sessions');
@@ -1381,7 +1461,7 @@ export function collectCodexDiagConversations({ codexDir, dataDir, nowMs } = {})
     });
   }
 
-  return conversations;
+  return filterConversationsByIgnored(conversations, ignoredIds);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1599,8 +1679,7 @@ function buildOpenCodeDiagCall({ d, row, sessionModel, cls, ts, stepIdx }) {
       ? Math.round((completedMs - createdMs) / 1000)
       : 0;
 
-  const rawCost = nonNeg(firstDefined(d.cost, d.costUsd, d.cost_usd));
-  const call = {
+  return {
     kind: 'regular',
     stepIdx,
     gIdx: stepIdx,
@@ -1616,8 +1695,6 @@ function buildOpenCodeDiagCall({ d, row, sessionModel, cls, ts, stepIdx }) {
     respTok: tokens.output,
     thinkTok: tokens.reasoning,
   };
-  if (rawCost > 0) call.costUsd = rawCost;
-  return call;
 }
 
 function readOpenCodeDiagConversations(DatabaseSyncCtor, dbPath, nowMs) {
@@ -1809,13 +1886,18 @@ function getSqliteFilesSig(dbPath) {
   return parts.join('|');
 }
 
-export async function collectOpenCodeDiagConversations({ openCodeDbPath, nowMs, force = false } = {}) {
+export async function collectOpenCodeDiagConversations({
+  openCodeDbPath,
+  nowMs,
+  force = false,
+  ignoredIds,
+} = {}) {
   const dbPath = openCodeDbPath || DEFAULT_OPENCODE_DB_PATH;
   if (!dbPath || !fs.existsSync(dbPath)) return [];
   const sig = getSqliteFilesSig(dbPath);
   const cached = openCodeDiagCache.get(dbPath);
   if (!force && cached && cached.sig === sig) {
-    return cached.conversations;
+    return filterConversationsByIgnored(cached.conversations, ignoredIds);
   }
   const DatabaseSyncCtor = await loadDatabaseSync();
   if (!DatabaseSyncCtor) return [];
@@ -1826,7 +1908,7 @@ export async function collectOpenCodeDiagConversations({ openCodeDbPath, nowMs, 
       Number.isFinite(nowMs) ? nowMs : Date.now(),
     );
     openCodeDiagCache.set(dbPath, { sig, conversations });
-    return conversations;
+    return filterConversationsByIgnored(conversations, ignoredIds);
   } catch {
     return [];
   }
@@ -1863,6 +1945,13 @@ function mapAgyDiagItem(item) {
     sourceLabel:
       item.source === 'cli' ? 'AGY CLI' : item.source === 'wsl' ? 'AGY WSL2' : 'AGY 桌面',
     adviceZh: item.adviceZh || classifyDropAdvice(item, false),
+    pricingSource: item.pricingSource || 'agy_upstream',
+    pricingPeriod: item.pricingPeriod ?? null,
+    offPeak: Boolean(item.offPeak),
+    offPeakReason: item.offPeakReason ?? null,
+    holidayName: item.holidayName ?? null,
+    longContextApplied: Boolean(item.longContextApplied),
+    rate: item.rate || null,
   };
 }
 
@@ -1936,7 +2025,7 @@ export function buildQuotaSourceBadge({ scope = 'all', agyOverview = null } = {}
   };
 }
 
-async function resolveAgyFx(embedManager, { force = false, nowMs = Date.now() } = {}) {
+export async function resolveAgyFx(embedManager, { force = false, nowMs = Date.now() } = {}) {
   const cached = agyFxCache.get(embedManager);
   if (!force && cached && nowMs - cached.atMs < FX_CACHE_TTL_MS) {
     return cached.fx;
@@ -2578,13 +2667,15 @@ function hasOpenCodeDb(openCodeDbPath) {
   }
 }
 
-function buildConversationEvents(conversations, thresholds) {
+function buildConversationEvents(conversations, thresholds, pricingOptions = {}) {
   const events = [];
   const seen = new Set();
   for (const conv of conversations) {
     if (!conv || typeof conv !== 'object') continue;
     const analyzed = analyzeConversationCalls(conv.resolvedCalls || [], conv.compactionMarkers || [], {
       thresholds,
+      pricingRegistry: pricingOptions.pricingRegistry,
+      holidayMap: pricingOptions.holidayMap,
     });
     for (const item of analyzed) {
       const ev = toDiagEvent(item, conv);
@@ -2766,6 +2857,14 @@ export async function queryHubDiagnostics(options = {}) {
   const thresholds = opts.thresholds && typeof opts.thresholds === 'object'
     ? { ...DEFAULT_DIAG_THRESHOLDS, ...opts.thresholds }
     : DEFAULT_DIAG_THRESHOLDS;
+  const pricingRegistry = opts.pricingRegistry || opts.registry || null;
+  const ignoredIds = normalizeIgnoredIdSet(opts.ignoredIds);
+  const ignoredRecords = Array.isArray(opts.ignoredRecords) ? opts.ignoredRecords : [];
+  const isIgnoredEvent = (event) => {
+    if (!ignoredIds.size || !event) return false;
+    const id = event.reqId ?? event.id ?? '';
+    return typeof id === 'string' && id !== '' && ignoredIds.has(id);
+  };
 
   const degraded = new Set();
   let fx = { ...(lastKnownFx ?? FALLBACK_FX) };
@@ -2781,6 +2880,7 @@ export async function queryHubDiagnostics(options = {}) {
           codexDir: opts.codexDir,
           dataDir: opts.dataDir,
           nowMs,
+          ignoredIds,
         }),
       )
     : Promise.resolve([]);
@@ -2789,6 +2889,7 @@ export async function queryHubDiagnostics(options = {}) {
         openCodeDbPath: opts.openCodeDbPath,
         nowMs,
         force,
+        ignoredIds,
       })
     : Promise.resolve([]);
   const agyPoolWindows = wantAgy ? buildAgyPoolWindows(opts.agyOverview) : [];
@@ -2833,8 +2934,13 @@ export async function queryHubDiagnostics(options = {}) {
     ...(Array.isArray(codexConvs) ? codexConvs : []),
     ...(Array.isArray(opcConvs) ? opcConvs : []),
   ];
-  const localEvents = buildConversationEvents(localConversations, thresholds);
-  const agyItems = includeAgyInResults && Array.isArray(agyData?.items) ? [...agyData.items] : [];
+  const localEvents = buildConversationEvents(localConversations, thresholds, {
+    pricingRegistry,
+  }).filter((event) => !isIgnoredEvent(event));
+  const agyItems =
+    includeAgyInResults && Array.isArray(agyData?.items)
+      ? [...agyData.items].filter((item) => !isIgnoredEvent(item))
+      : [];
   const hasAgyFullSummary = Boolean(
     includeAgyInResults && agyData?.available && agyData.summary && typeof agyData.summary === 'object',
   );
@@ -3012,6 +3118,7 @@ export async function queryHubDiagnostics(options = {}) {
       totalPages,
     },
     items: filtered.slice(offset, offset + safePageSize),
+    ignoredRecords,
     degradedSources: [...degraded].sort(),
   };
 }
