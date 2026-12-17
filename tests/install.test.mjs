@@ -28,9 +28,9 @@ const NOW = Date.parse('2026-07-01T08:00:00.000Z');
 const HOUR = 3600 * 1000;
 const TEST_SECRET = 'oc_sk_test_install_verify_secret_987654';
 
-test('REQUIRED_LIB_FILES includes pricing.mjs and ignored-records.mjs', () => {
+test('REQUIRED_LIB_FILES includes pricing.mjs and no longer includes ignored-records.mjs', () => {
   assert.ok(REQUIRED_LIB_FILES.includes('pricing.mjs'));
-  assert.ok(REQUIRED_LIB_FILES.includes('ignored-records.mjs'));
+  assert.equal(REQUIRED_LIB_FILES.includes('ignored-records.mjs'), false);
 });
 
 function createIsolatedEnv(t, { withChuanban = true } = {}) {
@@ -471,7 +471,7 @@ test('verify passes end-to-end against real Quota Hub server and fails on broken
   assert.equal(passRes.diagCheck.ok, true);
   assert.equal(passRes.diagCheck.scope, 'gpt');
   assert.equal(passRes.pricingCheck.ok, true);
-  assert.equal(passRes.ignoredRecordsCheck.ok, true);
+  assert.equal('ignoredRecordsCheck' in passRes, false);
   assert.equal(passRes.resetMonitorCheck.ok, true);
   assert.equal(passRes.resetMonitorCheck.antigravityOk, true);
   assert.ok(passRes.resetMonitorCheck.feedStatus);
@@ -901,8 +901,6 @@ test('install detects an old running sidecar missing /api/hub/pricing as restart
       res.end(JSON.stringify({ ok: true, targets: { diag: {}, token: {} } }));
     } else if (req.url?.startsWith('/api/hub/diag')) {
       res.end(JSON.stringify({ ok: true, scope: 'gpt', quotaCards: [], summary: {}, items: [] }));
-    } else if (req.url === '/api/hub/ignored-records') {
-      res.end(JSON.stringify({ ok: true, records: [] }));
     } else if (req.url === '/api/hub/pricing') {
       res.statusCode = 404;
       res.end(JSON.stringify({ ok: false, error: 'not_found' }));

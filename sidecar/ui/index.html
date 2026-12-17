@@ -129,11 +129,6 @@
                 <button type="button" id="qh-diag-reset-all" class="diag-reset-all" hidden>重置筛选</button>
               </div>
 
-              <div id="qh-diag-ignored-bar" class="diag-ignored-bar" hidden>
-                <button type="button" id="qh-diag-ignored-toggle" class="diag-ignored-toggle" aria-expanded="false">已忽略 0 条记录 · 管理/恢复</button>
-                <div id="qh-diag-ignored-list" class="diag-ignored-list" hidden></div>
-              </div>
-
               <div class="diag-table-scroll">
                 <table class="diag-table">
                   <colgroup>
@@ -229,8 +224,6 @@
                 <button type="button" class="ta-seg-btn" data-tatier="opc-zen">OPC · Zen</button>
               </div>
             </div>
-
-            <div id="qh-ta-active-filters" class="ta-filters-bar" hidden></div>
           </div>
 
           <div id="qh-ta-error" class="qh-rm-error-banner" role="alert" hidden></div>
@@ -295,6 +288,10 @@
                 <span class="ta-legend-item"><i class="ta-swatch sw-cache"></i><span>缓存命中</span></span>
                 <span class="ta-legend-item"><i class="ta-swatch sw-out"></i><span>输出(含思考)</span></span>
               </div>
+            </div>
+            <div class="ta-sub-toolbar">
+              <span id="qh-ta-filter-hint" class="ta-col-hint">点击行可联动筛选</span>
+              <div id="qh-ta-active-filters" class="ta-filters-bar" hidden></div>
             </div>
             <div id="qh-ta-tab-toolbar" class="ta-tab-toolbar" hidden></div>
             <div id="qh-ta-tab-panel" class="ta-tab-panel"></div>
@@ -503,9 +500,10 @@
       <div id="qh-pricing-status" class="qh-pricing-status"></div>
 
       <div class="qh-pricing-controls">
-        <div id="qh-pricing-view-sw" class="diag-seg" role="group" aria-label="模型范围">
-          <button type="button" class="diag-seg-btn active" data-pricing-view="active" aria-pressed="true">在用模型</button>
-          <button type="button" class="diag-seg-btn" data-pricing-view="all" aria-pressed="false">全部已收录模型</button>
+        <div id="qh-pricing-tabs" class="diag-seg qh-pricing-tabs" role="tablist" aria-label="模型范围">
+          <button type="button" class="diag-seg-btn active" role="tab" data-pricing-tab="favorites" aria-selected="true" aria-pressed="true">常用模型</button>
+          <button type="button" class="diag-seg-btn" role="tab" data-pricing-tab="subscriptions" aria-selected="false" aria-pressed="false">我的订阅</button>
+          <button type="button" class="diag-seg-btn" role="tab" data-pricing-tab="all" aria-selected="false" aria-pressed="false">全部模型</button>
         </div>
         <div class="diag-search-box qh-pricing-search-box">
           <input id="qh-pricing-search" class="diag-input" type="text" aria-label="搜索模型单价" placeholder="搜索模型名称、ID 或供应商…" autocomplete="off" />
@@ -513,7 +511,10 @@
         </div>
       </div>
 
-      <div class="qh-pricing-table-wrap">
+      <div id="qh-pricing-breadcrumb" class="qh-pricing-breadcrumb" hidden></div>
+      <div id="qh-pricing-cards" class="qh-pricing-cards" hidden></div>
+
+      <div id="qh-pricing-table-wrap" class="qh-pricing-table-wrap">
         <table class="qh-pricing-table">
           <caption id="qh-pricing-unit" class="qh-pricing-unit">每百万 Token（USD）</caption>
           <colgroup>

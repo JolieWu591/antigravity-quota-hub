@@ -1389,7 +1389,7 @@ test('round-2 diag fixes: oc_sk_/opencodeGoApiKey redaction, respTok split, null
   assert.equal(splitRes.items[0].respTok, 30);
 });
 
-test('queryHubDiagnostics filters ignored record ids, exposes ignoredRecords, and attaches pricing metadata', async (t) => {
+test('queryHubDiagnostics keeps every record (no ignore filtering), drops ignoredRecords, and attaches pricing metadata', async (t) => {
   const root = makeTmpRoot(t);
   const codexDir = path.join(root, 'codex');
   const sessions = path.join(codexDir, 'sessions');
@@ -1406,9 +1406,6 @@ test('queryHubDiagnostics filters ignored record ids, exposes ignoredRecords, an
     { timestamp: t1, type: 'token_usage_record', payload: { model: 'deepseek-v4.1-flash-free', usage: { input_tokens: 1000, cache_read_input_tokens: 4000, output_tokens: 200 } } },
   ]));
 
-  const ignoredRecords = [
-    { id: 'ign-1:1', model: 'gpt-6.3-astra', platform: 'GPT', note: 'noise', ignoredAt: new Date(NOW).toISOString() },
-  ];
   const response = await queryHubDiagnostics({
     scope: 'gpt',
     rangePreset: '1h',
@@ -1416,17 +1413,14 @@ test('queryHubDiagnostics filters ignored record ids, exposes ignoredRecords, an
     dataDir: path.join(root, 'data'),
     openCodeDbPath: path.join(root, 'missing.db'),
     nowMs: NOW,
-    ignoredIds: new Set(['ign-1:1']),
-    ignoredRecords,
   });
 
-  assert.equal(response.summary.totalCalls, 2);
-  assert.equal(response.items.some((it) => it.reqId === 'ign-1:1'), false);
+  assert.equal(response.summary.totalCalls, 3);
   assert.deepEqual(
     response.items.map((it) => it.reqId).sort(),
-    ['ds-1:0', 'ign-1:0'],
+    ['ds-1:0', 'ign-1:0', 'ign-1:1'],
   );
-  assert.deepEqual(response.ignoredRecords, ignoredRecords);
+  assert.equal('ignoredRecords' in response, false, 'ignoredRecords must not be exposed anymore');
 
   const gptItem = response.items.find((it) => it.reqId === 'ign-1:0');
   assert.equal(gptItem.pricingSource, 'baseline');

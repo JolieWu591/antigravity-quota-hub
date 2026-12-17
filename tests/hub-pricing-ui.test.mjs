@@ -18,10 +18,10 @@ function readUi() {
   };
 }
 
-test('Task Package B UI assets: pricing drawer, DeepSeek pills, dual-tab currency sync and ignore/restore controls', () => {
+test('Task Package D UI assets: 3-tab pricing drawer, read-only DeepSeek pills, relocated active filters and no ignored-records UI', () => {
   const { html, css, js } = readUi();
 
-  // Tab 1 + Tab 2 entries
+  // Entry buttons for pricing drawer + DeepSeek pills
   for (const marker of [
     'id="qh-diag-curr-sw"',
     'id="qh-diag-fx-pill"',
@@ -31,14 +31,12 @@ test('Task Package B UI assets: pricing drawer, DeepSeek pills, dual-tab currenc
     'id="qh-ta-fx-pill"',
     'id="qh-ta-ds-pill"',
     'id="qh-ta-pricing-btn"',
-    'data-ta-cur="USD"',
-    'data-ta-cur="CNY"',
     '模型单价',
   ]) {
     assert.ok(html.includes(marker), `index.html must include ${marker}`);
   }
 
-  // Pricing drawer markup
+  // Pricing drawer: symmetrical 3 tabs + cards/breadcrumb/table containers
   for (const marker of [
     'id="qh-pricing-backdrop"',
     'id="qh-pricing-drawer"',
@@ -48,74 +46,129 @@ test('Task Package B UI assets: pricing drawer, DeepSeek pills, dual-tab currenc
     'id="qh-pricing-curr-sw"',
     'id="qh-pricing-fx-pill"',
     'id="qh-pricing-refresh"',
-    '刷新目录',
     'id="qh-pricing-close"',
     'id="qh-pricing-status"',
-    'id="qh-pricing-view-sw"',
-    'data-pricing-view="active"',
-    'data-pricing-view="all"',
-    '在用模型',
-    '全部已收录模型',
+    'id="qh-pricing-tabs"',
+    'data-pricing-tab="favorites"',
+    'data-pricing-tab="subscriptions"',
+    'data-pricing-tab="all"',
+    '常用模型',
+    '我的订阅',
+    '全部模型',
     'id="qh-pricing-search"',
+    'placeholder="搜索模型名称、ID 或供应商…"',
+    'id="qh-pricing-breadcrumb"',
+    'id="qh-pricing-cards"',
+    'id="qh-pricing-table-wrap"',
     'id="qh-pricing-unit"',
     '每百万 Token（USD）',
     'id="qh-pricing-tbody"',
-    '<th>模型</th>',
-    '<th class="diag-num">输入</th>',
-    '<th class="diag-num">缓读</th>',
-    '<th class="diag-num">输出</th>',
-    '<th>来源 / 档位</th>',
   ]) {
     assert.ok(html.includes(marker), `index.html pricing drawer missing ${marker}`);
   }
-
-  // Ignored records collapsible bar
-  for (const marker of ['id="qh-diag-ignored-bar"', 'id="qh-diag-ignored-toggle"', 'id="qh-diag-ignored-list"']) {
-    assert.ok(html.includes(marker), `index.html ignored bar missing ${marker}`);
+  for (const removed of ['qh-pricing-view-sw', 'data-pricing-view', '在用模型', '全部已收录模型']) {
+    assert.equal(html.includes(removed), false, `index.html should not contain old view switch marker ${removed}`);
   }
+
+  // Ignored-records UI completely removed
+  for (const gone of ['qh-diag-ignored-bar', 'qh-diag-ignored-toggle', 'qh-diag-ignored-list']) {
+    assert.equal(html.includes(gone), false, `index.html must no longer contain ${gone}`);
+  }
+
+  // Active filters moved into the breakdown card next to 点击行可联动筛选
+  const breakdownIdx = html.indexOf('class="qh-card ta-breakdown-card"');
+  const filterHintIdx = html.indexOf('id="qh-ta-filter-hint"');
+  const activeFiltersIdx = html.indexOf('id="qh-ta-active-filters"');
+  const tabPanelIdx = html.indexOf('id="qh-ta-tab-panel"');
+  assert.ok(breakdownIdx > 0, 'breakdown card must exist');
+  assert.ok(filterHintIdx > breakdownIdx, 'filter hint must live inside breakdown card');
+  assert.ok(activeFiltersIdx > breakdownIdx, 'active filters must live inside breakdown card');
+  assert.ok(activeFiltersIdx > filterHintIdx && activeFiltersIdx < tabPanelIdx, 'active filters sit next to hint in bottom toolbar');
+  const topbarSection = html.slice(html.indexOf('class="ta-topbar"'), breakdownIdx);
+  assert.equal(topbarSection.includes('qh-ta-active-filters'), false, 'active filters must not stay in ta-topbar');
+  assert.ok(html.includes('class="ta-sub-toolbar"'));
 
   // JS wiring & labels
   for (const marker of [
     '/api/hub/pricing',
     'force=1',
-    '/api/hub/ignored-records',
-    '/api/hub/ignored-records/restore',
     'qh-diag-currency-v1',
-    'deepseekStatus',
-    'isOffPeak',
-    '错峰 5 折',
-    'DeepSeek 高峰',
+    'qh-pricing-favorites-v1',
+    'AGY:gemini-4-neon',
+    'GPT:gpt-6.3-astra',
+    'OPC:deepseek-v4.1-flash',
+    'data-pricing-tab',
+    'data-pricing-fav-toggle',
+    'data-pricing-platform',
+    'data-pricing-provider',
+    'data-pricing-back',
+    'PRICING_LOGOS',
+    'qh-pricing-logo-svg',
+    '← 返回订阅平台',
+    '← 返回供应商',
+    'DeepSeek 闲时 5 折',
+    'DeepSeek 忙时',
+    '非忙时时段',
+    '忙时时段',
+    '周末闲时',
+    '法定节假日（',
+    '周末调休补班（忙时）',
+    '周末调休补班（闲时）',
+    '忙时：工作日 09-12 / 14-18（北京时间），其余时段及周末/节假日为闲时 5 折',
+    '闲时 5 折',
+    '忙时',
+    '闲时 ${offStr}',
+    '当前 DeepSeek 闲时 5 折',
+    '当前 DeepSeek 忙时',
     '中国节假日',
     'models.dev',
     '内置基线',
-    '官方 API 等效价值',
     'rateSummary',
     'pricingPeriod',
     'longContextApplied',
     'longContextRate',
     '>272k',
-    '官方基线',
-    '自定义',
-    '≈ 估算',
     '每 1M',
-    '已忽略',
-    'data-ignore-req',
-    'data-restore-ignored',
     'Escape',
     'fmtUnitPrice',
     'fmtMoney',
     'syncCurrencyControls',
     'renderPricingDrawer',
     'buildRateSummaryTag',
+    'taRenderActiveFilters',
+    'qh-ta-filter-hint',
   ]) {
     assert.ok(js.includes(marker), `hub.js missing ${marker}`);
   }
+  for (const gone of [
+    '/api/hub/ignored-records',
+    'ignored-records',
+    'ignoredRecords',
+    'data-ignore-req',
+    'data-restore-ignored',
+    'qh-diag-ignored-toggle',
+    'refreshAfterIgnoredChange',
+    '错峰',
+    '高峰',
+  ]) {
+    assert.equal(js.includes(gone), false, `hub.js must not contain ${gone}`);
+  }
+  assert.equal(
+    /getElementById\(['"]qh-(?:diag|ta)-ds-pill['"]\)\?\.addEventListener\(\s*['"]click['"]/.test(js),
+    false,
+    'DeepSeek pills must not open the pricing drawer',
+  );
+  assert.equal(
+    js.includes("'qh-diag-pricing-btn', 'qh-ta-pricing-btn', 'qh-diag-ds-pill'"),
+    false,
+    'DeepSeek pills must not be registered as pricing drawer entry points',
+  );
   assert.equal(js.includes('OPC · Zen 等效参考'), false, 'OPC Zen card must use 官方 API 等效价值 label');
   assert.equal(js.includes('免费层'), false, 'hub.js must avoid 免费层 per GLOSSARY.md');
   assert.equal(
     (js.match(/fmtUsdExact\(/g) || []).length,
     0,
-    'Tab 2 monetary displays must use shared currency formatter, not fmtUsdExact',
+    'monetary displays must use shared currency formatter, not fmtUsdExact',
   );
 
   // CSS classes
@@ -129,14 +182,29 @@ test('Task Package B UI assets: pricing drawer, DeepSeek pills, dual-tab currenc
     '.qh-pricing-tier-row',
     '.qh-pricing-badge',
     '.qh-pricing-empty',
-    '.diag-price-pill',
-    '.diag-ignore-btn',
-    '.diag-ignored-bar',
+    '.qh-pricing-breadcrumb',
+    '.qh-pricing-cards',
+    '.qh-pricing-sub-card',
+    '.qh-pricing-provider-card',
+    '.qh-pricing-logo',
+    '.qh-pricing-star-btn',
+    '.qh-pricing-date-tag',
+    '.qh-pricing-back-btn',
+    '.ta-sub-toolbar',
+    '.ta-filters-bar',
     '.ta-rate-tag',
+    '.diag-price-pill',
     '.ta-topbar-actions',
   ]) {
     assert.ok(css.includes(selector), `hub.css missing ${selector}`);
   }
+  for (const gone of ['.diag-ignore-btn', '.diag-ignored-bar', '.diag-ignored-toggle', '.diag-ignored-list']) {
+    assert.equal(css.includes(gone), false, `hub.css must not contain ${gone}`);
+  }
+  const dsPillBlock = (css.match(/\.qh-ds-pill\s*\{[^}]*\}/) || [''])[0];
+  assert.ok(dsPillBlock.length > 0, 'qh-ds-pill CSS block must exist');
+  assert.equal(/cursor:\s*pointer/.test(dsPillBlock), false, '.qh-ds-pill must not have cursor: pointer');
+  assert.equal(css.includes('.qh-ds-pill:hover'), false, '.qh-ds-pill must not have button-like hover affordance');
 });
 
 test('fmtUnitPrice keeps sub-cent DeepSeek cache rates precise in USD and CNY', () => {
@@ -175,11 +243,11 @@ test('node --check sidecar/ui/hub.js passes', () => {
   assert.equal(result.status, 0, result.stderr || result.stdout || 'syntax check failed');
 });
 
-function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload }) {
+function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload, initialStorage = {} }) {
   const elementsById = new Map();
   const docListeners = new Map();
   const intervals = [];
-  const localStorageMap = new Map();
+  const localStorageMap = new Map(Object.entries(initialStorage));
 
   function makeEl(id = '', dataset = {}) {
     const attrs = new Map();
@@ -256,8 +324,10 @@ function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload }) {
     return el;
   }
 
-  for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
-    elementsById.set(m[1], makeEl(m[1]));
+  for (const m of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) {
+    const el = makeEl(m[1]);
+    if (/\shidden(?=[\s>])/.test(m[0])) el.hidden = true;
+    elementsById.set(m[1], el);
   }
 
   const panelDiag = makeEl('p-diag', { panel: 'quota:diag-native' });
@@ -273,9 +343,10 @@ function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload }) {
     makeEl('', { pricingCur: 'USD' }),
     makeEl('', { pricingCur: 'CNY' }),
   ];
-  const pricingViewButtons = [
-    makeEl('', { pricingView: 'active' }),
-    makeEl('', { pricingView: 'all' }),
+  const pricingTabButtons = [
+    makeEl('', { pricingTab: 'favorites' }),
+    makeEl('', { pricingTab: 'subscriptions' }),
+    makeEl('', { pricingTab: 'all' }),
   ];
   const tabButtons = [
     makeEl('', { tab: 'quota' }),
@@ -293,7 +364,7 @@ function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload }) {
     if (sel === '[data-diag-cur]') return currencyButtons.filter((b) => b.dataset.diagCur !== undefined);
     if (sel === '[data-ta-cur]') return currencyButtons.filter((b) => b.dataset.taCur !== undefined);
     if (sel === '[data-pricing-cur]') return currencyButtons.filter((b) => b.dataset.pricingCur !== undefined);
-    if (sel === '[data-pricing-view]') return pricingViewButtons;
+    if (sel === '[data-pricing-tab]') return pricingTabButtons;
     return [];
   }
 
@@ -336,6 +407,7 @@ function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload }) {
     };
   }
 
+  const fetchCalls = [];
   const context = {
     window: windowObj,
     document: documentObj,
@@ -373,7 +445,6 @@ function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload }) {
       return jsonResponse({ ok: true, quotaCards: [], summary: {}, items: [] });
     },
   };
-  const fetchCalls = [];
 
   return {
     context,
@@ -382,23 +453,59 @@ function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload }) {
     elementsById,
     localStorageMap,
     currencyButtons,
+    pricingTabButtons,
     tabButtons,
     primaryTabsEl,
     fetchCalls,
   };
 }
 
-test('hub.js runtime renders DeepSeek pills, pricing drawer dual-tier/long-context rows and shared CNY toggle', async () => {
-  const { html, js } = readUi();
-  const baseRate = { in: 0.15, cache: 0.003, out: 0.6, supportsOffPeak: true, peakRate: { in: 0.3, cache: 0.006, out: 1.2 }, offPeakRate: { in: 0.15, cache: 0.003, out: 0.6 }, longContextThreshold: null, longContextRate: null, approx: false, source: 'models.dev' };
-  const pricingPayload = {
+function samplePricingPayload() {
+  const base = (extra) => ({
+    approx: false,
+    source: 'baseline',
+    supportsOffPeak: false,
+    peakRate: null,
+    offPeakRate: null,
+    longContextThreshold: null,
+    longContextRate: null,
+    ...extra,
+  });
+  const agyModels = [
+    base({ id: 'gemini-4-carbon', canonicalId: 'gemini-4-carbon', displayName: 'Gemini 4 Carbon', provider: 'google', platform: 'AGY', releaseDate: '2026-11-12', in: 4, cache: 0.2, cacheWrite: 4, out: 20 }),
+    base({ id: 'gemini-4-neon', canonicalId: 'gemini-4-neon', displayName: 'Gemini 4 Neon (High)', provider: 'google', platform: 'AGY', releaseDate: '2026-12-01', in: 3, cache: 0.15, cacheWrite: 3, out: 15 }),
+    base({ id: 'claude-opus-5-5', canonicalId: 'claude-opus-5-5', displayName: 'Claude Opus 5.5 (High)', provider: 'anthropic', platform: 'AGY', releaseDate: '2026-11-05', in: 4, cache: 0.2, cacheWrite: 5, out: 20 }),
+    base({ id: 'gemini-4-argon', canonicalId: 'gemini-4-argon', displayName: 'Orchestrator (Argon)', provider: 'google', platform: 'AGY', releaseDate: '2026-11-12', in: 4, cache: 0.2, cacheWrite: 4, out: 20 }),
+  ];
+  const gptModels = [
+    base({ id: 'gpt-6.3-astra', canonicalId: 'gpt-6.3-astra', displayName: 'GPT-6.3 Astra', provider: 'openai', platform: 'GPT', releaseDate: '2026-11-18', in: 8, cache: 0.4, cacheWrite: 10, out: 40, longContextThreshold: 272000, longContextRate: { in: 16, cache: 0.8, cacheWrite: 20, out: 60 } }),
+    base({ id: 'gpt-6.2-sol', canonicalId: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol', provider: 'openai', platform: 'GPT', releaseDate: '2026-10-20', in: 2, cache: 0.1, cacheWrite: 2.5, out: 10 }),
+    base({ id: 'gpt-5-codex', canonicalId: 'gpt-5-codex', displayName: 'GPT-5 Codex', provider: 'openai', platform: 'GPT', releaseDate: '2026-12-05', in: 1.25, cache: 0.125, cacheWrite: 0.125, out: 10 }),
+  ];
+  const opcModels = [
+    { id: 'minimax-m3', canonicalId: 'minimax-m3', displayName: 'MiniMax M3', provider: 'minimax', platform: 'OPC', releaseDate: '2026-07-15', in: 0.3, cache: 0.03, cacheWrite: 0.3, out: 1.2, supportsOffPeak: false, peakRate: null, offPeakRate: null, longContextThreshold: null, longContextRate: null, approx: false, source: 'baseline' },
+    { id: 'deepseek-v4.1-flash', canonicalId: 'deepseek-v4.1-flash', displayName: 'DeepSeek V4.1 Flash', provider: 'deepseek', platform: 'OPC', releaseDate: '2026-11-25', in: 0.15, cache: 0.003, cacheWrite: 0.15, out: 0.6, supportsOffPeak: true, peakRate: { in: 0.3, cache: 0.006, out: 1.2 }, offPeakRate: { in: 0.15, cache: 0.003, out: 0.6 }, longContextThreshold: null, longContextRate: null, approx: false, source: 'baseline' },
+    { id: 'deepseek-v4-flash', canonicalId: 'deepseek-v4-flash', displayName: 'DeepSeek V4 Flash', provider: 'deepseek', platform: 'OPC', releaseDate: '2026-09-15', in: 0.15, cache: 0.003, cacheWrite: 0.15, out: 0.6, supportsOffPeak: true, peakRate: { in: 0.3, cache: 0.006, out: 1.2 }, offPeakRate: { in: 0.15, cache: 0.003, out: 0.6 }, longContextThreshold: null, longContextRate: null, approx: false, source: 'baseline' },
+    base({ id: 'gpt-6-luna', canonicalId: 'gpt-6-luna', displayName: 'GPT-6 Luna', provider: 'openai', platform: 'OPC', releaseDate: '2026-08-15', in: 0.1, cache: 0.01, cacheWrite: 0.125, out: 0.5 }),
+  ];
+  const deepseekModels = [
+    { id: 'deepseek-v3', canonicalId: 'deepseek-v3', displayName: 'DeepSeek V3', provider: 'deepseek', platform: 'DeepSeek', releaseDate: '2025-03-24', in: 0.27, cache: 0.07, cacheWrite: 0.27, out: 1.1, supportsOffPeak: true, peakRate: { in: 0.27, cache: 0.07, out: 1.1 }, offPeakRate: { in: 0.135, cache: 0.035, out: 0.55 }, longContextThreshold: null, longContextRate: null, approx: false, source: 'baseline' },
+    ...opcModels.filter((m) => m.provider === 'deepseek'),
+  ];
+  // Intentionally unsorted to prove the drawer sorts newest-first itself.
+  const allModels = [
+    ...deepseekModels,
+    ...gptModels,
+    ...agyModels,
+    opcModels.find((m) => m.id === 'minimax-m3'),
+  ];
+  return {
     ok: true,
     syncedAt: '2026-12-17T02:00:00.000Z',
     source: 'models.dev',
     stale: false,
     holidaySyncedAt: '2026-12-17T02:00:00.000Z',
     holidayYears: ['2026', '2027'],
-    // Real backend payload shape: uses `offPeak` (isOffPeak is also returned).
     deepseekStatus: {
       offPeak: true,
       period: 'off_peak',
@@ -406,91 +513,37 @@ test('hub.js runtime renders DeepSeek pills, pricing drawer dual-tier/long-conte
       holidayName: null,
       nextTransitionAt: '2026-12-17T01:00:00.000Z',
     },
-    activeModels: [
-      {
-        id: 'deepseek-v4.1-flash',
-        canonicalId: 'deepseek-v4.1-flash',
-        displayName: 'DeepSeek V4.1 Flash',
-        provider: 'deepseek',
-        platform: 'OPC · Zen',
-        in: 0.15,
-        cache: 0.003,
-        cacheWrite: 0.15,
-        out: 0.6,
-        supportsOffPeak: true,
-        peakRate: { in: 0.3, cache: 0.006, out: 1.2 },
-        offPeakRate: { in: 0.15, cache: 0.003, out: 0.6 },
-        longContextThreshold: null,
-        longContextRate: null,
-        approx: false,
-        source: 'models.dev',
-      },
-      {
-        id: 'gpt-6.3-astra',
-        canonicalId: 'gpt-6.3-astra',
-        displayName: 'GPT-6.3 Astra',
-        provider: 'openai',
-        platform: 'GPT',
-        in: 8,
-        cache: 0.4,
-        cacheWrite: 10,
-        out: 40,
-        supportsOffPeak: false,
-        peakRate: null,
-        offPeakRate: null,
-        longContextThreshold: 272000,
-        longContextRate: { in: 16, cache: 0.8, cacheWrite: 20, out: 60 },
-        approx: false,
-        source: 'baseline',
-      },
-      {
-        id: 'gemini-4-neon',
-        canonicalId: 'gemini-4-neon',
-        displayName: 'Gemini 4 Neon',
-        provider: 'google',
-        platform: 'AGY',
-        in: 3,
-        cache: 0.15,
-        cacheWrite: 3,
-        out: 15,
-        supportsOffPeak: false,
-        peakRate: null,
-        offPeakRate: null,
-        longContextThreshold: null,
-        longContextRate: null,
-        approx: false,
-        source: 'baseline',
-      },
-      // Duplicate platform+canonicalId entry must not inflate the active model count badge.
-      {
-        id: 'openai/gpt-6.3-astra',
-        canonicalId: 'gpt-6.3-astra',
-        displayName: 'GPT-6.3 Astra',
-        provider: 'openai',
-        platform: 'GPT',
-        in: 8,
-        cache: 0.4,
-        cacheWrite: 10,
-        out: 40,
-        supportsOffPeak: false,
-        peakRate: null,
-        offPeakRate: null,
-        longContextThreshold: 272000,
-        longContextRate: { in: 16, cache: 0.8, cacheWrite: 20, out: 60 },
-        approx: false,
-        source: 'baseline',
-      },
-    ],
-    allModels: [],
     fx: { rate: 6.71, mode: 'live', stale: false },
+    activeModels: [],
+    allModels,
+    subscriptions: {
+      AGY: { id: 'AGY', name: 'AGY', subtitle: 'Google AI Pro', models: agyModels },
+      GPT: { id: 'GPT', name: 'GPT', subtitle: 'ChatGPT Plus', models: gptModels },
+      OPC: { id: 'OPC', name: 'OPC', subtitle: 'OpenCode Go / Zen', models: opcModels },
+    },
+    providers: [
+      { id: 'openai', name: 'OpenAI', count: 5 },
+      { id: 'anthropic', name: 'Anthropic', count: 1 },
+      { id: 'google', name: 'Google', count: 3 },
+      { id: 'deepseek', name: 'DeepSeek', count: 3 },
+      { id: 'minimax', name: 'MiniMax', count: 1 },
+      { id: 'xai', name: 'xAI', count: 0 },
+      { id: 'alibaba', name: 'Alibaba / Qwen', count: 0 },
+      { id: 'moonshotai', name: 'Moonshot / Kimi', count: 0 },
+      { id: 'zhipuai', name: 'Zhipu / GLM', count: 0 },
+      { id: 'xiaomi', name: 'Xiaomi / MiMo', count: 0 },
+    ],
   };
-  const diagPayload = {
+}
+
+function sampleDiagPayload() {
+  return {
     ok: true,
     scope: 'all',
     rangePreset: 'all',
     quotaCards: [],
     summary: {
-      totalCalls: 1,
+      totalCalls: 2,
       totalCostUsd: 0.05,
       compactionCalls: 0,
       compactionCostUsd: 0,
@@ -506,8 +559,7 @@ test('hub.js runtime renders DeepSeek pills, pricing drawer dual-tier/long-conte
       bySource: {},
     },
     facets: { projects: [], models: [] },
-    pagination: { page: 1, pageSize: 20, totalItems: 1, totalPages: 1 },
-    ignoredRecords: [{ id: 'old-ignored-1', model: 'gemini-3-pro', platform: 'agy', note: '', ignoredAt: '2026-12-01T00:00:00.000Z' }],
+    pagination: { page: 1, pageSize: 20, totalItems: 2, totalPages: 1 },
     items: [
       {
         platform: 'opc',
@@ -568,7 +620,22 @@ test('hub.js runtime renders DeepSeek pills, pricing drawer dual-tier/long-conte
     ],
     fx: { rate: 6.71, mode: 'live', stale: false },
   };
-  const tokensPayload = {
+}
+
+function sampleTokensPayload() {
+  const baseRate = {
+    in: 0.15,
+    cache: 0.003,
+    out: 0.6,
+    supportsOffPeak: true,
+    peakRate: { in: 0.3, cache: 0.006, out: 1.2 },
+    offPeakRate: { in: 0.15, cache: 0.003, out: 0.6 },
+    longContextThreshold: null,
+    longContextRate: null,
+    approx: false,
+    source: 'models.dev',
+  };
+  return {
     ok: true,
     generatedAt: '2026-12-17T02:00:00.000Z',
     view: {
@@ -628,76 +695,271 @@ test('hub.js runtime renders DeepSeek pills, pricing drawer dual-tier/long-conte
       topConversations: [],
     },
   };
+}
 
-  const env = makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload });
+function clickDataset(env, containerId, dataset) {
+  const btn = env.context.document.createElement('button');
+  Object.assign(btn.dataset, dataset);
+  env.elementsById.get(containerId).dispatch('click', { target: btn });
+}
+
+function setSearch(env, value) {
+  const input = env.elementsById.get('qh-pricing-search');
+  input.value = value;
+  input.dispatch('input', { target: input });
+}
+
+test('hub.js runtime: read-only DeepSeek pill, 3-tab pricing drill-down, favorites persistence, logos and search', async () => {
+  const { html, js } = readUi();
+  const env = makeFakeHubEnv({
+    html,
+    pricingPayload: samplePricingPayload(),
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+  });
   vm.runInNewContext(js, env.context);
   await new Promise((r) => setTimeout(r, 40));
 
-  // DeepSeek live status pill in Tab 1 reflects isOffPeak
+  // DeepSeek live status pill reflects off-peak with 忙时/闲时 labels and rich tooltip.
   const diagDsPill = env.elementsById.get('qh-diag-ds-pill');
-  assert.equal(diagDsPill.textContent, 'DeepSeek 错峰 5 折');
+  assert.equal(diagDsPill.textContent, 'DeepSeek 闲时 5 折');
   assert.ok(diagDsPill.className.includes('is-offpeak'));
-  assert.ok(String(diagDsPill.title).includes('工作日 09-12 / 14-18'));
+  assert.ok(String(diagDsPill.title).includes('忙时：工作日 09-12 / 14-18（北京时间）'));
+  assert.ok(String(diagDsPill.title).includes('原因：非忙时时段'));
 
-  // Tab 1 inline pricing pills + ignore button + ignored bar
+  // Clicking the status pill must NOT open the pricing drawer.
+  diagDsPill.dispatch('click');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(env.elementsById.get('qh-pricing-drawer').hidden, true, 'DeepSeek pill must be read-only');
+
+  // Tab 1 diag rows use 闲时 5 折 / 忙时 badges and no ignore controls.
   const diagTbody = env.elementsById.get('qh-diag-tbody').innerHTML;
-  assert.ok(diagTbody.includes('错峰 5 折'), 'diag row should show 错峰 5 折 pill');
-  assert.ok(diagTbody.includes('>272k'), 'diag row should show >272k pill');
-  assert.ok(diagTbody.includes('>200k'), 'diag row should show dynamic >200k pill from longContextThreshold');
-  assert.ok(diagTbody.includes('data-ignore-req="msg-rec-1"'), 'OPC row should expose ignore button');
-  assert.ok(diagTbody.includes('单价：入 $0.15 / 缓 $0.003 / 出 $0.60 每 1M'), 'cost tooltip must include applied unit rate');
-  const ignoredToggle = env.elementsById.get('qh-diag-ignored-toggle');
-  assert.equal(env.elementsById.get('qh-diag-ignored-bar').hidden, false);
-  assert.equal(ignoredToggle.textContent, '已忽略 1 条记录 · 管理/恢复');
+  assert.ok(diagTbody.includes('闲时 5 折'));
+  assert.ok(diagTbody.includes('>忙时<'));
+  assert.ok(diagTbody.includes('>272k'));
+  assert.ok(diagTbody.includes('>200k'));
+  assert.equal(diagTbody.includes('错峰'), false);
+  assert.equal(diagTbody.includes('高峰'), false);
+  assert.equal(diagTbody.includes('data-ignore-req'), false);
+  assert.ok(diagTbody.includes('单价：入 $0.15 / 缓 $0.003 / 出 $0.60 每 1M'));
+  assert.equal(env.elementsById.has('qh-diag-ignored-bar'), false);
+  assert.equal(env.elementsById.has('qh-diag-ignored-toggle'), false);
 
-  // Open pricing drawer
-  const openBtn = env.elementsById.get('qh-diag-pricing-btn');
-  openBtn.dispatch('click');
+  // Open pricing drawer via the 模型单价 button.
+  env.elementsById.get('qh-diag-pricing-btn').dispatch('click');
   await new Promise((r) => setTimeout(r, 30));
-  assert.equal(env.elementsById.get('qh-pricing-drawer').hidden, false);
+  const drawer = env.elementsById.get('qh-pricing-drawer');
+  const tbody = env.elementsById.get('qh-pricing-tbody');
+  const cards = env.elementsById.get('qh-pricing-cards');
+  const breadcrumb = env.elementsById.get('qh-pricing-breadcrumb');
+  const tableWrap = env.elementsById.get('qh-pricing-table-wrap');
+  assert.equal(drawer.hidden, false);
   assert.equal(env.elementsById.get('qh-pricing-unit').textContent, '每百万 Token（USD）');
-  const pricingBody = env.elementsById.get('qh-pricing-tbody').innerHTML;
-  assert.ok(pricingBody.includes('AGY'), 'active view should group AGY');
-  assert.ok(pricingBody.includes('GPT'), 'active view should group GPT');
-  assert.ok(pricingBody.includes('OPC'), 'active view should group OPC');
-  assert.ok(pricingBody.includes('错峰 5 折'));
-  assert.ok(pricingBody.includes('高峰'));
-  assert.ok(pricingBody.includes('$0.003'), 'sub-cent cache rate must stay $0.003');
-  assert.ok(pricingBody.includes('$0.006'), 'peak sub-cent cache rate must stay $0.006');
-  assert.ok(pricingBody.includes('>272k'), 'long-context tier line must show >272k');
-  assert.ok(pricingBody.includes('入 $16.00 / 缓 $0.80 / 出 $60.00'), 'long-context tier line rates');
-  assert.ok(pricingBody.includes('models.dev'));
-  assert.ok(pricingBody.includes('官方基线'));
-  assert.ok(
-    env.elementsById.get('qh-pricing-foot').textContent.includes('共 3 个模型'),
-    'active model count must be computed after platform+canonicalId deduplication',
-  );
+
+  // Status banner uses 闲时/忙时 wording.
   const statusHtml = env.elementsById.get('qh-pricing-status').innerHTML;
   assert.ok(statusHtml.includes('models.dev · 同步于'));
   assert.ok(statusHtml.includes('中国节假日 2026–2027 · 已同步'));
-  assert.ok(statusHtml.includes('当前 DeepSeek 错峰 5 折'));
+  assert.ok(statusHtml.includes('当前 DeepSeek 闲时 5 折'));
+  assert.ok(statusHtml.includes('非忙时时段'));
+  assert.ok(statusHtml.includes('忙时：工作日 09-12 / 14-18（北京时间），其余时段及周末/节假日为闲时 5 折'));
 
-  // Switching currency in drawer syncs Tab 2 toggle, localStorage and pricing table
+  // Default tab: 常用模型 with 3 default favorites sorted newest-first.
+  for (const tab of env.pricingTabButtons) {
+    const active = tab.dataset.pricingTab === 'favorites';
+    assert.equal(tab.classList.contains('active'), active);
+  }
+  assert.equal(cards.hidden, true);
+  assert.equal(tableWrap.hidden, false);
+  assert.equal(breadcrumb.hidden, true);
+  const favBody = tbody.innerHTML;
+  assert.ok(favBody.includes('AGY:gemini-4-neon'));
+  assert.ok(favBody.includes('GPT:gpt-6.3-astra'));
+  assert.ok(favBody.includes('OPC:deepseek-v4.1-flash'));
+  assert.ok(favBody.includes('★'), 'favorited rows show a filled star');
+  const neonIdx = favBody.indexOf('gemini-4-neon');
+  const dsIdx = favBody.indexOf('OPC:deepseek-v4.1-flash');
+  const astraIdx = favBody.indexOf('GPT:gpt-6.3-astra');
+  assert.ok(neonIdx < dsIdx && dsIdx < astraIdx, 'favorites must be sorted newest-to-oldest (2026-12-01 > 2026-11-25 > 2026-11-18)');
+  assert.ok(favBody.includes('gemini-4-neon · Google'));
+  assert.ok(favBody.includes('2026-12-01'));
+  assert.ok(favBody.includes('deepseek-v4.1-flash · DeepSeek'));
+  assert.ok(favBody.includes('gpt-6.3-astra · OpenAI'));
+  assert.equal(favBody.includes('(High)'), false, 'drawer must not show (High) qualifiers');
+  assert.equal(favBody.includes('Orchestrator'), false, 'drawer must not show Orchestrator labels');
+  assert.ok(favBody.includes('闲时 5 折'));
+  assert.ok(favBody.includes('>忙时<'));
+  assert.ok(favBody.includes('当前'));
+  assert.ok(favBody.includes('$0.003'));
+  assert.ok(favBody.includes('$0.006'));
+  assert.ok(favBody.includes('>272k'));
+  assert.ok(favBody.includes('入 $16.00 / 缓 $0.80 / 出 $60.00'));
+  assert.equal(env.elementsById.get('qh-pricing-foot').textContent.includes('共 3 个常用模型'), true);
+
+  // Toggle favorite in 常用模型 -> persists and removes row immediately.
+  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'AGY:gemini-4-neon' });
+  assert.deepEqual(JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')), [
+    'GPT:gpt-6.3-astra',
+    'OPC:deepseek-v4.1-flash',
+  ]);
+  assert.equal(tbody.innerHTML.includes('gemini-4-neon'), false);
+  assert.equal(env.elementsById.get('qh-pricing-foot').textContent.includes('共 2 个常用模型'), true);
+  // Restore default favorite.
+  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'AGY:gemini-4-neon' });
+  assert.equal(JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')).length, 3);
+
+  // 我的订阅 tab without platform selected: exactly 3 platform cards, ZERO model rows.
+  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'subscriptions' });
+  assert.equal(tbody.innerHTML, '', 'subscription card grid must render zero model rows');
+  assert.equal(cards.hidden, false);
+  assert.equal(tableWrap.hidden, true);
+  assert.equal(breadcrumb.hidden, true);
+  const subCards = cards.innerHTML;
+  assert.ok(subCards.includes('data-pricing-platform="AGY"'));
+  assert.ok(subCards.includes('data-pricing-platform="GPT"'));
+  assert.ok(subCards.includes('data-pricing-platform="OPC"'));
+  assert.equal((subCards.match(/data-pricing-platform=/g) || []).length, 3);
+  assert.ok(subCards.includes('AGY'));
+  assert.ok(subCards.includes('Google AI Pro'));
+  assert.ok(subCards.includes('ChatGPT Plus'));
+  assert.ok(subCards.includes('OpenCode Go / Zen'));
+  assert.ok(subCards.includes('<svg'));
+  assert.equal(subCards.includes('<img'), false, 'platform cards must use inline SVG logos offline');
+  assert.equal(/https?:\/\//.test(subCards), false, 'platform cards must not reference network resources');
+
+  // Drill into OPC subscription: breadcrumb + all OPC models newest-first + star toggles.
+  clickDataset(env, 'qh-pricing-cards', { pricingPlatform: 'OPC' });
+  assert.equal(cards.hidden, true);
+  assert.equal(tableWrap.hidden, false);
+  assert.equal(breadcrumb.hidden, false);
+  assert.ok(breadcrumb.innerHTML.includes('← 返回订阅平台'));
+  assert.ok(breadcrumb.innerHTML.includes('OPC'));
+  assert.ok(breadcrumb.innerHTML.includes('OpenCode Go / Zen'));
+  assert.ok(breadcrumb.innerHTML.includes('4 个模型'));
+  const opcBody = tbody.innerHTML;
+  assert.ok(opcBody.includes('deepseek-v4.1-flash · DeepSeek'));
+  assert.ok(opcBody.includes('minimax-m3 · MiniMax'));
+  assert.ok(opcBody.includes('gpt-6-luna · OpenAI'));
+  const dscOrder = ['2026-11-25', '2026-09-15', '2026-08-15', '2026-07-15'].map((d) => opcBody.indexOf(d));
+  assert.ok(dscOrder.every((idx) => idx >= 0), 'release date tags must be shown in every row');
+  for (let i = 1; i < dscOrder.length; i += 1) {
+    assert.ok(dscOrder[i - 1] < dscOrder[i], 'OPC models must sort newest-to-oldest');
+  }
+  assert.ok(
+    /data-pricing-fav-toggle="OPC:deepseek-v4\.1-flash"[^>]*>★</.test(opcBody),
+    'already-starred model must show filled star in place',
+  );
+  assert.ok(/data-pricing-fav-toggle="OPC:minimax-m3"[^>]*>☆</.test(opcBody));
+  // Toggle an OPC favorite right inside the subscription drill-down.
+  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'OPC:deepseek-v4.1-flash' });
+  assert.deepEqual(JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')).sort(), [
+    'AGY:gemini-4-neon',
+    'GPT:gpt-6.3-astra',
+  ]);
+  assert.ok(tbody.innerHTML.includes('data-pricing-fav-toggle="OPC:deepseek-v4.1-flash"'));
+  assert.ok(/data-pricing-fav-toggle="OPC:deepseek-v4\.1-flash"[^>]*>☆</.test(tbody.innerHTML));
+  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'OPC:deepseek-v4.1-flash' });
+  assert.equal(JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')).includes('OPC:deepseek-v4.1-flash'), true);
+
+  // Back to platform cards.
+  clickDataset(env, 'qh-pricing-breadcrumb', { pricingBack: 'subscriptions' });
+  assert.equal(cards.hidden, false);
+  assert.equal(tbody.innerHTML, '');
+  assert.equal(breadcrumb.hidden, true);
+
+  // Search works while on card grid view, sorted newest-first; clearing restores cards.
+  setSearch(env, 'gemini');
+  assert.equal(cards.hidden, true);
+  assert.equal(tableWrap.hidden, false);
+  const gemBody = tbody.innerHTML;
+  assert.ok(gemBody.includes('gemini-4-neon'));
+  assert.ok(gemBody.includes('gemini-4-carbon'));
+  assert.ok(gemBody.includes('gemini-4-argon'));
+  assert.equal(gemBody.includes('claude-opus-5-5'), false);
+  assert.ok(gemBody.indexOf('2026-12-01') < gemBody.indexOf('2026-11-12'));
+  env.elementsById.get('qh-pricing-search-clear').dispatch('click');
+  assert.equal(cards.hidden, false);
+  assert.equal(tbody.innerHTML, '');
+
+  // 全部模型 tab without provider selected: 10 provider cards with inline SVG logos, ZERO model rows.
+  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'all' });
+  assert.equal(tbody.innerHTML, '', 'provider card grid must render zero model rows');
+  assert.equal(cards.hidden, false);
+  assert.equal(tableWrap.hidden, true);
+  const providerCards = cards.innerHTML;
+  for (const label of [
+    'OpenAI',
+    'Anthropic',
+    'Google',
+    'DeepSeek',
+    'MiniMax',
+    'xAI',
+    'Alibaba / Qwen',
+    'Moonshot / Kimi',
+    'Zhipu / GLM',
+    'Xiaomi / MiMo',
+  ]) {
+    assert.ok(providerCards.includes(label), `provider card grid missing ${label}`);
+  }
+  assert.equal((providerCards.match(/data-pricing-provider=/g) || []).length, 10);
+  assert.equal((providerCards.match(/<svg/g) || []).length, 10, 'each provider card needs its own inline SVG logo');
+  assert.equal(providerCards.includes('<img'), false);
+  assert.equal(/https?:\/\//.test(providerCards), false);
+
+  // Drill into DeepSeek provider: breadcrumb + models newest-to-oldest.
+  clickDataset(env, 'qh-pricing-cards', { pricingProvider: 'deepseek' });
+  assert.equal(cards.hidden, true);
+  assert.equal(tableWrap.hidden, false);
+  assert.ok(breadcrumb.innerHTML.includes('← 返回供应商'));
+  assert.ok(breadcrumb.innerHTML.includes('DeepSeek'));
+  assert.ok(breadcrumb.innerHTML.includes('3 个模型'));
+  const provBody = tbody.innerHTML;
+  assert.ok(provBody.includes('deepseek-v4.1-flash · DeepSeek'));
+  assert.ok(provBody.includes('deepseek-v3 · DeepSeek'));
+  assert.ok(provBody.indexOf('2026-11-25') < provBody.indexOf('2025-03-24'));
+  assert.equal(provBody.includes('gpt-6.3-astra'), false);
+  assert.equal(provBody.includes('(High)'), false);
+  assert.equal(provBody.includes('Orchestrator'), false);
+
+  // Back to provider grid, then search across all models from the card grid.
+  clickDataset(env, 'qh-pricing-breadcrumb', { pricingBack: 'all' });
+  assert.equal(cards.hidden, false);
+  assert.equal(tbody.innerHTML, '');
+  setSearch(env, 'gpt-6.3');
+  assert.equal(cards.hidden, true);
+  assert.ok(tbody.innerHTML.includes('gpt-6.3-astra'));
+  assert.equal(tbody.innerHTML.includes('deepseek'), false);
+  env.elementsById.get('qh-pricing-search-clear').dispatch('click');
+  assert.equal(cards.hidden, false);
+  assert.equal(tbody.innerHTML, '');
+
+  // Shared currency toggle in drawer syncs Tab 2, localStorage, and CNY pricing.
+  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'favorites' });
   const sw = env.elementsById.get('qh-pricing-curr-sw');
   const cnyBtn = env.currencyButtons.find((b) => b.dataset.pricingCur === 'CNY');
   sw.dispatch('click', { target: cnyBtn });
   assert.equal(env.localStorageMap.get('qh-diag-currency-v1'), 'CNY');
   assert.equal(env.elementsById.get('qh-pricing-unit').textContent, '每百万 Token（CNY）');
-  const pricingBodyCny = env.elementsById.get('qh-pricing-tbody').innerHTML;
-  assert.ok(pricingBodyCny.includes('¥0.020'), 'CNY cache rate should be ¥0.020');
+  const favBodyCny = tbody.innerHTML;
+  assert.ok(favBodyCny.includes('¥0.020'), 'CNY cache rate should render ¥0.020');
   const taCnyBtn = env.currencyButtons.find((b) => b.dataset.taCur === 'CNY');
   assert.equal(taCnyBtn.classList.contains('active'), true);
   const diagCnyBtn = env.currencyButtons.find((b) => b.dataset.diagCur === 'CNY');
   assert.equal(diagCnyBtn.classList.contains('active'), true);
 
-  // Switch to Tab 2: topbar pill + model rate summary tag use shared CNY currency
+  // Switch to Tab 2: topbar pill + model rate summary tag use 忙时/闲时 and shared CNY.
   const tokensTabBtn = env.tabButtons.find((b) => b.dataset.tab === 'tokens');
   env.primaryTabsEl.dispatch('click', { target: tokensTabBtn });
   await new Promise((r) => setTimeout(r, 40));
-  assert.equal(env.elementsById.get('qh-ta-ds-pill').textContent, 'DeepSeek 错峰 5 折');
+  assert.equal(env.elementsById.get('qh-ta-ds-pill').textContent, 'DeepSeek 闲时 5 折');
   const taPanel = env.elementsById.get('qh-ta-tab-panel').innerHTML;
   assert.ok(taPanel.includes('ta-rate-tag'), 'Tab 2 model row should show rate summary tag');
-  assert.ok(taPanel.includes('错峰 ¥1.01/¥0.020/¥4.03'), `unexpected CNY rate tag in ${taPanel}`);
+  assert.ok(
+    taPanel.includes('闲时 ¥1.01/¥0.020/¥4.03 · 忙时 2×'),
+    `unexpected CNY rate tag in ${taPanel}`,
+  );
+  assert.equal(taPanel.includes('错峰'), false);
+  assert.equal(taPanel.includes('高峰'), false);
   assert.ok(env.elementsById.get('qh-ta-kpi-grid').innerHTML.includes('¥0.08'), 'Tab 2 KPI cost pill should use CNY');
 
   // Hovered day detail re-renders in the shared currency when switching currencies.
@@ -710,7 +972,7 @@ test('hub.js runtime renders DeepSeek pills, pricing drawer dual-tier/long-conte
 
   // Refresh catalog (force=1) also reloads loaded diag/tokens views.
   const diagCallsBefore = env.fetchCalls.filter((u) => u.includes('/api/hub/diag')).length;
-  const tokenCallsBefore = env.fetchCalls.filter((u) => u.includes('/api/hub/tokens')).length;
+  const tokensCallsBefore = env.fetchCalls.filter((u) => u.includes('/api/hub/tokens')).length;
   env.elementsById.get('qh-pricing-refresh').dispatch('click');
   await new Promise((r) => setTimeout(r, 40));
   assert.ok(env.fetchCalls.some((u) => u.includes('/api/hub/pricing?force=1')));
@@ -719,8 +981,67 @@ test('hub.js runtime renders DeepSeek pills, pricing drawer dual-tier/long-conte
     'force pricing refresh should reload loaded diag view',
   );
   assert.ok(
-    env.fetchCalls.filter((u) => u.includes('/api/hub/tokens')).length > tokenCallsBefore,
+    env.fetchCalls.filter((u) => u.includes('/api/hub/tokens')).length > tokensCallsBefore,
     'force pricing refresh should reload loaded tokens view',
+  );
+});
+
+test('pricing drawer restores persisted favorites, shows empty state when none, and DeepSeek pill text for peak hours', async () => {
+  const { html, js } = readUi();
+  const pricingPayload = {
+    ok: true,
+    deepseekStatus: { offPeak: false, period: 'peak', reason: 'peak_hour', holidayName: null },
+    activeModels: [],
+    allModels: samplePricingPayload().allModels,
+    subscriptions: samplePricingPayload().subscriptions,
+    providers: samplePricingPayload().providers,
+    fx: { rate: 7.25 },
+  };
+  const env = makeFakeHubEnv({
+    html,
+    pricingPayload,
+    diagPayload: { ok: true, summary: {}, items: [], quotaCards: [], facets: { models: [], projects: [] } },
+    tokensPayload: { ok: true, view: { kpi: {}, daily: [], models: [] } },
+    initialStorage: {
+      'qh-pricing-favorites-v1': JSON.stringify(['OPC:deepseek-v4.1-flash', 'GPT:gpt-6.3-astra']),
+    },
+  });
+  vm.runInNewContext(js, env.context);
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Peak hours show 忙时 everywhere; pill remains read-only.
+  const diagPill = env.elementsById.get('qh-diag-ds-pill');
+  assert.equal(diagPill.textContent, 'DeepSeek 忙时');
+  diagPill.dispatch('click');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(env.elementsById.get('qh-pricing-drawer').hidden, true);
+
+  env.elementsById.get('qh-diag-pricing-btn').dispatch('click');
+  await new Promise((r) => setTimeout(r, 20));
+  const tbody = env.elementsById.get('qh-pricing-tbody');
+  // Persisted favorites are used instead of defaults, sorted newest-first.
+  assert.ok(tbody.innerHTML.includes('OPC:deepseek-v4.1-flash'));
+  assert.ok(tbody.innerHTML.includes('GPT:gpt-6.3-astra'));
+  assert.equal(tbody.innerHTML.includes('AGY:gemini-4-neon'), false);
+  assert.ok(tbody.innerHTML.indexOf('2026-11-25') < tbody.innerHTML.indexOf('2026-11-18'));
+  const statusHtml = env.elementsById.get('qh-pricing-status').innerHTML;
+  assert.ok(statusHtml.includes('当前 DeepSeek 忙时'));
+  assert.ok(statusHtml.includes('忙时时段'));
+
+  // Unstar all favorites -> friendly empty state with jump button to 我的订阅.
+  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'OPC:deepseek-v4.1-flash' });
+  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'GPT:gpt-6.3-astra' });
+  assert.deepEqual(JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')), []);
+  assert.ok(tbody.innerHTML.includes('data-pricing-goto="subscriptions"'));
+  assert.equal(tbody.innerHTML.includes('gemini-4-neon'), false);
+
+  // Jump button switches to 我的订阅 card grid.
+  clickDataset(env, 'qh-pricing-tbody', { pricingGoto: 'subscriptions' });
+  assert.equal(env.elementsById.get('qh-pricing-cards').hidden, false);
+  assert.equal(tbody.innerHTML, '');
+  assert.equal(
+    (env.elementsById.get('qh-pricing-cards').innerHTML.match(/data-pricing-platform=/g) || []).length,
+    3,
   );
 });
 
@@ -731,6 +1052,8 @@ test('pricing drawer traps focus, restores focus, and refreshes DeepSeek status 
     deepseekStatus: { offPeak: false, period: 'peak', reason: 'peak_hour' },
     activeModels: [],
     allModels: [],
+    subscriptions: {},
+    providers: [],
     fx: { rate: 7.25 },
   };
   const env = makeFakeHubEnv({
@@ -741,6 +1064,11 @@ test('pricing drawer traps focus, restores focus, and refreshes DeepSeek status 
   });
   vm.runInNewContext(js, env.context);
   await new Promise((r) => setTimeout(r, 30));
+
+  // Clicking the DeepSeek pill must not open the drawer.
+  env.elementsById.get('qh-diag-ds-pill').dispatch('click');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(env.elementsById.get('qh-pricing-drawer').hidden, true);
 
   const opener = env.elementsById.get('qh-diag-pricing-btn');
   opener.focus = () => {
@@ -755,7 +1083,7 @@ test('pricing drawer traps focus, restores focus, and refreshes DeepSeek status 
   assert.equal(env.elementsById.get('qh-pricing-drawer').hidden, false);
   assert.equal(shell.inert, true);
   assert.equal(shell.getAttribute('inert'), '');
-  assert.equal(env.elementsById.get('qh-diag-ds-pill').textContent, 'DeepSeek 高峰');
+  assert.equal(env.elementsById.get('qh-diag-ds-pill').textContent, 'DeepSeek 忙时');
 
   // Tab is trapped within the drawer's focusable elements.
   const firstFocusable = env.context.document.createElement('button');

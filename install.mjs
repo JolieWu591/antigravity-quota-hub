@@ -30,7 +30,6 @@ export const REQUIRED_LIB_FILES = [
   'embed-proxy.mjs',
   'hub-diag.mjs',
   'hub-overview.mjs',
-  'ignored-records.mjs',
   'opencode.mjs',
   'pace.mjs',
   'pricing.mjs',
@@ -621,7 +620,7 @@ export function createInstaller(options = {}) {
 
   async function checkHubRouteLoaded() {
     try {
-      const [embedRes, pageRes, diagRes, pricingRes, ignoredRes] = await Promise.all([
+      const [embedRes, pageRes, diagRes, pricingRes] = await Promise.all([
         fetchImpl(`http://127.0.0.1:${port}/api/embed/status`, {
           signal: AbortSignal.timeout(5000),
         }),
@@ -634,25 +633,20 @@ export function createInstaller(options = {}) {
         fetchImpl(`http://127.0.0.1:${port}/api/hub/pricing`, {
           signal: AbortSignal.timeout(12000),
         }),
-        fetchImpl(`http://127.0.0.1:${port}/api/hub/ignored-records`, {
-          signal: AbortSignal.timeout(8000),
-        }),
       ]);
       if (
         !embedRes.ok ||
         !pageRes.ok ||
         !diagRes.ok ||
-        !pricingRes.ok ||
-        !ignoredRes.ok
+        !pricingRes.ok
       ) {
         return false;
       }
-      const [embedJson, html, diagJson, pricingJson, ignoredJson] = await Promise.all([
+      const [embedJson, html, diagJson, pricingJson] = await Promise.all([
         embedRes.json(),
         pageRes.text(),
         diagRes.json(),
         pricingRes.json(),
-        ignoredRes.json(),
       ]);
       return Boolean(
         embedJson?.ok &&
@@ -662,9 +656,7 @@ export function createInstaller(options = {}) {
           diagJson?.scope === 'gpt' &&
           pricingJson?.ok &&
           pricingJson?.deepseekStatus &&
-          typeof pricingJson.deepseekStatus === 'object' &&
-          ignoredJson?.ok &&
-          Array.isArray(ignoredJson?.records),
+          typeof pricingJson.deepseekStatus === 'object',
       );
     } catch {
       return false;
@@ -869,7 +861,6 @@ export function createInstaller(options = {}) {
     let overviewCheck = { ok: false };
     let diagCheck = { ok: false };
     let pricingCheck = { ok: false };
-    let ignoredRecordsCheck = { ok: false };
     let resetMonitorCheck = { ok: false };
     let tokensCheck = { ok: false };
     let embedStatusCheck = { ok: false };
@@ -958,11 +949,6 @@ export function createInstaller(options = {}) {
         ),
         source: parsed?.source || null,
         modelsCount: Array.isArray(parsed?.allModels) ? parsed.allModels.length : 0,
-      }));
-
-      ignoredRecordsCheck = await probeJson('/api/hub/ignored-records', (parsed) => ({
-        ok: Boolean(parsed?.ok && Array.isArray(parsed?.records)),
-        recordsCount: Array.isArray(parsed?.records) ? parsed.records.length : 0,
       }));
 
       const rmCodex = await probeJson('/api/reset-monitor', (parsed) => ({
@@ -1091,7 +1077,6 @@ export function createInstaller(options = {}) {
         overviewCheck.ok &&
         diagCheck.ok &&
         pricingCheck.ok &&
-        ignoredRecordsCheck.ok &&
         resetMonitorCheck.ok &&
         tokensCheck.ok &&
         embedStatusCheck.ok &&
@@ -1108,7 +1093,6 @@ export function createInstaller(options = {}) {
         overviewCheck,
         diagCheck,
         pricingCheck,
-        ignoredRecordsCheck,
         resetMonitorCheck,
         tokensCheck,
         embedStatusCheck,

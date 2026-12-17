@@ -7,7 +7,6 @@ import { listRecentCodexSessions, probeCodexWithRaw } from './lib/codex.mjs';
 import { EMBED_TARGETS, createEmbedManager } from './lib/embed-proxy.mjs';
 import { normalizeDiagScope, queryHubDiagnostics, resolveAgyFx } from './lib/hub-diag.mjs';
 import { buildHubOverview, probeAgyOverview } from './lib/hub-overview.mjs';
-import { createIgnoredRecordStore } from './lib/ignored-records.mjs';
 import { probeOpenCode } from './lib/opencode.mjs';
 import { createPricingRegistry } from './lib/pricing.mjs';
 import { createResetCardStore, decorateCards } from './lib/reset-cards.mjs';
@@ -270,8 +269,6 @@ function createQuotaRuntime(options = {}) {
       : 30000;
 
   const store = createResetCardStore(path.join(dataDir, 'reset-cards.json'));
-  const ignoredStore =
-    options.ignoredStore || createIgnoredRecordStore(path.join(dataDir, 'ignored-records.json'));
   const disablePricingSync =
     options.disableAutoSync === true || options.disablePricingSync === true;
   const pricingFetchFn =
@@ -907,14 +904,6 @@ function createQuotaRuntime(options = {}) {
     });
   }
 
-  function getIgnoredOptions() {
-    const records = ignoredStore.list();
-    return {
-      ignoredIds: new Set(records.map((rec) => rec.id)),
-      ignoredRecords: records,
-    };
-  }
-
   function currentPricingVersion() {
     try {
       if (pricingRegistry && typeof pricingRegistry.getPricingVersion === 'function') {
@@ -952,35 +941,6 @@ function createQuotaRuntime(options = {}) {
     }
   }
 
-  function invalidateAnalyticsCaches() {
-    mutationVersion += 1;
-    tokensCache.clear();
-    observedPricingModels.clear();
-  }
-
-  function listIgnoredRecords() {
-    return { ok: true, records: ignoredStore.list() };
-  }
-
-  function ignoreRecord(body) {
-    const obj = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-    ignoredStore.ignore({
-      id: obj.id,
-      model: obj.model,
-      platform: obj.platform,
-      note: obj.note,
-    });
-    invalidateAnalyticsCaches();
-    return { ok: true, records: ignoredStore.list() };
-  }
-
-  function restoreRecord(body) {
-    const obj = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-    ignoredStore.restore(obj.id);
-    invalidateAnalyticsCaches();
-    return { ok: true, records: ignoredStore.list() };
-  }
-
   /**
    * @param {{ force?: boolean }} [params]
    */
@@ -1000,7 +960,6 @@ function createQuotaRuntime(options = {}) {
     const ver = mutationVersion;
     const pricingVersionAtStart = currentPricingVersion();
 
-    const { ignoredIds } = getIgnoredOptions();
     const activeMap = new Map(observedPricingModels);
     const addActive = (id, platform = '') => {
       const rawId = typeof id === 'string' ? id.trim() : '';
@@ -1018,7 +977,6 @@ function createQuotaRuntime(options = {}) {
         dataDir,
         nowMs: now,
         pricingRegistry,
-        ignoredIds,
       });
       for (const record of codex?.records || []) {
         addActive(record.model, 'GPT');
@@ -1035,7 +993,6 @@ function createQuotaRuntime(options = {}) {
           range: 'all',
           nowMs: now,
           pricingRegistry,
-          ignoredIds,
         });
         for (const record of opc?.records || []) {
           if (record.isRangeAggregate) continue;
@@ -1128,7 +1085,6 @@ function createQuotaRuntime(options = {}) {
     triggerPricingRefresh(now);
     syncPricingMutationVersion();
     const ver = mutationVersion;
-    const ignoredOptions = getIgnoredOptions();
 
     let quota;
     let agyOverview = null;
@@ -1172,8 +1128,6 @@ function createQuotaRuntime(options = {}) {
       resetCards: quota.resetCards,
       nowMs: now,
       pricingRegistry,
-      ignoredIds: ignoredOptions.ignoredIds,
-      ignoredRecords: ignoredOptions.ignoredRecords,
     });
     if (ver === mutationVersion) {
       for (const item of payload?.items || []) {
@@ -1235,7 +1189,6 @@ function createQuotaRuntime(options = {}) {
 
     const epoch = ++tokensRequestEpoch;
     const ver = mutationVersion;
-    const ignoredOptions = getIgnoredOptions();
     const payload = await collectHubTokenAnalytics({
       codexDir,
       dataDir,
@@ -1252,7 +1205,6 @@ function createQuotaRuntime(options = {}) {
       force,
       nowMs: now,
       pricingRegistry,
-      ignoredIds: ignoredOptions.ignoredIds,
     });
     if (ver !== mutationVersion || pricingVersion !== currentPricingVersion()) {
       // A mutation or pricing update happened while this query was in flight;
@@ -1302,13 +1254,6 @@ function createQuotaRuntime(options = {}) {
     getHubTokens,
     getHubPricing,
     pricingRegistry,
-    ignoredStore,
-    listIgnoredRecords,
-    getIgnoredRecords: listIgnoredRecords,
-    ignoreRecord,
-    addIgnoredRecord: ignoreRecord,
-    restoreRecord,
-    restoreIgnoredRecord: restoreRecord,
     listResetCards,
     addResetCard,
     updateResetCard,
@@ -1465,23 +1410,6 @@ export function createQuotaServer(options = {}) {
     if (req.method === 'GET' && pathname === '/api/hub/pricing') {
       const force = url.searchParams.get('force') === '1';
       sendOkJson(200, await runtime.getHubPricing({ force }));
-      return;
-    }
-
-    if (req.method === 'GET' && pathname === '/api/hub/ignored-records') {
-      sendOkJson(200, runtime.listIgnoredRecords());
-      return;
-    }
-
-    if (req.method === 'POST' && pathname === '/api/hub/ignored-records') {
-      const body = await readJsonBody(req);
-      sendOkJson(200, runtime.ignoreRecord(body));
-      return;
-    }
-
-    if (req.method === 'POST' && pathname === '/api/hub/ignored-records/restore') {
-      const body = await readJsonBody(req);
-      sendOkJson(200, runtime.restoreRecord(body));
       return;
     }
 
@@ -1869,21 +1797,6 @@ export async function startQuotaSidecar(options = {}) {
       }
     };
 
-    sidecarApp.api(
-      '/api/hub/ignored-records',
-      () => runtime.listIgnoredRecords(),
-      'GET',
-    );
-    sidecarApp.api(
-      '/api/hub/ignored-records',
-      withSdkErrorResponse((data) => runtime.ignoreRecord(data)),
-      'POST',
-    );
-    sidecarApp.api(
-      '/api/hub/ignored-records/restore',
-      withSdkErrorResponse((data) => runtime.restoreRecord(data)),
-      'POST',
-    );
     sidecarApp.api('/api/reset-cards', () => runtime.listResetCards(), 'GET');
     sidecarApp.api('/api/reset-cards', withSdkErrorResponse((data) => runtime.addResetCard(data)), 'POST');
     sidecarApp.api(

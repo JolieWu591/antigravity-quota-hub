@@ -1963,7 +1963,7 @@ test('exposes cacheWriteTokens on view.kpi and redacts oc_sk_ / opencodeGoApiKey
   assert.equal(result.view.models[0].billableOutput, result.view.kpi.outputTokens);
 });
 
-test('ignored record ids are excluded from KPIs, heatmaps, models, projects and sessions; view.models carries rateSummary', async (t) => {
+test('all OpenCode records are included in KPIs, heatmaps, models, projects and sessions; view.models carries rateSummary', async (t) => {
   const root = makeTempDir(t);
   const dbPath = path.join(root, 'opencode.db');
   createOpenCodeDb(t, dbPath);
@@ -1973,10 +1973,9 @@ test('ignored record ids are excluded from KPIs, heatmaps, models, projects and 
     openCodeDbPath: dbPath,
     range: 'all',
     nowMs: NOW,
-    ignoredIds: new Set(['m4']),
   });
-  assert.equal(raw.records.length, 3);
-  assert.deepEqual(raw.records.map((r) => r.recordId).sort(), ['m1', 'm5', 'm6']);
+  assert.equal(raw.records.length, 4);
+  assert.deepEqual(raw.records.map((r) => r.recordId).sort(), ['m1', 'm4', 'm5', 'm6']);
 
   const result = await collectHubTokenAnalytics({
     codexDir,
@@ -1985,21 +1984,24 @@ test('ignored record ids are excluded from KPIs, heatmaps, models, projects and 
     range: 'all',
     nowMs: NOW,
     embedManager: null,
-    ignoredIds: new Set(['m1']),
     execImpl: () => {
       throw new Error('CLI must not be called');
     },
   });
 
-  // m1 (5350) is ignored; remaining: m6 (3100 Go) + m4 (110 Zen) + m5 (15 Zen) = 3225.
-  assert.equal(result.summary.kpi.totalTokens, 3225);
-  assert.equal(result.summary.platforms.opc.totalTokens, 3225);
-  assert.equal(result.summary.tiers['opc-go'].totalTokens, 3100);
+  // Every record counts: m1 (5350 Go) + m6 (3100 Go) + m4 (110 Zen) + m5 (15 Zen) = 8575.
+  assert.equal(result.summary.kpi.totalTokens, 8575);
+  assert.equal(result.summary.platforms.opc.totalTokens, 8575);
+  assert.equal(result.summary.tiers['opc-go'].totalTokens, 8450);
   assert.equal(result.summary.tiers['opc-zen'].totalTokens, 125);
-  assert.equal(result.ext.projects.find((p) => p.projectName === 'proj-v2').totalTokens, 125);
+  assert.equal(result.ext.projects.find((p) => p.projectName === 'proj-v2').totalTokens, 5475);
   assert.equal(result.ext.projects.find((p) => p.projectName === 'proj-v1').totalTokens, 3100);
-  assert.equal(result.ext.models.some((m) => m.totalTokens === 5350), false);
-  assert.equal(result.ext.recentSessions.some((s) => s.tier === 'opc-go' && s.sessionId === 'ses_v2'), false);
+  assert.equal(result.ext.models.some((m) => m.totalTokens === 8450), true);
+  assert.equal(result.ext.models.some((m) => m.totalTokens === 110), true);
+  assert.equal(
+    result.ext.recentSessions.reduce((sum, s) => sum + (Number(s.totalTokens) || 0), 0),
+    8575,
+  );
 
   const modelEntry = result.view.models.find((m) => m.model === 'deepseek-v4.1-flash-free');
   assert.ok(modelEntry);
@@ -2119,7 +2121,7 @@ test('OpenCode CLI range aggregates avoid long-context tiers, live peak/off-peak
   assert.equal(scalar.costApprox, true);
 });
 
-test('Codex record ids are shared, bounded <=128 chars, aligned on compaction, and ignore works across diag + tokens', async (t) => {
+test('Codex record ids are shared, bounded <=128 chars, and aligned on compaction across diag + tokens', async (t) => {
   const root = makeTempDir(t);
   const codexDir = path.join(root, 'codex');
   const dataDir = path.join(root, 'data');
@@ -2160,27 +2162,6 @@ test('Codex record ids are shared, bounded <=128 chars, aligned on compaction, a
     assert.ok(id.length <= 128, `record id must be <=128 chars, got ${id.length}`);
     assert.ok(id.startsWith('codex:'));
   }
-
-  const ignoredId = tokenIds[0];
-  const tokensFiltered = collectCodexTokenAnalytics({
-    codexDir,
-    dataDir,
-    nowMs: NOW,
-    ignoredIds: new Set([ignoredId]),
-  });
-  const diagFiltered = await queryHubDiagnostics({
-    codexDir,
-    dataDir,
-    openCodeDbPath: path.join(root, 'missing.db'),
-    scope: 'gpt',
-    rangePreset: 'all',
-    nowMs: NOW,
-    ignoredIds: new Set([ignoredId]),
-  });
-  assert.equal(tokensFiltered.records.some((r) => r.recordId === ignoredId), false);
-  assert.equal(diagFiltered.items.some((it) => it.reqId === ignoredId), false);
-  assert.equal(tokensFiltered.records.length, 1);
-  assert.equal(diagFiltered.items.length, 1);
 });
 
 test('sub-micro-dollar call costs accumulate with full precision and round only in final KPI/heatmap output', async (t) => {

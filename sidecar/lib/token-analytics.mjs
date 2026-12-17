@@ -183,33 +183,6 @@ function recordCostUsd(record) {
   return nonNeg(record.costUsd);
 }
 
-function normalizeIgnoredIdSet(raw) {
-  if (raw instanceof Set) {
-    const out = new Set();
-    for (const id of raw) {
-      if (typeof id === 'string' && id.trim()) out.add(id.trim());
-    }
-    return out;
-  }
-  if (Array.isArray(raw)) {
-    const out = new Set();
-    for (const item of raw) {
-      if (typeof item === 'string' && item.trim()) out.add(item.trim());
-      else if (item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim()) {
-        out.add(item.id.trim());
-      }
-    }
-    return out;
-  }
-  return new Set();
-}
-
-function isIgnoredRecordId(record, ignoredSet) {
-  if (!ignoredSet || ignoredSet.size === 0 || !record) return false;
-  const id = record.recordId ?? record.messageId ?? record.id ?? '';
-  return typeof id === 'string' && id !== '' && ignoredSet.has(id);
-}
-
 function buildRateSummary(model, options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
   const registry = opts.pricingRegistry || opts.registry || getDefaultPricingRegistry();
@@ -1066,12 +1039,9 @@ export function collectCodexTokenAnalytics({
   nowMs,
   pricingRegistry,
   registry,
-  ignoredIds,
-  ignoredSet,
   holidayMap,
 } = {}) {
   const reg = pricingRegistry || registry || null;
-  const ignored = normalizeIgnoredIdSet(ignoredIds ?? ignoredSet);
   const dir = codexDir || path.join(os.homedir(), '.codex');
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
   const sessionsDir = path.join(dir, 'sessions');
@@ -1142,9 +1112,7 @@ export function collectCodexTokenAnalytics({
     if (wrote) cachePersisted = true;
   }
 
-  const filteredRecords = ignored.size
-    ? records.filter((record) => !isIgnoredRecordId(record, ignored))
-    : records;
+  const filteredRecords = records;
   // Re-price every record (including incremental cache hits) dynamically so
   // models.dev / override updates take effect immediately.
   for (const record of filteredRecords) {
@@ -1764,8 +1732,6 @@ export async function collectOpenCodeTokenAnalytics({
   nowMs,
   pricingRegistry,
   registry,
-  ignoredIds,
-  ignoredSet,
   holidayMap,
 } = {}) {
   const rangeNorm = normalizeTokenRange(range);
@@ -1775,9 +1741,6 @@ export async function collectOpenCodeTokenAnalytics({
     pricingRegistry: pricingRegistry || registry || null,
     holidayMap,
   };
-  const ignored = normalizeIgnoredIdSet(ignoredIds ?? ignoredSet);
-  const filterIgnored = (records) =>
-    ignored.size ? records.filter((record) => !isIgnoredRecordId(record, ignored)) : records;
 
   let sqliteFailureReason = null;
   if (dbPath && fs.existsSync(dbPath)) {
@@ -1792,7 +1755,7 @@ export async function collectOpenCodeTokenAnalytics({
           source: 'sqlite',
           reason: null,
           message: null,
-          records: filterIgnored(records),
+          records,
         };
       } catch (err) {
         sqliteFailureReason = sanitizeErrorReason(
@@ -1812,7 +1775,7 @@ export async function collectOpenCodeTokenAnalytics({
     const args = ['stats', '--days', String(rangeToCliDays(rangeNorm)), '--models', '--json'];
     const raw = await Promise.resolve().then(() => runner(args, CLI_TIMEOUT_MS));
     const { records, unidentifiedProviderCount } = parseCliOpenCodeRecords(raw, now, pricingOptions);
-    const keptRecords = filterIgnored(records);
+    const keptRecords = records;
     if (keptRecords.length === 0 && unidentifiedProviderCount > 0) {
       return {
         available: false,
@@ -3005,14 +2968,11 @@ export async function collectHubTokenAnalytics({
   nowMs,
   pricingRegistry,
   registry,
-  ignoredIds,
-  ignoredSet,
 } = {}) {
   const scopeNorm = normalizeTokenScope(scope);
   const ctx = buildRangeContext(range, nowMs, dates);
   const now = ctx.now;
   const reg = pricingRegistry || registry || null;
-  const ignored = normalizeIgnoredIdSet(ignoredIds ?? ignoredSet);
 
   const [codex, opc, agy] = await Promise.all([
     scopeNorm !== 'opc'
@@ -3022,7 +2982,6 @@ export async function collectHubTokenAnalytics({
             dataDir,
             nowMs: now,
             pricingRegistry: reg,
-            ignoredIds: ignored,
           }),
         )
       : null,
@@ -3033,7 +2992,6 @@ export async function collectHubTokenAnalytics({
           range: ctx.range,
           nowMs: now,
           pricingRegistry: reg,
-          ignoredIds: ignored,
         })
       : null,
     scopeNorm === 'all'
@@ -3043,12 +3001,8 @@ export async function collectHubTokenAnalytics({
 
   const gptRawRecords = Array.isArray(codex?.records) ? codex.records : [];
   const opcRawRecords = Array.isArray(opc?.records) ? opc.records : [];
-  const gptAllRecords = ignored.size
-    ? gptRawRecords.filter((record) => !isIgnoredRecordId(record, ignored))
-    : gptRawRecords;
-  const opcAllRecords = ignored.size
-    ? opcRawRecords.filter((record) => !isIgnoredRecordId(record, ignored))
-    : opcRawRecords;
+  const gptAllRecords = gptRawRecords;
+  const opcAllRecords = opcRawRecords;
   const allRecords = [...gptAllRecords, ...opcAllRecords];
 
   const gptRangeRecords = filterRecordsByRange(gptAllRecords, ctx);

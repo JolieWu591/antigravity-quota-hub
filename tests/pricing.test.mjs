@@ -6,8 +6,11 @@ import { test } from 'node:test';
 
 import {
   BUILTIN_PRICING_BASELINE,
+  CACHE_SCHEMA_VERSION,
   CN_HOLIDAY_URLS,
   MODELS_DEV_API_URL,
+  __internals,
+  compareModelsNewestFirst,
   createPricingRegistry,
   estimateCallCost,
   getDefaultPricingRegistry,
@@ -868,4 +871,264 @@ test('pricingVersion increments on models sync and override file changes and app
   const snapshot = registry.getCatalogSnapshot({ nowMs: NOW });
   assert.equal(snapshot.pricingVersion, v3);
   assert.equal(registry.resolveModelPricing('gpt-6.3-astra', { timestampMs: NOW }).source, 'override');
+});
+
+/* ------------------------------------------------------------------ */
+/* UX v2: releaseDate ordering, dynamic subscriptions, schema v2 cache */
+/* ------------------------------------------------------------------ */
+
+test('baseline carries releaseDate metadata and compareModelsNewestFirst sorts newest-first with version tie-break', () => {
+  for (const [id, entry] of Object.entries(BUILTIN_PRICING_BASELINE)) {
+    assert.match(String(entry.releaseDate || ''), /^\d{4}-\d{2}-\d{2}$/, `${id} releaseDate must be YYYY-MM-DD`);
+  }
+  assert.equal(BUILTIN_PRICING_BASELINE['gpt-6.3-astra'].releaseDate, '2026-11-18');
+  assert.equal(BUILTIN_PRICING_BASELINE['gpt-5'].releaseDate, '2025-08-07');
+  assert.equal(BUILTIN_PRICING_BASELINE['o4'].releaseDate, '2025-04-16');
+  assert.equal(BUILTIN_PRICING_BASELINE['o3'].releaseDate, '2025-04-16');
+  assert.equal(BUILTIN_PRICING_BASELINE['deepseek-v4.1-flash'].releaseDate, '2026-11-25');
+  assert.equal(BUILTIN_PRICING_BASELINE['gemini-4-neon'].releaseDate, '2026-12-01');
+  assert.equal(BUILTIN_PRICING_BASELINE['claude-opus-5-5'].releaseDate, '2026-11-05');
+  assert.equal(BUILTIN_PRICING_BASELINE['minimax-m3'].releaseDate, '2026-07-15');
+  assert.equal(CACHE_SCHEMA_VERSION, 2);
+
+  const sorted = [
+    { canonicalId: 'deepseek-v3', releaseDate: '2025-03-24' },
+    { canonicalId: 'gpt-6.3-astra', releaseDate: '2026-11-18' },
+    { canonicalId: 'gpt-6.2-sol', releaseDate: '2026-10-20' },
+    { canonicalId: 'no-date-model', releaseDate: '' },
+  ].sort(compareModelsNewestFirst);
+  assert.deepEqual(sorted.map((x) => x.canonicalId), [
+    'gpt-6.3-astra',
+    'gpt-6.2-sol',
+    'deepseek-v3',
+    'no-date-model',
+  ]);
+
+  const sameDate = ['gpt-5', 'gpt-6.1-sol', 'claude-opus-5-5', 'gpt-6', 'gpt-6.3-astra', 'gpt-4.8']
+    .map((id) => ({ canonicalId: id, releaseDate: '2026-01-01' }))
+    .sort(compareModelsNewestFirst);
+  assert.deepEqual(sameDate.slice(0, 5).map((x) => x.canonicalId), [
+    'gpt-6.3-astra',
+    'gpt-6.1-sol',
+    'gpt-6',
+    'claude-opus-5-5',
+    'gpt-5',
+  ]);
+  assert.equal(sameDate[5].canonicalId, 'gpt-4.8');
+  assert.equal(compareModelsNewestFirst({ canonicalId: 'b', releaseDate: '2026-01-01' }, { canonicalId: 'a', releaseDate: '2026-01-01' }) > 0, true);
+});
+
+test('compactModelsDev preserves releaseDate (release_date / last_updated) and subscription metadata', () => {
+  const compacted = __internals.compactModelsDev({
+    openai: {
+      models: {
+        'gpt-6.3-astra': {
+          name: 'GPT-6.3 Astra',
+          release_date: '2026-12-09',
+          cost: { input: 9, output: 45, cache_read: 0.45 },
+        },
+      },
+    },
+    deepseek: {
+      models: {
+        'deepseek-v4.1-flash': {
+          name: 'DeepSeek V4.1 Flash',
+          last_updated: '2026-11-20T00:00:00Z',
+          cost: { input: 0.15, output: 0.6 },
+        },
+      },
+    },
+  });
+  assert.equal(compacted['gpt-6.3-astra'].releaseDate, '2026-12-09');
+  assert.equal(compacted['deepseek-v4.1-flash'].releaseDate, '2026-11-20');
+  assert.ok(compacted.subscriptions);
+  assert.ok(Array.isArray(compacted.subscriptions.opc));
+  assert.ok(Array.isArray(compacted.subscriptions.gpt));
+  assert.ok(Array.isArray(compacted.subscriptions.agy));
+  assert.ok(compacted.subscriptions.agy.includes('gemini-4-neon'));
+  assert.ok(compacted.subscriptions.opc.includes('deepseek-v4.1-flash'));
+  assert.ok(compacted.subscriptions.gpt.includes('gpt-6.3-astra'));
+  assert.equal(Object.keys(compacted).includes('subscriptions'), false, 'subscriptions must be non-enumerable');
+});
+
+test('schema v1 pricing cache without releaseDate is discarded so a fresh models.dev sync runs', async (t) => {
+  const dataDir = makeTempDir(t);
+  const cachePath = path.join(dataDir, 'pricing-registry-cache.json');
+  fs.writeFileSync(
+    cachePath,
+    JSON.stringify({
+      version: 1,
+      syncedAt: new Date(NOW).toISOString(),
+      source: 'models.dev',
+      models: {
+        'gpt-6.3-astra': {
+          in: 99,
+          cache: 1,
+          out: 99,
+          provider: 'openai',
+          displayName: 'Stale',
+          source: 'models.dev',
+          approx: false,
+        },
+      },
+    }),
+    'utf8',
+  );
+
+  const staleRegistry = createPricingRegistry({
+    dataDir,
+    nowFn: () => NOW,
+    fetchFn: async () => jsonResponse({}, 404),
+    disableAutoSync: true,
+  });
+  const staleGpt = staleRegistry.resolveModelPricing('gpt-6.3-astra', { timestampMs: NOW });
+  assert.equal(staleGpt.source, 'baseline');
+  assert.equal(staleGpt.in, 8);
+
+  let fetched = 0;
+  const freshRegistry = createPricingRegistry({
+    dataDir,
+    nowFn: () => NOW,
+    fetchFn: async (url) => {
+      if (String(url) === MODELS_DEV_API_URL) {
+        fetched += 1;
+        return jsonResponse({
+          openai: {
+            models: {
+              'gpt-6.3-astra': {
+                name: 'GPT-6.3 Astra',
+                release_date: '2026-12-10',
+                cost: { input: 9, output: 45, cache_read: 0.45 },
+              },
+            },
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    },
+    disableAutoSync: true,
+  });
+  const refresh = await freshRegistry.refresh({ force: false, nowMs: NOW });
+  assert.equal(refresh.modelsUpdated, true);
+  assert.equal(fetched, 1);
+  const updated = freshRegistry.resolveModelPricing('gpt-6.3-astra', { timestampMs: NOW });
+  assert.equal(updated.source, 'models.dev');
+  assert.equal(updated.in, 9);
+  assert.equal(updated.releaseDate, '2026-12-10');
+  const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+  assert.equal(cached.version, 2);
+  assert.equal(cached.models['gpt-6.3-astra'].releaseDate, '2026-12-10');
+  assert.ok(cached.subscriptions && Array.isArray(cached.subscriptions.opc));
+});
+
+test('getCatalogSnapshot sorts newest-first, exposes dynamic subscriptions and provider summary', async (t) => {
+  const dataDir = makeTempDir(t);
+  const fetchFn = async (url) => {
+    if (String(url) === MODELS_DEV_API_URL) {
+      return jsonResponse({
+        openai: {
+          models: {
+            'gpt-6.3-astra': {
+              name: 'GPT-6.3 Astra',
+              release_date: '2026-12-09',
+              cost: { input: 9, output: 45, cache_read: 0.45 },
+            },
+            'whisper-1': { name: 'Whisper', release_date: '2026-12-01', cost: { input: 1, output: 2 } },
+            'text-embedding-3-large': {
+              name: 'Embed',
+              release_date: '2026-12-01',
+              cost: { input: 0.1, output: 0.1 },
+            },
+            'gpt-5-codex': {
+              name: 'GPT-5 Codex',
+              release_date: '2026-12-02',
+              cost: { input: 1.25, output: 10 },
+            },
+          },
+        },
+        'opencode-go': {
+          models: {
+            'deepseek-v4.1-flash': { name: 'DS Flash', cost: { input: 0.15, output: 0.6 } },
+            'totally-unknown-free': { name: 'Unknown', cost: { input: 0, output: 0 } },
+          },
+        },
+        opencode: {
+          models: {
+            'deepseek-v4.1-flash-free': { name: 'DS Free', cost: { input: 0, output: 0 } },
+            'mystery-zero-only': { name: 'Mystery', cost: { input: 0, output: 0 } },
+          },
+        },
+      });
+    }
+    return jsonResponse({}, 404);
+  };
+  const registry = createPricingRegistry({ dataDir, nowFn: () => NOW, fetchFn, disableAutoSync: true });
+  await registry.refresh({ force: true, nowMs: NOW });
+  const snap = registry.getCatalogSnapshot({
+    activeModels: [
+      { id: 'gemini-4-neon', platform: 'AGY' },
+      { id: 'gpt-5-codex', platform: 'GPT' },
+      { id: 'deepseek-v4.1-flash', platform: 'OPC · Zen' },
+      { id: 'gpt-6.3-astra', platform: 'GPT' },
+    ],
+    nowMs: NOW,
+  });
+
+  assert.deepEqual(Object.keys(snap.subscriptions), ['AGY', 'GPT', 'OPC']);
+  assert.equal(snap.subscriptions.AGY.id, 'AGY');
+  assert.equal(snap.subscriptions.AGY.name, 'AGY');
+  assert.equal(snap.subscriptions.AGY.subtitle, 'Google AI Pro');
+  assert.equal(snap.subscriptions.GPT.subtitle, 'ChatGPT Plus');
+  assert.equal(snap.subscriptions.OPC.subtitle, 'OpenCode Go / Zen');
+
+  const verifySorted = (list, label) => {
+    const dates = list.map((m) => m.releaseDate).filter(Boolean);
+    for (let i = 1; i < dates.length; i += 1) {
+      assert.ok(dates[i - 1] >= dates[i], `${label} must be sorted newest-first (${dates[i - 1]} < ${dates[i]})`);
+    }
+  };
+  verifySorted(snap.allModels, 'allModels');
+  verifySorted(snap.activeModels, 'activeModels');
+  for (const key of ['AGY', 'GPT', 'OPC']) verifySorted(snap.subscriptions[key].models, `subscriptions.${key}`);
+
+  assert.ok(snap.allModels.every((m) => m.id === m.canonicalId && typeof m.releaseDate === 'string'));
+  assert.ok(snap.activeModels.every((m) => m.id === m.canonicalId && typeof m.releaseDate === 'string'));
+  assert.equal(snap.allModels[0].releaseDate, '2026-12-09');
+  assert.equal(snap.allModels[0].canonicalId, 'gpt-6.3-astra');
+  assert.equal(snap.allModels[snap.allModels.length - 1].releaseDate, '2025-03-24');
+
+  const gptIds = snap.subscriptions.GPT.models.map((m) => m.canonicalId);
+  assert.ok(gptIds.includes('gpt-6.3-astra'));
+  assert.ok(gptIds.includes('gpt-5-codex'));
+  assert.equal(gptIds.includes('whisper-1'), false);
+  assert.equal(gptIds.includes('text-embedding-3-large'), false);
+
+  const opcIds = snap.subscriptions.OPC.models.map((m) => m.canonicalId);
+  assert.ok(opcIds.includes('deepseek-v4.1-flash'));
+  assert.ok(opcIds.includes('deepseek-v4-flash'));
+  assert.ok(opcIds.includes('claude-haiku-5-5'));
+  assert.equal(opcIds.includes('totally-unknown-free'), false);
+  assert.equal(opcIds.includes('mystery-zero-only'), false);
+  const ds = snap.subscriptions.OPC.models.find((m) => m.canonicalId === 'deepseek-v4.1-flash');
+  assert.ok(ds.in > 0 && ds.out > 0, 'OPC prices must resolve from canonical upstream, never $0');
+
+  const agyIds = snap.subscriptions.AGY.models.map((m) => m.canonicalId);
+  for (const id of [
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'gemini-4-argon',
+    'gemini-4-hydrogen',
+    'claude-opus-5-5',
+    'claude-sonnet-5-5',
+  ]) {
+    assert.ok(agyIds.includes(id), `AGY pool missing ${id}`);
+  }
+
+  assert.deepEqual(
+    snap.providers.slice(0, 10).map((p) => p.id),
+    ['openai', 'anthropic', 'google', 'deepseek', 'minimax', 'xai', 'alibaba', 'moonshotai', 'zhipuai', 'xiaomi'],
+  );
+  const openProvider = snap.providers.find((p) => p.id === 'openai');
+  assert.ok(openProvider && openProvider.count >= 1);
+  assert.ok(openProvider.name === 'OpenAI');
 });

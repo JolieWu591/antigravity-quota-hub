@@ -1392,51 +1392,7 @@ function writeCodexDiagIndex(cachePath, dataDir, payload) {
  *
  * @returns {Array<Record<string, any>>} conversation objects
  */
-function normalizeIgnoredIdSet(ignoredIds) {
-  if (ignoredIds instanceof Set) {
-    const out = new Set();
-    for (const id of ignoredIds) {
-      if (typeof id === 'string' && id.trim()) out.add(id.trim());
-    }
-    return out;
-  }
-  if (Array.isArray(ignoredIds)) {
-    const out = new Set();
-    for (const item of ignoredIds) {
-      if (typeof item === 'string' && item.trim()) out.add(item.trim());
-      else if (item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim()) {
-        out.add(item.id.trim());
-      }
-    }
-    return out;
-  }
-  return new Set();
-}
-
-function filterConversationsByIgnored(conversations, ignoredIds) {
-  const ignored = normalizeIgnoredIdSet(ignoredIds);
-  if (!ignored.size || !Array.isArray(conversations)) return conversations;
-  const out = [];
-  for (const conv of conversations) {
-    if (!conv || typeof conv !== 'object') continue;
-    const calls = Array.isArray(conv.resolvedCalls) ? conv.resolvedCalls : [];
-    const keptCalls = calls.filter((call) => {
-      const id = call && call.reqId !== undefined && call.reqId !== null ? String(call.reqId) : '';
-      return !(id && ignored.has(id));
-    });
-    if (keptCalls.length === calls.length) {
-      out.push(conv);
-      continue;
-    }
-    if (keptCalls.length === 0 && !(Array.isArray(conv.compactionMarkers) && conv.compactionMarkers.length)) {
-      continue;
-    }
-    out.push({ ...conv, resolvedCalls: keptCalls });
-  }
-  return out;
-}
-
-export function collectCodexDiagConversations({ codexDir, dataDir, nowMs, ignoredIds } = {}) {
+export function collectCodexDiagConversations({ codexDir, dataDir, nowMs } = {}) {
   const dir = codexDir || DEFAULT_CODEX_DIR;
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
   const sessionsDir = path.join(dir, 'sessions');
@@ -1490,7 +1446,7 @@ export function collectCodexDiagConversations({ codexDir, dataDir, nowMs, ignore
     });
   }
 
-  return filterConversationsByIgnored(conversations, ignoredIds);
+  return conversations;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1919,14 +1875,13 @@ export async function collectOpenCodeDiagConversations({
   openCodeDbPath,
   nowMs,
   force = false,
-  ignoredIds,
 } = {}) {
   const dbPath = openCodeDbPath || DEFAULT_OPENCODE_DB_PATH;
   if (!dbPath || !fs.existsSync(dbPath)) return [];
   const sig = getSqliteFilesSig(dbPath);
   const cached = openCodeDiagCache.get(dbPath);
   if (!force && cached && cached.sig === sig) {
-    return filterConversationsByIgnored(cached.conversations, ignoredIds);
+    return cached.conversations;
   }
   const DatabaseSyncCtor = await loadDatabaseSync();
   if (!DatabaseSyncCtor) return [];
@@ -1937,7 +1892,7 @@ export async function collectOpenCodeDiagConversations({
       Number.isFinite(nowMs) ? nowMs : Date.now(),
     );
     openCodeDiagCache.set(dbPath, { sig, conversations });
-    return filterConversationsByIgnored(conversations, ignoredIds);
+    return conversations;
   } catch {
     return [];
   }
@@ -2888,13 +2843,6 @@ export async function queryHubDiagnostics(options = {}) {
     ? { ...DEFAULT_DIAG_THRESHOLDS, ...opts.thresholds }
     : DEFAULT_DIAG_THRESHOLDS;
   const pricingRegistry = opts.pricingRegistry || opts.registry || null;
-  const ignoredIds = normalizeIgnoredIdSet(opts.ignoredIds);
-  const ignoredRecords = Array.isArray(opts.ignoredRecords) ? opts.ignoredRecords : [];
-  const isIgnoredEvent = (event) => {
-    if (!ignoredIds.size || !event) return false;
-    const id = event.reqId ?? event.id ?? '';
-    return typeof id === 'string' && id !== '' && ignoredIds.has(id);
-  };
 
   const degraded = new Set();
   let fx = { ...(lastKnownFx ?? FALLBACK_FX) };
@@ -2910,7 +2858,6 @@ export async function queryHubDiagnostics(options = {}) {
           codexDir: opts.codexDir,
           dataDir: opts.dataDir,
           nowMs,
-          ignoredIds,
         }),
       )
     : Promise.resolve([]);
@@ -2919,7 +2866,6 @@ export async function queryHubDiagnostics(options = {}) {
         openCodeDbPath: opts.openCodeDbPath,
         nowMs,
         force,
-        ignoredIds,
       })
     : Promise.resolve([]);
   const agyPoolWindows = wantAgy ? buildAgyPoolWindows(opts.agyOverview) : [];
@@ -2966,10 +2912,10 @@ export async function queryHubDiagnostics(options = {}) {
   ];
   const localEvents = buildConversationEvents(localConversations, thresholds, {
     pricingRegistry,
-  }).filter((event) => !isIgnoredEvent(event));
+  });
   const agyItems =
     includeAgyInResults && Array.isArray(agyData?.items)
-      ? [...agyData.items].filter((item) => !isIgnoredEvent(item))
+      ? [...agyData.items]
       : [];
   const hasAgyFullSummary = Boolean(
     includeAgyInResults && agyData?.available && agyData.summary && typeof agyData.summary === 'object',
@@ -3148,7 +3094,6 @@ export async function queryHubDiagnostics(options = {}) {
       totalPages,
     },
     items: filtered.slice(offset, offset + safePageSize),
-    ignoredRecords,
     degradedSources: [...degraded].sort(),
   };
 }

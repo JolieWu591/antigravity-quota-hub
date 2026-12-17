@@ -49,20 +49,39 @@ export const DEEPSEEK_PEAK_WINDOWS = Object.freeze([
 
 export const DEEPSEEK_PEAK_HOURS = Object.freeze([9, 10, 11, 14, 15, 16, 17]);
 
+/** Bump whenever the on-disk pricing cache schema changes (e.g. releaseDate / subscriptions). */
+export const CACHE_SCHEMA_VERSION = 2;
+
+export const PROVIDER_DISPLAY_NAMES = Object.freeze({
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  google: 'Google',
+  deepseek: 'DeepSeek',
+  minimax: 'MiniMax',
+  xai: 'xAI',
+  alibaba: 'Alibaba / Qwen',
+  moonshotai: 'Moonshot / Kimi',
+  zhipuai: 'Zhipu / GLM',
+  xiaomi: 'Xiaomi / MiMo',
+});
+
 /* ------------------------------------------------------------------ */
 /* Built-in official API baseline (USD per 1M tokens)                  */
 /* ------------------------------------------------------------------ */
 
 /**
- * @param {Record<string, any>} entry
+ * @param {Record<string, any>} peak
+ * @param {Record<string, any>} offPeak
+ * @param {string} releaseDate
  * @returns {Record<string, any>}
  */
-function deepseekEntry(peak, offPeak) {
+function deepseekEntry(peak, offPeak, releaseDate) {
   return {
     supportsOffPeak: true,
     peak: { ...peak },
     offPeak: { ...offPeak },
     provider: 'deepseek',
+    releaseDate,
   };
 }
 
@@ -77,6 +96,7 @@ export const BUILTIN_PRICING_BASELINE = Object.freeze({
     longContext: { in: 16, cache: 0.8, cacheWrite: 20, out: 60 },
     provider: 'openai',
     displayName: 'GPT-6.3 Astra',
+    releaseDate: '2026-11-18',
   },
   'gpt-6.2-astra': {
     in: 8,
@@ -87,6 +107,7 @@ export const BUILTIN_PRICING_BASELINE = Object.freeze({
     longContext: { in: 16, cache: 0.8, cacheWrite: 20, out: 60 },
     provider: 'openai',
     displayName: 'GPT-6.2 Astra',
+    releaseDate: '2026-10-20',
   },
   'gpt-6-astra': {
     in: 10,
@@ -97,6 +118,7 @@ export const BUILTIN_PRICING_BASELINE = Object.freeze({
     longContext: { in: 20, cache: 2, cacheWrite: 25, out: 75 },
     provider: 'openai',
     displayName: 'GPT-6 Astra',
+    releaseDate: '2026-08-15',
   },
   'gpt-6.2-sol': {
     in: 2,
@@ -106,6 +128,7 @@ export const BUILTIN_PRICING_BASELINE = Object.freeze({
     longContextThreshold: 272000,
     longContext: { in: 4, cache: 0.2, cacheWrite: 5, out: 15 },
     provider: 'openai',
+    releaseDate: '2026-10-20',
   },
   'gpt-6.1-sol': {
     in: 2,
@@ -115,6 +138,7 @@ export const BUILTIN_PRICING_BASELINE = Object.freeze({
     longContextThreshold: 272000,
     longContext: { in: 4, cache: 0.2, cacheWrite: 5, out: 15 },
     provider: 'openai',
+    releaseDate: '2026-09-29',
   },
   'gpt-6-sol': {
     in: 2,
@@ -124,6 +148,7 @@ export const BUILTIN_PRICING_BASELINE = Object.freeze({
     longContextThreshold: 272000,
     longContext: { in: 4, cache: 0.2, cacheWrite: 5, out: 15 },
     provider: 'openai',
+    releaseDate: '2026-08-15',
   },
   'gpt-6-luna': {
     in: 0.1,
@@ -133,6 +158,7 @@ export const BUILTIN_PRICING_BASELINE = Object.freeze({
     longContextThreshold: 272000,
     longContext: { in: 0.2, cache: 0.02, cacheWrite: 0.25, out: 0.75 },
     provider: 'openai',
+    releaseDate: '2026-08-15',
   },
   'gpt-5.4': {
     in: 2.5,
@@ -141,63 +167,82 @@ export const BUILTIN_PRICING_BASELINE = Object.freeze({
     longContextThreshold: 272000,
     longContext: { in: 5, cache: 0.5, out: 22.5 },
     provider: 'openai',
+    releaseDate: '2026-03-05',
   },
-  'gpt-5.4-mini': { in: 0.75, cache: 0.075, out: 4.5, provider: 'openai' },
-  'gpt-5.4-nano': { in: 0.2, cache: 0.02, out: 1.25, provider: 'openai' },
-  'gpt-5.3-codex': { in: 1.75, cache: 0.175, out: 14, provider: 'openai' },
+  'gpt-5.4-mini': { in: 0.75, cache: 0.075, out: 4.5, provider: 'openai', releaseDate: '2026-03-17' },
+  'gpt-5.4-nano': { in: 0.2, cache: 0.02, out: 1.25, provider: 'openai', releaseDate: '2026-03-17' },
+  'gpt-5.3-codex': { in: 1.75, cache: 0.175, out: 14, provider: 'openai', releaseDate: '2026-02-05' },
+  'gpt-5': {
+    in: 1.25,
+    cache: 0.125,
+    out: 10,
+    provider: 'openai',
+    displayName: 'GPT-5',
+    releaseDate: '2025-08-07',
+  },
+  o4: { in: 2, cache: 0.5, out: 8, provider: 'openai', releaseDate: '2025-04-16' },
+  o3: { in: 2, cache: 0.5, out: 8, provider: 'openai', releaseDate: '2025-04-16' },
 
   /* DeepSeek */
   'deepseek-v4.1-flash': deepseekEntry(
     { in: 0.3, cache: 0.006, out: 1.2 },
     { in: 0.15, cache: 0.003, out: 0.6 },
+    '2026-11-25',
   ),
   'deepseek-v4-flash': deepseekEntry(
     { in: 0.3, cache: 0.006, out: 1.2 },
     { in: 0.15, cache: 0.003, out: 0.6 },
+    '2026-09-15',
   ),
   'deepseek-flash': deepseekEntry(
     { in: 0.3, cache: 0.006, out: 1.2 },
     { in: 0.15, cache: 0.003, out: 0.6 },
+    '2026-11-25',
   ),
   'deepseek-v4-pro': deepseekEntry(
     { in: 0.66, cache: 0.022, out: 1.98 },
     { in: 0.33, cache: 0.011, out: 0.99 },
+    '2026-09-15',
   ),
   'deepseek-v3': deepseekEntry(
     { in: 0.27, cache: 0.07, out: 1.1 },
     { in: 0.135, cache: 0.035, out: 0.55 },
+    '2025-03-24',
   ),
   'deepseek-chat': deepseekEntry(
     { in: 0.27, cache: 0.07, out: 1.1 },
     { in: 0.135, cache: 0.035, out: 0.55 },
+    '2025-03-24',
   ),
   'deepseek-reasoner': deepseekEntry(
     { in: 0.27, cache: 0.07, out: 1.1 },
     { in: 0.135, cache: 0.035, out: 0.55 },
+    '2025-05-28',
   ),
 
   /* Google */
-  'gemini-4-carbon': { in: 4, cache: 0.2, out: 20, provider: 'google' },
-  'gemini-4-argon': { in: 4, cache: 0.2, out: 20, provider: 'google' },
-  'gemini-4-neon': { in: 3, cache: 0.15, out: 15, provider: 'google' },
-  'gemini-4-hydrogen': { in: 1.5, cache: 0.075, out: 7.5, provider: 'google' },
-  'gemini-3.8-flash': { in: 0.75, cache: 0.075, out: 3.75, provider: 'google' },
-  'gemini-3-pro': { in: 2, cache: 0.2, out: 12, provider: 'google' },
-  'gemini-3.1-pro': { in: 2, cache: 0.2, out: 12, provider: 'google' },
-  'gemini-2.5-pro': { in: 1.25, cache: 0.125, out: 10, provider: 'google' },
+  'gemini-4-carbon': { in: 4, cache: 0.2, out: 20, provider: 'google', releaseDate: '2026-11-12' },
+  'gemini-4-argon': { in: 4, cache: 0.2, out: 20, provider: 'google', releaseDate: '2026-11-12' },
+  'gemini-4-neon': { in: 3, cache: 0.15, out: 15, provider: 'google', releaseDate: '2026-12-01' },
+  'gemini-4-hydrogen': { in: 1.5, cache: 0.075, out: 7.5, provider: 'google', releaseDate: '2026-11-12' },
+  'gemini-3.8-flash': { in: 0.75, cache: 0.075, out: 3.75, provider: 'google', releaseDate: '2026-09-02' },
+  'gemini-3-pro': { in: 2, cache: 0.2, out: 12, provider: 'google', releaseDate: '2026-02-10' },
+  'gemini-3.1-pro': { in: 2, cache: 0.2, out: 12, provider: 'google', releaseDate: '2026-05-15' },
+  'gemini-2.5-pro': { in: 1.25, cache: 0.125, out: 10, provider: 'google', releaseDate: '2025-06-17' },
 
   /* Anthropic */
-  'claude-opus-5-5': { in: 4, cache: 0.2, cacheWrite: 5, out: 20, provider: 'anthropic' },
-  'claude-sonnet-5-5': { in: 2, cache: 0.1, cacheWrite: 2.5, out: 10, provider: 'anthropic' },
-  'claude-opus-5': { in: 5, cache: 0.5, cacheWrite: 6.25, out: 25, provider: 'anthropic' },
-  'claude-sonnet-5': { in: 2, cache: 0.2, cacheWrite: 2.5, out: 10, provider: 'anthropic' },
-  'claude-opus-4-6': { in: 5, cache: 0.5, out: 25, provider: 'anthropic' },
-  'claude-sonnet-4-6': { in: 3, cache: 0.3, out: 15, provider: 'anthropic' },
+  'claude-opus-5-5': { in: 4, cache: 0.2, cacheWrite: 5, out: 20, provider: 'anthropic', releaseDate: '2026-11-05' },
+  'claude-sonnet-5-5': { in: 2, cache: 0.1, cacheWrite: 2.5, out: 10, provider: 'anthropic', releaseDate: '2026-11-05' },
+  'claude-haiku-5-5': { in: 1, cache: 0.1, cacheWrite: 1.25, out: 5, provider: 'anthropic', releaseDate: '2026-11-05' },
+  'claude-opus-5': { in: 5, cache: 0.5, cacheWrite: 6.25, out: 25, provider: 'anthropic', releaseDate: '2026-07-20' },
+  'claude-sonnet-5': { in: 2, cache: 0.2, cacheWrite: 2.5, out: 10, provider: 'anthropic', releaseDate: '2026-07-20' },
+  'claude-opus-4-6': { in: 5, cache: 0.5, out: 25, provider: 'anthropic', releaseDate: '2026-02-05' },
+  'claude-sonnet-4-6': { in: 3, cache: 0.3, out: 15, provider: 'anthropic', releaseDate: '2026-02-05' },
 
   /* MiniMax */
-  'minimax-m3.1-flash': { in: 0.15, cache: 0.015, out: 0.6, provider: 'minimax' },
-  'minimax-m3': { in: 0.3, cache: 0.03, out: 1.2, provider: 'minimax' },
-  'minimax-m2.7': { in: 0.3, cache: 0.03, out: 1.2, provider: 'minimax' },
+  'minimax-m3.1-flash': { in: 0.15, cache: 0.015, out: 0.6, provider: 'minimax', releaseDate: '2026-10-28' },
+  'minimax-m3': { in: 0.3, cache: 0.03, out: 1.2, provider: 'minimax', releaseDate: '2026-07-15' },
+  'minimax-m2.7': { in: 0.3, cache: 0.03, out: 1.2, provider: 'minimax', releaseDate: '2026-04-10' },
 });
 
 const FALLBACK_PRICING = Object.freeze({
@@ -351,6 +396,55 @@ function humanizeModelId(id) {
       return part.charAt(0).toUpperCase() + part.slice(1);
     })
     .join(' ');
+}
+
+function normalizeReleaseDate(value) {
+  const text = String(value ?? '').trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : '';
+}
+
+function extractModelVersion(value) {
+  const text = String(value ?? '').toLowerCase();
+  if (!text) return [];
+  const dotted = text.match(/(\d+(?:\.\d+)+)/);
+  if (dotted) return dotted[1].split('.').map((n) => Number(n) || 0);
+  const claudeMajorMinor = text.match(/claude-(?:opus|sonnet|haiku)-(\d+)-(\d+)/);
+  if (claudeMajorMinor) return [Number(claudeMajorMinor[1]) || 0, Number(claudeMajorMinor[2]) || 0];
+  const single = text.match(/(\d+)/);
+  return single ? [Number(single[1]) || 0] : [];
+}
+
+/**
+ * Comparator used by the pricing drawer and catalog snapshot: newest release
+ * date first, semantic version descending as tie-breaker, then display name /
+ * canonical id ascending. Entries without a release date always sort last.
+ *
+ * @param {Record<string, any>} a
+ * @param {Record<string, any>} b
+ * @returns {number}
+ */
+export function compareModelsNewestFirst(a, b) {
+  const da = normalizeReleaseDate(a?.releaseDate);
+  const db = normalizeReleaseDate(b?.releaseDate);
+  if (da !== db) {
+    if (!da) return 1;
+    if (!db) return -1;
+    return da < db ? 1 : -1;
+  }
+  const idA = a?.canonicalId || a?.id || a?.displayName;
+  const idB = b?.canonicalId || b?.id || b?.displayName;
+  const va = extractModelVersion(idA);
+  const vb = extractModelVersion(idB);
+  const len = Math.max(va.length, vb.length);
+  for (let i = 0; i < len; i += 1) {
+    const x = va[i] || 0;
+    const y = vb[i] || 0;
+    if (x !== y) return y - x;
+  }
+  const na = String(a?.displayName || idA || '');
+  const nb = String(b?.displayName || idB || '');
+  if (na !== nb) return na.localeCompare(nb);
+  return String(idA || '').localeCompare(String(idB || ''));
 }
 
 /* ------------------------------------------------------------------ */
@@ -654,11 +748,13 @@ function pickOptionalWriteRate(source) {
 function normalizeBaselineEntry(id, raw) {
   const provider = raw.provider || '';
   const displayName = raw.displayName || humanizeModelId(id);
+  const releaseDate = normalizeReleaseDate(raw.releaseDate);
   if (raw.supportsOffPeak && raw.peak && raw.offPeak) {
     return {
       ...raw,
       provider,
       displayName,
+      releaseDate,
       source: 'baseline',
       approx: false,
       supportsOffPeak: true,
@@ -670,6 +766,7 @@ function normalizeBaselineEntry(id, raw) {
     ...raw,
     provider,
     displayName,
+    releaseDate,
     source: 'baseline',
     approx: false,
     supportsOffPeak: false,
@@ -691,6 +788,7 @@ function fallbackEntry(model, provider = '') {
     out: FALLBACK_PRICING.out,
     provider,
     displayName: humanizeModelId(model || 'unknown'),
+    releaseDate: '',
     supportsOffPeak: false,
     source: 'fallback',
     approx: true,
@@ -800,8 +898,121 @@ function computeEffective(
 }
 
 /* ------------------------------------------------------------------ */
-/* models.dev compaction / cache + overrides                           */
+/* Subscription catalogs + models.dev compaction / cache + overrides   */
 /* ------------------------------------------------------------------ */
+
+/** Built-in fallback subscription model lists (canonical IDs). */
+export const BUILTIN_SUBSCRIPTION_MODELS = Object.freeze({
+  AGY: Object.freeze([
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'gemini-4-argon',
+    'gemini-4-hydrogen',
+    'claude-opus-5-5',
+    'claude-sonnet-5-5',
+  ]),
+  GPT: Object.freeze([
+    'gpt-6.3-astra',
+    'gpt-6.2-astra',
+    'gpt-6-astra',
+    'gpt-6.2-sol',
+    'gpt-6.1-sol',
+    'gpt-6-sol',
+    'gpt-6-luna',
+    'gpt-5.4',
+    'gpt-5.4-mini',
+    'gpt-5.4-nano',
+    'gpt-5.3-codex',
+    'gpt-5',
+    'o4',
+    'o3',
+  ]),
+  OPC: Object.freeze([
+    'deepseek-v4.1-flash',
+    'deepseek-v4-flash',
+    'deepseek-v4-pro',
+    'minimax-m3.1-flash',
+    'minimax-m3',
+    'gemini-4-argon',
+    'gpt-6-luna',
+    'claude-haiku-5-5',
+  ]),
+});
+
+export const SUBSCRIPTION_META = Object.freeze({
+  AGY: Object.freeze({ id: 'AGY', name: 'AGY', subtitle: 'Google AI Pro' }),
+  GPT: Object.freeze({ id: 'GPT', name: 'GPT', subtitle: 'ChatGPT Plus' }),
+  OPC: Object.freeze({ id: 'OPC', name: 'OPC', subtitle: 'OpenCode Go / Zen' }),
+});
+
+const LEGACY_OPENAI_MODEL_RE =
+  /(davinci|whisper|tts|embedding|dall-e|dalle|realtime|healthcare|audio|image|transcribe|moderation|search|babbage|curie|ada)/i;
+const MODERN_OPENAI_MODEL_RE = /^(gpt-[56]|o[34](\b|-|$)|codex)/i;
+
+function dedupeCanonicalIds(list) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(list) ? list : []) {
+    const id = normalizePricingModelId(raw);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+function normalizeSubscriptionLists(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const pick = (upper, lower) => (Array.isArray(src[upper]) ? src[upper] : Array.isArray(src[lower]) ? src[lower] : []);
+  return {
+    AGY: dedupeCanonicalIds([...BUILTIN_SUBSCRIPTION_MODELS.AGY, ...pick('AGY', 'agy')]),
+    GPT: dedupeCanonicalIds([...BUILTIN_SUBSCRIPTION_MODELS.GPT, ...pick('GPT', 'gpt')]),
+    OPC: dedupeCanonicalIds([...BUILTIN_SUBSCRIPTION_MODELS.OPC, ...pick('OPC', 'opc')]),
+  };
+}
+
+function extractSubscriptionsFromModelsDev(data, compacted) {
+  const hasUpstreamPrice = (canonical) => {
+    const entry = compacted?.[canonical] || BASELINE_ENTRIES.get(canonical);
+    if (!entry) return false;
+    const inRate = nonNeg(entry.in ?? entry.peak?.in);
+    const outRate = nonNeg(entry.out ?? entry.peak?.out);
+    return inRate > 0 || outRate > 0;
+  };
+  const agy = [...BUILTIN_SUBSCRIPTION_MODELS.AGY];
+  const gpt = [...BUILTIN_SUBSCRIPTION_MODELS.GPT];
+  const opc = [...BUILTIN_SUBSCRIPTION_MODELS.OPC];
+
+  // OPC (OpenCode Go / Zen): channel model IDs are only listed when their
+  // canonical upstream provider price resolves (never trust channel $0 prices).
+  for (const providerId of ['opencode-go', 'opencode', 'opencode-zen']) {
+    const models = data?.[providerId]?.models;
+    if (!models || typeof models !== 'object') continue;
+    for (const [rawId, info] of Object.entries(models)) {
+      const canonical = normalizePricingModelId(rawId || info?.id);
+      if (!canonical) continue;
+      if (hasUpstreamPrice(canonical)) opc.push(canonical);
+    }
+  }
+
+  // GPT (Codex / ChatGPT Plus): modern OpenAI chat / coding models only.
+  const openaiModels = data?.openai?.models;
+  if (openaiModels && typeof openaiModels === 'object') {
+    for (const [rawId, info] of Object.entries(openaiModels)) {
+      const canonical = normalizePricingModelId(rawId || info?.id);
+      if (!canonical) continue;
+      if (LEGACY_OPENAI_MODEL_RE.test(canonical)) continue;
+      if (!MODERN_OPENAI_MODEL_RE.test(canonical)) continue;
+      if (hasUpstreamPrice(canonical)) gpt.push(canonical);
+    }
+  }
+
+  return {
+    agy: dedupeCanonicalIds(agy),
+    gpt: dedupeCanonicalIds(gpt),
+    opc: dedupeCanonicalIds(opc),
+  };
+}
 
 function compactModelsDev(data) {
   const compacted = {};
@@ -825,6 +1036,7 @@ function compactModelsDev(data) {
       const inputN = inputRaw !== null ? nonNeg(inputRaw) : nonNeg(baseline?.in ?? 0);
       const outputN = outputRaw !== null ? nonNeg(outputRaw) : nonNeg(baseline?.out ?? 0);
       if (inputN === 0 && outputN === 0) continue;
+      const releaseDate = normalizeReleaseDate(info.release_date || info.last_updated);
 
       // Distinguish missing fields (undefined/null) from explicit zero. When
       // models.dev omits fields for a known baseline model, inherit the rule
@@ -898,6 +1110,7 @@ function compactModelsDev(data) {
           offPeak: offPeakRate,
           provider: 'deepseek',
           displayName,
+          releaseDate,
           source: 'models.dev',
           approx: false,
           ...(longContext ? { longContextThreshold, longContext } : {}),
@@ -910,6 +1123,7 @@ function compactModelsDev(data) {
           out: outputN,
           provider: providerId,
           displayName,
+          releaseDate,
           supportsOffPeak: false,
           source: 'models.dev',
           approx: false,
@@ -919,6 +1133,15 @@ function compactModelsDev(data) {
       compacted[canonical] = entry;
     }
   }
+  // Attach the dynamic subscription catalog non-enumerably so callers can
+  // still iterate the compacted model map directly.
+  try {
+    Object.defineProperty(compacted, 'subscriptions', {
+      value: extractSubscriptionsFromModelsDev(data, compacted),
+      enumerable: false,
+      configurable: true,
+    });
+  } catch {}
   return compacted;
 }
 
@@ -974,6 +1197,7 @@ function normalizeOverrideEntry(id, raw) {
       ? normalizeOverrideRate(raw.offPeak, peakRaw?.in ?? 0)
       : null;
 
+  const overrideReleaseDate = normalizeReleaseDate(raw.releaseDate ?? raw.release_date);
   let base;
   if (peakRaw || offPeakRaw) {
     const peak = peakRaw || doubleRates(offPeakRaw);
@@ -993,6 +1217,7 @@ function normalizeOverrideEntry(id, raw) {
           : typeof raw.name === 'string' && raw.name.trim()
             ? raw.name.trim()
             : humanizeModelId(id),
+      releaseDate: overrideReleaseDate,
       source: 'override',
       approx: false,
     };
@@ -1015,6 +1240,7 @@ function normalizeOverrideEntry(id, raw) {
         : typeof raw.name === 'string' && raw.name.trim()
           ? raw.name.trim()
           : humanizeModelId(id),
+    releaseDate: overrideReleaseDate,
     supportsOffPeak: false,
     source: 'override',
     approx: false,
@@ -1143,6 +1369,7 @@ export function createPricingRegistry(options = {}) {
 
   let pricingVersion = 0;
   let modelsEntries = new Map();
+  let modelsSubscriptions = normalizeSubscriptionLists(null);
   let modelsSyncedAtMs = null;
   let modelsSource = 'baseline';
   let overridesEntries = new Map();
@@ -1204,19 +1431,29 @@ export function createPricingRegistry(options = {}) {
   function loadFromDisk() {
     if (modelsCachePath) {
       const cached = loadJsonFile(modelsCachePath);
+      const cacheVersion = Number(cached?.version);
+      const cacheFreshEnough =
+        Number.isFinite(cacheVersion) && cacheVersion >= CACHE_SCHEMA_VERSION;
       if (
         cached &&
         typeof cached === 'object' &&
+        cacheFreshEnough &&
         cached.models &&
         typeof cached.models === 'object'
       ) {
         const map = new Map();
         for (const [id, raw] of Object.entries(cached.models)) {
           if (!raw || typeof raw !== 'object') continue;
-          map.set(id, { ...raw, source: 'models.dev', approx: false });
+          map.set(id, {
+            ...raw,
+            releaseDate: normalizeReleaseDate(raw.releaseDate),
+            source: 'models.dev',
+            approx: false,
+          });
         }
         if (map.size > 0) {
           modelsEntries = map;
+          modelsSubscriptions = normalizeSubscriptionLists(cached.subscriptions);
           const synced = Date.parse(String(cached.syncedAt || ''));
           modelsSyncedAtMs = Number.isFinite(synced) ? synced : null;
           modelsSource = 'models.dev';
@@ -1304,6 +1541,7 @@ export function createPricingRegistry(options = {}) {
           ...fallback.rates,
           provider: fallback.provider,
           displayName: fallback.displayName,
+          releaseDate: '',
           supportsOffPeak: false,
           source: 'baseline',
           approx: false,
@@ -1411,15 +1649,26 @@ export function createPricingRegistry(options = {}) {
       for (const [id, raw] of Object.entries(compacted)) {
         next.set(id, { ...raw, source: 'models.dev', approx: false });
       }
+      const subscriptions = normalizeSubscriptionLists(compacted.subscriptions);
+      const rawSubscriptions =
+        compacted.subscriptions && typeof compacted.subscriptions === 'object'
+          ? compacted.subscriptions
+          : {
+              agy: subscriptions.AGY,
+              gpt: subscriptions.GPT,
+              opc: subscriptions.OPC,
+            };
       modelsEntries = next;
+      modelsSubscriptions = subscriptions;
       modelsSyncedAtMs = now;
       modelsSource = 'models.dev';
       bumpPricingVersion();
       if (modelsCachePath) {
         writeJsonAtomic(modelsCachePath, {
-          version: 1,
+          version: CACHE_SCHEMA_VERSION,
           syncedAt: new Date(now).toISOString(),
           source: 'models.dev',
+          subscriptions: rawSubscriptions,
           models: compacted,
         });
       }
@@ -1596,11 +1845,14 @@ export function createPricingRegistry(options = {}) {
 
   function buildCatalogEntry(rawId, canonicalId, resolved, platformOverride) {
     return {
-      id: rawId,
+      // Drawer / snapshot entries always expose the clean canonical ID, never
+      // raw friendly labels like "Gemini 4 Neon (High)" or "Orchestrator (...)".
+      id: canonicalId,
       canonicalId,
       displayName: resolved.displayName || humanizeModelId(canonicalId),
       provider: resolved.provider || '',
       platform: platformOverride || resolved.provider || '',
+      releaseDate: normalizeReleaseDate(resolved.releaseDate),
       in: resolved.in,
       cache: resolved.cache,
       cacheWrite: resolved.cacheWrite ?? resolved.in,
@@ -1619,8 +1871,8 @@ export function createPricingRegistry(options = {}) {
     const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : nowFn();
     refreshOverridesIfChanged();
 
-    let allModels = [];
-    let activeEntries = [];
+    const allModels = [];
+    const activeEntries = [];
     overridesBatchDepth += 1;
     try {
       const knownCanonical = new Set();
@@ -1628,7 +1880,7 @@ export function createPricingRegistry(options = {}) {
       for (const id of modelsEntries.keys()) knownCanonical.add(id);
       for (const id of overridesEntries.keys()) knownCanonical.add(id);
 
-      for (const canonicalId of [...knownCanonical].sort((a, b) => a.localeCompare(b))) {
+      for (const canonicalId of knownCanonical) {
         const resolved = resolveModelPricing(canonicalId, { timestampMs: now });
         allModels.push(buildCatalogEntry(canonicalId, canonicalId, resolved, null));
       }
@@ -1648,7 +1900,7 @@ export function createPricingRegistry(options = {}) {
         if (!rawId) continue;
         const canonicalId = normalizePricingModelId(rawId);
         if (!canonicalId) continue;
-        const dedupeKey = `${rawId}\u0000${platform || ''}`;
+        const dedupeKey = `${canonicalId}\u0000${platform || ''}`;
         if (seenActive.has(dedupeKey)) continue;
         seenActive.add(dedupeKey);
         const resolved = resolveModelPricing(rawId, { timestampMs: now });
@@ -1656,6 +1908,70 @@ export function createPricingRegistry(options = {}) {
       }
     } finally {
       overridesBatchDepth -= 1;
+    }
+
+    allModels.sort(compareModelsNewestFirst);
+    activeEntries.sort(compareModelsNewestFirst);
+
+    const catalogByCanonical = new Map();
+    for (const entry of allModels) catalogByCanonical.set(entry.canonicalId, entry);
+    const lookupByCanonical = new Map(catalogByCanonical);
+    for (const entry of activeEntries) {
+      if (!lookupByCanonical.has(entry.canonicalId)) lookupByCanonical.set(entry.canonicalId, entry);
+    }
+
+    const observed = { AGY: [], GPT: [], OPC: [] };
+    for (const entry of activeEntries) {
+      const plat = String(entry.platform || '').toLowerCase();
+      if (!plat) continue;
+      if (/agy|antigravity/.test(plat)) observed.AGY.push(entry.canonicalId);
+      else if (/gpt|codex|openai/.test(plat)) observed.GPT.push(entry.canonicalId);
+      else if (/opc|zen|open/.test(plat)) observed.OPC.push(entry.canonicalId);
+    }
+
+    const buildSubscription = (key) => {
+      const meta = SUBSCRIPTION_META[key];
+      const ids = dedupeCanonicalIds([
+        ...modelsSubscriptions[key],
+        ...BUILTIN_SUBSCRIPTION_MODELS[key],
+        ...observed[key],
+      ]);
+      const selected = [];
+      for (const canonicalId of ids) {
+        const entry = lookupByCanonical.get(canonicalId);
+        if (!entry) continue;
+        if (entry.source === 'fallback' || entry.approx) continue;
+        if (!(Number(entry.in) > 0 || Number(entry.out) > 0)) continue;
+        selected.push({ ...entry, platform: key });
+      }
+      selected.sort(compareModelsNewestFirst);
+      return {
+        id: meta.id,
+        name: meta.name,
+        subtitle: meta.subtitle,
+        models: selected,
+      };
+    };
+
+    const providerCounts = new Map();
+    for (const entry of allModels) {
+      const prov = String(entry.provider || '').trim();
+      if (!prov) continue;
+      providerCounts.set(prov, (providerCounts.get(prov) || 0) + 1);
+    }
+    const majorOrder = Object.keys(PROVIDER_DISPLAY_NAMES);
+    const providers = majorOrder.map((id) => ({
+      id,
+      name: PROVIDER_DISPLAY_NAMES[id],
+      count: providerCounts.get(id) || 0,
+    }));
+    for (const id of [...providerCounts.keys()].sort((a, b) => a.localeCompare(b))) {
+      if (majorOrder.includes(id)) continue;
+      providers.push({
+        id,
+        name: id.charAt(0).toUpperCase() + id.slice(1),
+        count: providerCounts.get(id) || 0,
+      });
     }
 
     const nowFresh = modelsSyncedAtMs !== null && now - modelsSyncedAtMs <= MODELS_CACHE_TTL_MS;
@@ -1672,6 +1988,12 @@ export function createPricingRegistry(options = {}) {
       deepseekStatus: getDeepSeekStatus(now),
       activeModels: activeEntries,
       allModels,
+      subscriptions: {
+        AGY: buildSubscription('AGY'),
+        GPT: buildSubscription('GPT'),
+        OPC: buildSubscription('OPC'),
+      },
+      providers,
     };
   }
 
