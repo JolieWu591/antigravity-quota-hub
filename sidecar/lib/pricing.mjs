@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,6 +13,7 @@ const BJ_OFFSET_MS = 8 * 3600 * 1000;
 const HOUR_MS = 3600 * 1000;
 const MODELS_CACHE_TTL_MS = 6 * HOUR_MS;
 const LIVE_SUBS_CACHE_TTL_MS = 6 * HOUR_MS;
+const LIVE_SUBS_FAIL_BACKOFF_MS = 5 * 60 * 1000;
 const DEFAULT_LIVE_SUB_TIMEOUT_MS = 6000;
 const HOLIDAY_CACHE_TTL_MS = 7 * DAY_MS;
 const HOLIDAY_FAIL_BACKOFF_MS = 15 * 60 * 1000;
@@ -1373,6 +1374,8 @@ function normalizeHolidayDays(days) {
 /* ------------------------------------------------------------------ */
 
 const EFFORT_SUFFIX_RE = /-(?:none|minimal|low|medium|high|xhigh|max)$/i;
+const AGY_NON_MODEL_LINE_RE =
+  /^(?:fetching|error|warn|warning|fatal|failed|usage|help|note|hint|info|available|models?|id|loading|timeout)\b/i;
 
 /**
  * Parse `agy models` CLI stdout into canonical AGY model IDs.
@@ -1387,9 +1390,11 @@ export function parseAgyModelsOutput(stdout) {
   const seen = new Set();
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
-    if (!line || /^fetching\b/i.test(line)) continue;
+    if (!line || AGY_NON_MODEL_LINE_RE.test(line)) continue;
     const firstCol = line.split(/\s+/)[0]?.trim() || '';
-    if (!firstCol || !/^[a-z0-9][a-z0-9._-]*$/i.test(firstCol)) continue;
+    if (!firstCol || !firstCol.includes('-') || !/^[a-z0-9][a-z0-9._-]*[a-z0-9]$/i.test(firstCol)) {
+      continue;
+    }
     if (/orchestrator/i.test(firstCol)) continue;
     const stripped = firstCol.replace(EFFORT_SUFFIX_RE, '');
     const canonical = normalizePricingModelId(stripped);
@@ -1456,23 +1461,83 @@ export function parseOpenCodeModelsOutput(stdout) {
   return out;
 }
 
+function killChildTree(child) {
+  if (!child || !child.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+    } catch {}
+  }
+  try {
+    child.kill('SIGKILL');
+  } catch {}
+}
+
 function defaultExecCommand(cmd, args, timeoutMs) {
   return new Promise((resolve, reject) => {
     const isWin = process.platform === 'win32';
     const file = isWin ? 'cmd.exe' : cmd;
     const fileArgs = isWin ? ['/d', '/s', '/c', `${cmd} ${args.join(' ')}`] : args;
-    execFile(
-      file,
-      fileArgs,
-      { timeout: timeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        if (err && !String(stdout || '').trim()) {
-          reject(err);
-          return;
-        }
-        resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
-      },
-    );
+    const maxBuffer = 2 * 1024 * 1024;
+    let settled = false;
+    let stdout = '';
+    let stderr = '';
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let child;
+    try {
+      child = spawn(file, fileArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (err) {
+      reject(err);
+      return;
+    }
+
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (err) reject(err);
+      else resolve(val);
+    };
+
+    const timer =
+      Number.isFinite(timeoutMs) && timeoutMs > 0
+        ? setTimeout(() => {
+            killChildTree(child);
+            finish(new Error(`${cmd} timed out after ${timeoutMs}ms`));
+          }, timeoutMs)
+        : null;
+    if (timer && typeof timer.unref === 'function') timer.unref();
+
+    child.stdout?.on('data', (chunk) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > maxBuffer) {
+        killChildTree(child);
+        finish(new Error(`${cmd} stdout exceeded maxBuffer`));
+        return;
+      }
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr?.on('data', (chunk) => {
+      stderrBytes += chunk.length;
+      if (stderrBytes > maxBuffer) {
+        killChildTree(child);
+        finish(new Error(`${cmd} stderr exceeded maxBuffer`));
+        return;
+      }
+      stderr += chunk.toString('utf8');
+    });
+    child.on('error', (err) => {
+      killChildTree(child);
+      finish(err);
+    });
+    child.on('close', (code) => {
+      if (code !== 0) {
+        finish(new Error(`${cmd} exited with code ${code}`));
+        return;
+      }
+      finish(null, { stdout, stderr });
+    });
   });
 }
 
@@ -1546,7 +1611,13 @@ export function createPricingRegistry(options = {}) {
   let modelsSource = 'baseline';
   let liveSubscriptions = { AGY: null, GPT: null, OPC: null };
   let liveSubSources = { AGY: null, GPT: null, OPC: null };
-  let liveSubsSyncedAtMs = null;
+  let liveSubMeta = {
+    AGY: { syncedAtMs: null, lastFailedAtMs: null },
+    GPT: { syncedAtMs: null, lastFailedAtMs: null },
+    OPC: { syncedAtMs: null, lastFailedAtMs: null },
+  };
+  let modelsRefreshGen = 0;
+  let liveSubsRefreshGen = 0;
   let overridesEntries = new Map();
   let overridesSignature = null;
   let lastOverrideCheckAt = 0;
@@ -1674,15 +1745,20 @@ export function createPricingRegistry(options = {}) {
     if (liveSubsCachePath) {
       const cached = loadJsonFile(liveSubsCachePath);
       if (cached && typeof cached === 'object' && cached.subscriptions && typeof cached.subscriptions === 'object') {
+        const topSynced = Date.parse(String(cached.syncedAt || ''));
         for (const key of ['AGY', 'GPT', 'OPC']) {
           const list = cached.subscriptions[key];
           if (Array.isArray(list) && list.length > 0) {
             liveSubscriptions[key] = dedupeCanonicalIds(list);
             liveSubSources[key] = typeof cached.sources?.[key] === 'string' ? cached.sources[key] : 'cache';
+            const perSynced = Date.parse(String(cached.meta?.[key]?.syncedAt || ''));
+            liveSubMeta[key].syncedAtMs = Number.isFinite(perSynced)
+              ? perSynced
+              : Number.isFinite(topSynced)
+                ? topSynced
+                : null;
           }
         }
-        const synced = Date.parse(String(cached.syncedAt || ''));
-        liveSubsSyncedAtMs = Number.isFinite(synced) ? synced : null;
       }
     }
     if (codexDir) {
@@ -1722,14 +1798,19 @@ export function createPricingRegistry(options = {}) {
 
   function resolveEntryCanonical(canonicalId, rawModel = '') {
     if (overridesBatchDepth === 0) refreshOverridesIfChanged();
-    if (canonicalId && overridesEntries.has(canonicalId)) {
-      return overridesEntries.get(canonicalId);
-    }
-    if (canonicalId && modelsEntries.has(canonicalId)) {
-      return modelsEntries.get(canonicalId);
-    }
-    if (canonicalId && BASELINE_ENTRIES.has(canonicalId)) {
-      return BASELINE_ENTRIES.get(canonicalId);
+    const lookupExact = (id) => {
+      if (!id) return null;
+      if (overridesEntries.has(id)) return overridesEntries.get(id);
+      if (modelsEntries.has(id)) return modelsEntries.get(id);
+      if (BASELINE_ENTRIES.has(id)) return BASELINE_ENTRIES.get(id);
+      return null;
+    };
+    const exact = lookupExact(canonicalId);
+    if (exact) return exact;
+    if (canonicalId && /(?:-ultra-fast|-fast)$/i.test(canonicalId)) {
+      const baseId = canonicalId.replace(/(?:-ultra-fast|-fast)$/i, '');
+      const baseMatch = lookupExact(baseId);
+      if (baseMatch) return baseMatch;
     }
     for (const fallback of PREFIX_FALLBACKS) {
       if (canonicalId && fallback.pattern.test(canonicalId)) {
@@ -1837,8 +1918,10 @@ export function createPricingRegistry(options = {}) {
 
   async function fetchModels(now) {
     if (!fetchFn) return false;
+    const gen = ++modelsRefreshGen;
     try {
       const data = await fetchJson(fetchFn, modelsUrl, fetchTimeoutMs);
+      if (gen !== modelsRefreshGen) return false;
       const compacted = compactModelsDev(data);
       if (!Object.keys(compacted).length) return false;
       const next = new Map();
@@ -1854,6 +1937,7 @@ export function createPricingRegistry(options = {}) {
               gpt: subscriptions.GPT,
               opc: subscriptions.OPC,
             };
+      if (gen !== modelsRefreshGen) return false;
       modelsEntries = next;
       modelsSubscriptions = subscriptions;
       modelsSyncedAtMs = now;
@@ -1986,57 +2070,70 @@ export function createPricingRegistry(options = {}) {
     return now - modelsSyncedAtMs > MODELS_CACHE_TTL_MS;
   }
 
-  function liveSubsNeedFetch(now, force) {
+  function getLiveSubsSyncedAtMs() {
+    let latest = null;
+    for (const key of ['AGY', 'GPT', 'OPC']) {
+      const ts = liveSubMeta[key]?.syncedAtMs;
+      if (Number.isFinite(ts) && (latest === null || ts > latest)) latest = ts;
+    }
+    return latest;
+  }
+
+  function platformLiveNeedsFetch(key, now, force) {
+    if (key === 'GPT') {
+      if (!codexDir) return false;
+    } else if (!liveSubExec) {
+      return false;
+    }
     if (force) return true;
-    if (!liveSubExec && !codexDir) return false;
-    if (!liveSubsSyncedAtMs) return true;
-    return now - liveSubsSyncedAtMs > LIVE_SUBS_CACHE_TTL_MS;
+    const meta = liveSubMeta[key];
+    if (meta.lastFailedAtMs !== null && now - meta.lastFailedAtMs < LIVE_SUBS_FAIL_BACKOFF_MS) {
+      return false;
+    }
+    if (!meta.syncedAtMs) return true;
+    return now - meta.syncedAtMs > LIVE_SUBS_CACHE_TTL_MS;
+  }
+
+  function liveSubsNeedFetch(now, force) {
+    return ['AGY', 'GPT', 'OPC'].some((key) => platformLiveNeedsFetch(key, now, force));
   }
 
   async function runLiveCli(cmd, args) {
-    if (!liveSubExec) return '';
+    if (!liveSubExec) return null;
     try {
       const out = await liveSubExec(cmd, args, liveSubTimeoutMs);
       if (typeof out === 'string') return out;
       if (out && typeof out.stdout === 'string') return out.stdout;
       return '';
     } catch {
-      return '';
+      return null;
     }
   }
 
-  async function refreshLiveSubscriptions(now) {
-    let anyUpdated = false;
+  async function refreshLiveSubscriptions(now, force = false) {
+    const gen = ++liveSubsRefreshGen;
+    const batch = {};
     const tasks = [];
 
-    if (codexDir) {
+    if (platformLiveNeedsFetch('GPT', now, force)) {
       const codexModels = readCodexLiveModels(codexDir);
-      if (codexModels.length > 0) {
-        liveSubscriptions.GPT = codexModels;
-        liveSubSources.GPT = 'codex_cache';
-        anyUpdated = true;
-      }
+      batch.GPT = codexModels.length > 0 ? { ok: true, models: codexModels, source: 'codex_cache' } : { ok: false };
     }
 
-    if (liveSubExec) {
+    if (platformLiveNeedsFetch('AGY', now, force)) {
       tasks.push(
         runLiveCli('agy', ['models']).then((stdout) => {
-          const agyModels = parseAgyModelsOutput(stdout);
-          if (agyModels.length > 0) {
-            liveSubscriptions.AGY = agyModels;
-            liveSubSources.AGY = 'cli';
-            anyUpdated = true;
-          }
+          const agyModels = stdout === null ? [] : parseAgyModelsOutput(stdout);
+          batch.AGY = agyModels.length > 0 ? { ok: true, models: agyModels, source: 'cli' } : { ok: false };
         }),
       );
+    }
+
+    if (platformLiveNeedsFetch('OPC', now, force)) {
       tasks.push(
         runLiveCli('opencode', ['models']).then((stdout) => {
-          const opcModels = parseOpenCodeModelsOutput(stdout);
-          if (opcModels.length > 0) {
-            liveSubscriptions.OPC = opcModels;
-            liveSubSources.OPC = 'cli';
-            anyUpdated = true;
-          }
+          const opcModels = stdout === null ? [] : parseOpenCodeModelsOutput(stdout);
+          batch.OPC = opcModels.length > 0 ? { ok: true, models: opcModels, source: 'cli' } : { ok: false };
         }),
       );
     }
@@ -2045,15 +2142,37 @@ export function createPricingRegistry(options = {}) {
       await Promise.all(tasks.map((p) => Promise.resolve(p).catch(() => {})));
     }
 
+    if (gen !== liveSubsRefreshGen) return false;
+
+    let anyUpdated = false;
+    for (const key of ['AGY', 'GPT', 'OPC']) {
+      const res = batch[key];
+      if (!res) continue;
+      if (res.ok) {
+        liveSubscriptions[key] = res.models;
+        liveSubSources[key] = res.source;
+        liveSubMeta[key].syncedAtMs = now;
+        liveSubMeta[key].lastFailedAtMs = null;
+        anyUpdated = true;
+      } else {
+        liveSubMeta[key].lastFailedAtMs = now;
+      }
+    }
+
     if (anyUpdated) {
-      liveSubsSyncedAtMs = now;
       bumpPricingVersion();
       if (liveSubsCachePath) {
+        const latestSynced = getLiveSubsSyncedAtMs();
         writeJsonAtomic(liveSubsCachePath, {
-          version: 1,
-          syncedAt: new Date(now).toISOString(),
+          version: 2,
+          syncedAt: latestSynced ? new Date(latestSynced).toISOString() : null,
           subscriptions: liveSubscriptions,
           sources: liveSubSources,
+          meta: {
+            AGY: { syncedAt: liveSubMeta.AGY.syncedAtMs ? new Date(liveSubMeta.AGY.syncedAtMs).toISOString() : null },
+            GPT: { syncedAt: liveSubMeta.GPT.syncedAtMs ? new Date(liveSubMeta.GPT.syncedAtMs).toISOString() : null },
+            OPC: { syncedAt: liveSubMeta.OPC.syncedAtMs ? new Date(liveSubMeta.OPC.syncedAtMs).toISOString() : null },
+          },
         });
       }
     }
@@ -2062,6 +2181,7 @@ export function createPricingRegistry(options = {}) {
 
   async function refresh({ force = false, nowMs } = {}) {
     const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : nowFn();
+    const initialSubsSynced = getLiveSubsSyncedAtMs();
     const result = {
       ok: true,
       modelsUpdated: false,
@@ -2069,7 +2189,7 @@ export function createPricingRegistry(options = {}) {
       subscriptionsUpdated: false,
       syncedAt: modelsSyncedAtMs ? new Date(modelsSyncedAtMs).toISOString() : null,
       holidaySyncedAt: holidaySyncedAtMs ? new Date(holidaySyncedAtMs).toISOString() : null,
-      subscriptionsSyncedAt: liveSubsSyncedAtMs ? new Date(liveSubsSyncedAtMs).toISOString() : null,
+      subscriptionsSyncedAt: initialSubsSynced ? new Date(initialSubsSynced).toISOString() : null,
     };
     if (inflightRefresh && !force) return inflightRefresh;
     const run = (async () => {
@@ -2090,16 +2210,17 @@ export function createPricingRegistry(options = {}) {
       }
       if (liveSubsNeedFetch(now, force)) {
         tasks.push(
-          refreshLiveSubscriptions(now).then((updated) => {
+          refreshLiveSubscriptions(now, force).then((updated) => {
             result.subscriptionsUpdated = updated;
           }),
         );
       }
       await Promise.all(tasks.map((p) => Promise.resolve(p).catch(() => false)));
       loadOverridesFromDisk();
+      const latestSubsSynced = getLiveSubsSyncedAtMs();
       result.syncedAt = modelsSyncedAtMs ? new Date(modelsSyncedAtMs).toISOString() : null;
       result.holidaySyncedAt = holidaySyncedAtMs ? new Date(holidaySyncedAtMs).toISOString() : null;
-      result.subscriptionsSyncedAt = liveSubsSyncedAtMs ? new Date(liveSubsSyncedAtMs).toISOString() : null;
+      result.subscriptionsSyncedAt = latestSubsSynced ? new Date(latestSubsSynced).toISOString() : null;
       return result;
     })();
     inflightRefresh = run;
@@ -2113,11 +2234,11 @@ export function createPricingRegistry(options = {}) {
   }
 
   async function ensureFresh({ nowMs } = {}) {
-    if (disableAutoSync && !fetchFn && !liveSubExec) return null;
+    if (disableAutoSync) return null;
     const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : nowFn();
     const needModels = Boolean(fetchFn) && modelsNeedFetch(now, false);
     const needHolidays = Boolean(fetchFn) && needsHolidayFetch(now, false);
-    const needSubs = !disableAutoSync && liveSubsNeedFetch(now, false);
+    const needSubs = liveSubsNeedFetch(now, false);
     if (!needModels && !needHolidays && !needSubs) return null;
     try {
       return await refresh({ force: false, nowMs: now });
@@ -2301,6 +2422,8 @@ export function createPricingRegistry(options = {}) {
     const nowFresh = modelsSyncedAtMs !== null && now - modelsSyncedAtMs <= MODELS_CACHE_TTL_MS;
     const stale = modelsSource !== 'models.dev' || !nowFresh;
 
+    const latestSubsSynced = getLiveSubsSyncedAtMs();
+
     return {
       ok: true,
       syncedAt: modelsSyncedAtMs ? new Date(modelsSyncedAtMs).toISOString() : null,
@@ -2309,7 +2432,7 @@ export function createPricingRegistry(options = {}) {
       pricingVersion,
       holidaySyncedAt: holidaySyncedAtMs ? new Date(holidaySyncedAtMs).toISOString() : null,
       holidayYears: getHolidayYears(),
-      subscriptionsSyncedAt: liveSubsSyncedAtMs ? new Date(liveSubsSyncedAtMs).toISOString() : null,
+      subscriptionsSyncedAt: latestSubsSynced ? new Date(latestSubsSynced).toISOString() : null,
       deepseekStatus: getDeepSeekStatus(now),
       activeModels: activeEntries,
       allModels,

@@ -1391,4 +1391,165 @@ test('createPricingRegistry refreshes real-time AGY/GPT/OPC subscriptions, persi
   );
   assert.ok(snap.subscriptionsSyncedAt);
   assert.ok(fs.existsSync(path.join(dataDir, 'subscription-models-cache.json')));
+
+  // Reloading a brand-new offline registry from disk must restore all 3 live subscription lists & sources.
+  const restored = createPricingRegistry({
+    dataDir,
+    codexDir: null,
+    liveSubExec: null,
+    nowFn: () => NOW + 1000,
+    fetchFn: null,
+    disableAutoSync: true,
+  });
+  const restoredSnap = restored.getCatalogSnapshot({ nowMs: NOW + 1000 });
+  assert.equal(restoredSnap.subscriptions.AGY.source, 'cli');
+  assert.deepEqual(
+    restoredSnap.subscriptions.AGY.models.map((m) => m.canonicalId),
+    ['gemini-helium', 'gemini-4-neon', 'claude-opus-5-5'],
+  );
+  assert.equal(restoredSnap.subscriptions.GPT.source, 'codex_cache');
+  assert.deepEqual(
+    restoredSnap.subscriptions.GPT.models.map((m) => m.canonicalId),
+    ['gpt-6.3-astra', 'gpt-6.2-sol'],
+  );
+  assert.equal(restoredSnap.subscriptions.OPC.source, 'cli');
+  assert.deepEqual(
+    restoredSnap.subscriptions.OPC.models.map((m) => m.canonicalId),
+    ['deepseek-v4.1-flash'],
+  );
+});
+
+test('pricing handles -fast/-ultra-fast suffixes consistently, rejects CLI error text, isolates per-platform TTL/backoff, and guards concurrent refresh order', async (t) => {
+  // 1. -fast / -ultra-fast pricing consistency with catalog parsing (while preserving exact -fast models if upstream defines them).
+  const priceReg = createPricingRegistry({
+    dataDir: makeTempDir(t),
+    nowFn: () => NOW,
+    fetchFn: null,
+    disableAutoSync: true,
+  });
+  const peakTs = Date.parse('2026-12-17T02:00:00.000Z'); // 10:00 BJ weekday (peak)
+  const offPeakTs = Date.parse('2026-12-17T14:00:00.000Z'); // 22:00 BJ weekday (off-peak)
+  const fastPeak = priceReg.estimateCallCost({
+    model: 'opencode-go/deepseek-v4.1-flash-fast',
+    inTok: 1_000_000,
+    timestampMs: peakTs,
+  });
+  const ultraOff = priceReg.estimateCallCost({
+    model: 'opencode-go/deepseek-v4.1-flash-ultra-fast',
+    inTok: 1_000_000,
+    timestampMs: offPeakTs,
+  });
+  assert.equal(fastPeak.rate.in, 0.3);
+  assert.equal(fastPeak.pricingSource, 'baseline');
+  assert.equal(ultraOff.rate.in, 0.15);
+  assert.equal(ultraOff.offPeak, true);
+
+  // 2. parseAgyModelsOutput must ignore plain English error lines.
+  assert.deepEqual(
+    parseAgyModelsOutput('Error fetching models\nWarning: proxy unreachable\nUsage: agy models\n'),
+    [],
+  );
+
+  // 3. Per-platform TTL & failure backoff: GPT succeeding must NOT renew failed AGY/OPC TTL,
+  // and failed CLIs must preserve prior cached list + wait 5m backoff before retrying.
+  const dataDir = makeTempDir(t);
+  const codexDir = makeTempDir(t);
+  fs.writeFileSync(
+    path.join(codexDir, 'models_cache.json'),
+    JSON.stringify({ models: [{ slug: 'gpt-6.3-astra', visibility: 'list' }] }),
+    'utf8',
+  );
+  let failClis = false;
+  const cliCalls = [];
+  const reg = createPricingRegistry({
+    dataDir,
+    codexDir,
+    liveSubExec: async (cmd) => {
+      cliCalls.push(cmd);
+      if (failClis) throw new Error('cli failed');
+      if (cmd === 'agy') return { stdout: 'gemini-helium-high\tGemini Helium\n' };
+      if (cmd === 'opencode') return { stdout: 'opencode-go/deepseek-v4.1-flash\n' };
+      return { stdout: '' };
+    },
+    nowFn: () => NOW,
+    fetchFn: null,
+    disableAutoSync: false,
+  });
+
+  // Initial sync succeeds for all 3 platforms.
+  await reg.ensureFresh({ nowMs: NOW });
+  assert.deepEqual(cliCalls, ['agy', 'opencode']);
+
+  // After 6h+1ms, AGY & OPC fail while GPT succeeds -> prior AGY/OPC lists preserved, backoff active.
+  failClis = true;
+  const t6h = NOW + 6 * 3600 * 1000 + 1000;
+  await reg.ensureFresh({ nowMs: t6h });
+  assert.equal(cliCalls.length, 4);
+  const snapAfterFail = reg.getCatalogSnapshot({ nowMs: t6h });
+  assert.deepEqual(
+    snapAfterFail.subscriptions.AGY.models.map((m) => m.canonicalId),
+    ['gemini-helium'],
+    'failed CLI refresh must preserve prior valid cached list',
+  );
+
+  // 1 minute later (inside 5m failure backoff): must NOT hammer failed CLIs.
+  await reg.ensureFresh({ nowMs: t6h + 60 * 1000 });
+  assert.equal(cliCalls.length, 4, 'within 5m failure backoff, failed CLIs must not be retried');
+
+  // 6 minutes later (past 5m backoff): failed AGY & OPC retry even though GPT succeeded at t6h!
+  failClis = false;
+  await reg.ensureFresh({ nowMs: t6h + 6 * 60 * 1000 });
+  assert.equal(cliCalls.length, 6, 'failed AGY/OPC must retry after backoff without waiting 6h for GPT');
+
+  // 4. disableAutoSync: true must prevent ensureFresh() from calling fetchFn or liveSubExec.
+  let autoCalled = 0;
+  const disabledReg = createPricingRegistry({
+    dataDir: makeTempDir(t),
+    codexDir,
+    fetchFn: async () => {
+      autoCalled += 1;
+      return jsonResponse({}, 404);
+    },
+    liveSubExec: async () => {
+      autoCalled += 1;
+      return { stdout: '' };
+    },
+    disableAutoSync: true,
+    nowFn: () => NOW,
+  });
+  const autoRes = await disabledReg.ensureFresh({ nowMs: NOW });
+  assert.equal(autoRes, null);
+  assert.equal(autoCalled, 0, 'disableAutoSync: true must reliably disable ensureFresh()');
+
+  // 5. Concurrent refresh ordering: slower background refresh must NOT overwrite newer force refresh.
+  let resolveSlowAgy;
+  let callIndex = 0;
+  const raceReg = createPricingRegistry({
+    dataDir: makeTempDir(t),
+    codexDir: null,
+    fetchFn: null,
+    disableAutoSync: true,
+    nowFn: () => NOW,
+    liveSubExec: async (cmd) => {
+      if (cmd !== 'agy') return { stdout: '' };
+      callIndex += 1;
+      if (callIndex === 1) {
+        return new Promise((resolve) => {
+          resolveSlowAgy = () => resolve({ stdout: 'gemini-4-neon-high\tOld\n' });
+        });
+      }
+      return { stdout: 'gemini-helium-high\tNew\n' };
+    },
+  });
+  const bgPromise = raceReg.refresh({ force: false, nowMs: NOW });
+  const forcePromise = raceReg.refresh({ force: true, nowMs: NOW + 5000 });
+  await forcePromise;
+  resolveSlowAgy();
+  await bgPromise;
+  const raceSnap = raceReg.getCatalogSnapshot({ nowMs: NOW + 5000 });
+  assert.deepEqual(
+    raceSnap.subscriptions.AGY.models.map((m) => m.canonicalId),
+    ['gemini-helium'],
+    'earlier background refresh resolving late must not overwrite newer force refresh',
+  );
 });

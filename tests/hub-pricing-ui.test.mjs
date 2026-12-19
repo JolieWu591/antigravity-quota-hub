@@ -1446,4 +1446,75 @@ test('CSS fixes: low-quota [data-lvl=crit] red styling, scrollbar-gutter stabili
   assert.ok(js.includes('M32.8377 17.282'), 'OpenAI logo must use authentic official models.dev vector SVG path');
   assert.ok(js.includes('M35.6638 9.91965'), 'DeepSeek logo must use authentic official models.dev vector SVG path');
   assert.ok(js.includes('M26.9568 9.88184'), 'Anthropic logo must use authentic official models.dev vector SVG path');
+  assert.ok(css.includes('.qh-ds-tip.tip-align-left::after'), 'DeepSeek popover must support left-aligned fallback on narrow viewports');
+});
+
+test('legacy OPC-only favorites migrate to OPC, explicit empty subscription arrays stay empty, and tab clicks clear search to show card grid', async () => {
+  const { html, js } = readUi();
+  const payload = samplePricingPayload();
+  const haiku = {
+    id: 'claude-haiku-5-5',
+    canonicalId: 'claude-haiku-5-5',
+    displayName: 'Claude Haiku 5.5',
+    provider: 'anthropic',
+    platform: 'OPC',
+    releaseDate: '2026-10-15',
+    in: 0.1,
+    cache: 0.01,
+    out: 0.5,
+    source: 'models.dev',
+  };
+  payload.subscriptions.OPC.models.push(haiku);
+  payload.allModels.push({ ...haiku });
+
+  const env = makeFakeHubEnv({
+    html,
+    pricingPayload: payload,
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+    initialStorage: {
+      'qh-pricing-favorites-v1': JSON.stringify(['claude-haiku-5-5']),
+    },
+  });
+  vm.runInNewContext(js, env.context);
+  await waitMs(40);
+
+  // Bare legacy OPC-only Claude model must migrate to OPC:claude-haiku-5-5, NOT AGY:claude-haiku-5-5.
+  assert.deepEqual(
+    JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')),
+    ['OPC:claude-haiku-5-5'],
+  );
+
+  // Open drawer, switch to 我的订阅, type a search query, then click 全部模型 -> search must clear & show provider cards!
+  env.elementsById.get('qh-diag-pricing-btn').dispatch('click');
+  await waitMs(20);
+  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'subscriptions' });
+  setSearch(env, 'gemini');
+  assert.equal(env.elementsById.get('qh-pricing-cards').hidden, true);
+  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'all' });
+  assert.equal(env.elementsById.get('qh-pricing-search').value, '');
+  assert.equal(env.elementsById.get('qh-pricing-cards').hidden, false, 'switching tabs must clear search and show provider cards');
+
+  // Re-test explicit empty OPC subscription array: must NOT fall back to listing unrelated allModels providers.
+  const emptyOpcPayload = samplePricingPayload();
+  emptyOpcPayload.subscriptions.OPC = {
+    id: 'OPC',
+    name: 'OPC',
+    subtitle: 'OpenCode Go / Zen',
+    source: 'cli',
+    models: [],
+  };
+  const env2 = makeFakeHubEnv({
+    html,
+    pricingPayload: emptyOpcPayload,
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+  });
+  vm.runInNewContext(js, env2.context);
+  await waitMs(40);
+  env2.elementsById.get('qh-diag-pricing-btn').dispatch('click');
+  await waitMs(20);
+  clickDataset(env2, 'qh-pricing-tabs', { pricingTab: 'subscriptions' });
+  const cardsHtml = env2.elementsById.get('qh-pricing-cards').innerHTML;
+  assert.ok(cardsHtml.includes('0 个模型'), 'explicit empty OPC subscription list must display 0 个模型 rather than inventing models');
 });

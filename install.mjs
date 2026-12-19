@@ -665,6 +665,10 @@ export function createInstaller(options = {}) {
           typeof pricingJson.deepseekStatus === 'object' &&
           pricingJson?.subscriptions &&
           typeof pricingJson.subscriptions === 'object' &&
+          'subscriptionsSyncedAt' in pricingJson &&
+          typeof pricingJson.subscriptions?.AGY?.source === 'string' &&
+          typeof pricingJson.subscriptions?.GPT?.source === 'string' &&
+          typeof pricingJson.subscriptions?.OPC?.source === 'string' &&
           Array.isArray(pricingJson?.providers),
       );
     } catch {
@@ -965,6 +969,10 @@ export function createInstaller(options = {}) {
             typeof parsed.deepseekStatus === 'object' &&
             parsed?.subscriptions &&
             typeof parsed.subscriptions === 'object' &&
+            'subscriptionsSyncedAt' in parsed &&
+            typeof parsed.subscriptions?.AGY?.source === 'string' &&
+            typeof parsed.subscriptions?.GPT?.source === 'string' &&
+            typeof parsed.subscriptions?.OPC?.source === 'string' &&
             Array.isArray(parsed?.allModels) &&
             Array.isArray(parsed?.providers),
         ),
@@ -974,6 +982,10 @@ export function createInstaller(options = {}) {
             typeof parsed.deepseekStatus === 'object' &&
             parsed?.subscriptions &&
             typeof parsed.subscriptions === 'object' &&
+            'subscriptionsSyncedAt' in parsed &&
+            typeof parsed.subscriptions?.AGY?.source === 'string' &&
+            typeof parsed.subscriptions?.GPT?.source === 'string' &&
+            typeof parsed.subscriptions?.OPC?.source === 'string' &&
             Array.isArray(parsed?.providers),
         ),
         source: parsed?.source || null,

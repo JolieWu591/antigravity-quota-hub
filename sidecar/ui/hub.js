@@ -2704,17 +2704,79 @@
     };
   }
 
-  function normalizePricingFavoritesList(list) {
+  function isScopedPricingFavoriteKey(raw) {
+    const text = String(raw ?? '').trim();
+    const m = text.match(/^(AGY|GPT|OPC):(.+)$/i);
+    return Boolean(m && m[2].trim());
+  }
+
+  function normalizePricingFavoritesList(list, { deferBare = false } = {}) {
     const out = [];
     const seen = new Set();
     for (const item of Array.isArray(list) ? list : []) {
       if (typeof item !== 'string') continue;
-      const key = normalizePricingFavoriteKey(item);
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      const key =
+        deferBare && !isScopedPricingFavoriteKey(trimmed)
+          ? trimmed.toLowerCase()
+          : normalizePricingFavoriteKey(trimmed);
       if (!key || seen.has(key)) continue;
       seen.add(key);
       out.push(key);
     }
     return out;
+  }
+
+  function resolveLegacyFavoritePlatform(canon, subs) {
+    const matching = [];
+    if (subs && typeof subs === 'object') {
+      for (const plat of PRICING_SUBSCRIPTION_ORDER) {
+        const list = subs[plat]?.models || [];
+        if (list.some((m) => (m.canonicalId || m.id) === canon)) {
+          matching.push(plat);
+        }
+      }
+    }
+    if (matching.length === 1) return matching[0];
+    const hinted =
+      LEGACY_BARE_FAV_PLATFORM[canon] ||
+      (canon.startsWith('gemini') || canon.startsWith('claude')
+        ? 'AGY'
+        : canon.startsWith('gpt') || /^o[34]\b/.test(canon)
+          ? 'GPT'
+          : 'OPC');
+    if (matching.length > 1) {
+      return matching.includes(hinted) ? hinted : matching[0];
+    }
+    return hinted;
+  }
+
+  function reconcileLegacyPricingFavorites(data) {
+    const current = Array.isArray(pricingState.favorites) ? pricingState.favorites : [];
+    if (!current.some((item) => !isScopedPricingFavoriteKey(item))) return;
+    const allModels = Array.isArray(data?.allModels) ? data.allModels : [];
+    const subs = pricingSubscriptions(data, allModels);
+    const out = [];
+    const seen = new Set();
+    for (const item of current) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      let key;
+      if (isScopedPricingFavoriteKey(trimmed)) {
+        key = normalizePricingFavoriteKey(trimmed);
+      } else {
+        const canon = trimmed.toLowerCase();
+        const plat = resolveLegacyFavoritePlatform(canon, subs);
+        key = `${plat}:${canon}`;
+      }
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(key);
+    }
+    pricingState.favorites = out;
+    writePricingFavorites(out);
   }
 
   function readPricingFavorites() {
@@ -2723,14 +2785,9 @@
       if (raw === null || raw === undefined) return [...DEFAULT_PRICING_FAVORITES];
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [...DEFAULT_PRICING_FAVORITES];
-      const normalized = normalizePricingFavoritesList(parsed);
-      // Migrate legacy bare canonicalId entries transparently to SUBSCRIPTION:canonicalId.
-      if (JSON.stringify(normalized) !== JSON.stringify(parsed)) {
-        try {
-          window.localStorage.setItem(PRICING_FAVORITES_STORAGE_ID, JSON.stringify(normalized));
-        } catch {}
-      }
-      return normalized;
+      // Keep bare legacy entries until subscription catalog loads so OPC-only
+      // models (e.g. claude-haiku-5-5) migrate to their true subscription channel.
+      return normalizePricingFavoritesList(parsed, { deferBare: true });
     } catch {
       return [...DEFAULT_PRICING_FAVORITES];
     }
@@ -2813,7 +2870,9 @@
     if (!k) return;
     // Re-read the latest persisted favorites so multiple open Quota Hub views
     // never clobber each other's toggles.
-    const current = readPricingFavorites();
+    pricingState.favorites = readPricingFavorites();
+    if (pricingState.data) reconcileLegacyPricingFavorites(pricingState.data);
+    const current = [...pricingState.favorites];
     const idx = current.indexOf(k);
     if (idx >= 0) current.splice(idx, 1);
     else current.push(k);
@@ -3097,9 +3156,10 @@
     for (const plat of PRICING_SUBSCRIPTION_ORDER) {
       const meta = PRICING_SUBSCRIPTION_META[plat];
       const src = provided[plat] || provided[plat.toLowerCase()] || {};
-      let models = Array.isArray(src.models) ? [...src.models] : [];
-      if (models.length === 0) {
-        // Fallback derivation for older payloads without subscriptions.
+      const hasExplicitModels = Array.isArray(src.models);
+      let models = hasExplicitModels ? [...src.models] : [];
+      if (!hasExplicitModels) {
+        // Fallback derivation ONLY for older payloads without subscriptions[plat].models.
         if (plat === 'AGY') {
           models = allModels.filter((m) => ['google', 'anthropic'].includes(String(m?.provider || '').toLowerCase()));
         } else if (plat === 'GPT') {
@@ -3612,6 +3672,7 @@
         throw new Error(json?.error || `HTTP ${status}`);
       }
       pricingState.data = json;
+      reconcileLegacyPricingFavorites(json);
       scheduleDsTransitionRefresh(json.deepseekStatus);
       const fxChanged = applySharedFx(json.fx?.rate);
       if (fxChanged) {
@@ -3667,10 +3728,17 @@
     }
   }
 
-  function resetPricingDrilldown() {
+  function resetPricingDrilldown({ clearSearch = true } = {}) {
     pricingState.subscriptionPlatform = '';
     pricingState.provider = '';
     pricingState.lastCard = null;
+    if (clearSearch) {
+      pricingState.search = '';
+      const inp = document.getElementById('qh-pricing-search');
+      if (inp) inp.value = '';
+      const clearEl = document.getElementById('qh-pricing-search-clear');
+      if (clearEl) clearEl.hidden = true;
+    }
   }
 
   function openPricingDrawer() {
@@ -3811,6 +3879,21 @@
     });
   }
 
+  // Keep DeepSeek themed popover inside the viewport even when the pill wraps to the left edge.
+  function syncDsTipAlignment(el) {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return;
+    try {
+      const rect = el.getBoundingClientRect();
+      el.classList.toggle('tip-align-left', Boolean(rect && rect.left < 240));
+    } catch {}
+  }
+  for (const id of ['qh-diag-ds-pill', 'qh-ta-ds-pill']) {
+    const pill = document.getElementById(id);
+    if (!pill) continue;
+    pill.addEventListener('mouseenter', () => syncDsTipAlignment(pill));
+    pill.addEventListener('focusin', () => syncDsTipAlignment(pill));
+  }
+
   // Pricing drawer entry points (ONLY the 模型单价 buttons; DeepSeek status pills are read-only) & modal controls
   for (const id of ['qh-diag-pricing-btn', 'qh-ta-pricing-btn']) {
     document.getElementById(id)?.addEventListener('click', openPricingDrawer);
@@ -3869,12 +3952,13 @@
         if (key === PRICING_FAVORITES_STORAGE_ID && typeof event?.newValue === 'string') {
           try {
             const parsed = JSON.parse(event.newValue);
-            if (Array.isArray(parsed)) next = normalizePricingFavoritesList(parsed);
+            if (Array.isArray(parsed)) next = normalizePricingFavoritesList(parsed, { deferBare: true });
           } catch {}
         } else if (key === PRICING_FAVORITES_STORAGE_ID && event?.newValue === null) {
           next = [...DEFAULT_PRICING_FAVORITES];
         }
         pricingState.favorites = next || readPricingFavorites();
+        if (pricingState.data) reconcileLegacyPricingFavorites(pricingState.data);
         if (pricingState.open) renderPricingDrawer();
       }
       if (key === CURRENCY_PREF_STORAGE_ID || key === null || key === undefined) {

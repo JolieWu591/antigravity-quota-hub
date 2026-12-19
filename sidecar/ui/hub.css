@@ -3373,6 +3373,19 @@ html.is-pane .qh-rm-handbar .qh-embed-btn {
   text-align: left;
 }
 
+.qh-ds-tip.tip-align-left::after {
+  left: 0;
+  right: auto;
+}
+
+@media (max-width: 520px) {
+  .qh-ds-tip::after {
+    left: 0;
+    right: auto;
+    max-width: calc(100vw - 24px);
+  }
+}
+
 .qh-pricing-open-btn {
   font-weight: 600;
 }

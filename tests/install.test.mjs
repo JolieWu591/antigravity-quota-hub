@@ -993,7 +993,12 @@ test('install marks v1 sidecar restartRequired when pricing lacks v2 schema or i
       pricing: {
         ok: true,
         deepseekStatus: { offPeak: false },
-        subscriptions: { AGY: { models: [] }, GPT: { models: [] }, OPC: { models: [] } },
+        subscriptionsSyncedAt: null,
+        subscriptions: {
+          AGY: { source: 'cli', models: [] },
+          GPT: { source: 'codex_cache', models: [] },
+          OPC: { source: 'cli', models: [] },
+        },
         providers: [],
         allModels: [],
       },
@@ -1003,4 +1008,27 @@ test('install marks v1 sidecar restartRequired when pricing lacks v2 schema or i
   const resB = await makeInstaller(envB, v1IgnoredServer.address().port).install();
   assert.equal(resB.sidecarHealth.ok, true);
   assert.equal(resB.restartRequired, true, 'v1 ignored-records 200 must require restart');
+
+  // Variant C: 89d56da-era sidecar has subscriptions/providers + 404 ignored-records,
+  // but lacks live-subscription fields (subscriptionsSyncedAt / subscriptions.*.source).
+  const envC = createIsolatedEnv(t);
+  const preLiveSubServer = await startSidecar((req, res) =>
+    baseRoutes(req, res, {
+      pricing: {
+        ok: true,
+        deepseekStatus: { offPeak: false },
+        subscriptions: { AGY: { models: [] }, GPT: { models: [] }, OPC: { models: [] } },
+        providers: [],
+        allModels: [],
+      },
+      ignoredStatus: 404,
+    }),
+  );
+  const resC = await makeInstaller(envC, preLiveSubServer.address().port).install();
+  assert.equal(resC.sidecarHealth.ok, true);
+  assert.equal(
+    resC.restartRequired,
+    true,
+    'sidecar lacking subscriptionsSyncedAt and per-subscription source must require restart',
+  );
 });
