@@ -78,11 +78,11 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn[d
   display: inline-block !important;
   margin-left: auto !important;
   flex: 0 0 auto !important;
-  width: 14px !important;
-  min-width: 14px !important;
-  max-width: 14px !important;
-  height: 14px !important;
-  background: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2040%2040'%3E%3Cpath%20d%3D'M37%2020.034C27.8809%2020.5837%2020.5808%2027.8809%2020.0326%2037H19.966C19.4163%2027.8809%2012.1177%2020.5837%203%2020.034V19.9674C12.1191%2019.4163%2019.4163%2012.1191%2019.966%203H20.0326C20.5822%2012.1191%2027.8809%2019.4163%2037%2019.9674V20.034Z'%20fill%3D'%234285f4'%2F%3E%3C%2Fsvg%3E") center / 14px 14px no-repeat !important;
+  width: 16px !important;
+  min-width: 16px !important;
+  max-width: 16px !important;
+  height: 16px !important;
+  background: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'2%202%2036%2036'%3E%3Cpath%20d%3D'M37%2020.034C27.8809%2020.5837%2020.5808%2027.8809%2020.0326%2037H19.966C19.4163%2027.8809%2012.1177%2020.5837%203%2020.034V19.9674C12.1191%2019.4163%2019.4163%2012.1191%2019.966%203H20.0326C20.5822%2012.1191%2027.8809%2019.4163%2037%2019.9674V20.034Z'%20fill%3D'%234285f4'%2F%3E%3C%2Fsvg%3E") center / 16px 16px no-repeat !important;
   transform: none !important;
   animation: none !important;
   z-index: auto !important;
@@ -105,11 +105,11 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
   inset: auto !important;
   display: inline-flex !important;
   align-items: center !important;
-  padding-left: 16px !important;
+  padding-left: 17px !important;
   min-height: 14px !important;
   width: auto !important;
   height: auto !important;
-  background: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2040%2040'%3E%3Cpath%20d%3D'M37%2020.034C27.8809%2020.5837%2020.5808%2027.8809%2020.0326%2037H19.966C19.4163%2027.8809%2012.1177%2020.5837%203%2020.034V19.9674C12.1191%2019.4163%2019.4163%2012.1191%2019.966%203H20.0326C20.5822%2012.1191%2027.8809%2019.4163%2037%2019.9674V20.034Z'%20fill%3D'%234285f4'%2F%3E%3C%2Fsvg%3E") left center / 12px 12px no-repeat !important;
+  background: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'2%202%2036%2036'%3E%3Cpath%20d%3D'M37%2020.034C27.8809%2020.5837%2020.5808%2027.8809%2020.0326%2037H19.966C19.4163%2027.8809%2012.1177%2020.5837%203%2020.034V19.9674C12.1191%2019.4163%2019.4163%2012.1191%2019.966%203H20.0326C20.5822%2012.1191%2027.8809%2019.4163%2037%2019.9674V20.034Z'%20fill%3D'%234285f4'%2F%3E%3C%2Fsvg%3E") left center / 13px 13px no-repeat !important;
   transform: none !important;
   animation: none !important;
   z-index: auto !important;
@@ -344,7 +344,7 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   white-space: nowrap;
 }
 
@@ -352,8 +352,8 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   flex: 0 0 auto;
 }
 
@@ -365,8 +365,8 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
 }
 
 .ag-ext-card-brand .ag-ext-brand-icon {
-  width: 12px;
-  height: 12px;
+  width: 13px;
+  height: 13px;
 }
 
 .ag-ext-brand-icon[data-brand="agy"] {
@@ -406,7 +406,7 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
 .ag-ext-wrap .ag-ext-rc-mini-dot {
   display: inline-flex;
   align-items: center;
-  padding: 0 4px;
+  padding: 0 3.5px;
   height: 14px;
   border-radius: 999px;
   font-size: 9px;
@@ -649,6 +649,19 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
 
 .ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-compact-ring-svg .ag-ext-ring-arc[data-level="crit"] {
   stroke: var(--ag-qb-compact-crit, #B84A3E);
+}
+
+/* Transparent fixed hover corridor bridge between an above-anchor popover and its anchor row */
+#ag-ext-quota-bridge {
+  position: fixed;
+  z-index: 2147483646;
+  background: transparent;
+  pointer-events: auto;
+}
+
+body[data-ag-ext-dragging="1"] #ag-ext-quota-bridge {
+  display: none !important;
+  pointer-events: none !important;
 }
 
 /* Detail Popover (#ag-ext-quota-tooltip — 1:1 parity with #ag-quota-tooltip) */
@@ -1028,25 +1041,25 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
 }
 
 .ag-ext-temp-reset-dot[data-compact-pill="1"] {
-  min-width: 16px;
+  min-width: 15px;
   max-width: 24px;
-  padding: 0 3.5px;
+  padding: 0 3px;
 }
 
 #ag-sidebar-quota-wrap[data-ag-ext-agy-host="1"] {
   position: relative;
 }
 
-/* Reserve right-edge clearance so AGY companion pill never overlaps the 14px AGY icon or quota text */
+/* Reserve right-edge clearance so AGY companion pill never overlaps the 16px AGY icon or quota text */
 #ag-sidebar-quota-wrap[data-ag-ext-agy-host="1"][data-ag-ext-agy-style="compact"] #ag-sidebar-quota-btn[data-style="compact"] .ag-qb-compact-text,
 .ag-ext-drag-ghost[data-ag-ext-ghost-key="agy"][data-ag-ext-agy-host="1"][data-ag-ext-agy-style="compact"] [data-style="compact"] .ag-qb-compact-text {
-  padding-right: 26px;
+  padding-right: 28px;
 }
 
 .ag-ext-agy-companion-pill {
   position: absolute;
   top: 50%;
-  right: 26px;
+  right: 28px;
   transform: translateY(-50%);
   z-index: 2;
   border: 0;

@@ -664,3 +664,31 @@ test('hub.js renders Reset Monitor with null calendar without ReferenceError and
   assert.equal(elementsById.get('qh-rm-handbar-summary').textContent.includes('Stale'), false);
   assert.equal(elementsById.get('qh-rm-drawer-list').innerHTML.includes('Stale'), false);
 });
+
+test('Quota Hub subtab and inline brand icons use optically balanced tightened viewBoxes and enlarged sizes', () => {
+  const uiDir = path.join(REPO_ROOT, 'sidecar', 'ui');
+  const hubCss = fs.readFileSync(path.join(uiDir, 'hub.css'), 'utf8');
+  const html = fs.readFileSync(path.join(uiDir, 'index.html'), 'utf8');
+
+  assert.match(hubCss, /\.qh-subtab-icon\s*\{[^}]*width:\s*15px[^}]*height:\s*15px/);
+  assert.match(hubCss, /\.qh-subtab-icon \.qh-brand-svg\s*\{[^}]*width:\s*15px[^}]*height:\s*15px/);
+  assert.match(hubCss, /\.qh-inline-brand-icon\s*\{[^}]*width:\s*15px[^}]*height:\s*15px/);
+  assert.match(hubCss, /\.qh-inline-brand-icon \.qh-brand-svg\s*\{[^}]*width:\s*15px[^}]*height:\s*15px/);
+  assert.match(hubCss, /\.qh-inline-brand-icon--sm\s*\{[^}]*width:\s*13px[^}]*height:\s*13px/);
+  assert.match(hubCss, /\.qh-inline-brand-icon--sm \.qh-brand-svg\s*\{[^}]*width:\s*13px[^}]*height:\s*13px/);
+
+  const expected = { agy: '2 2 36 36', gpt: '4.5 4.5 31 31', opc: '2.5 2.5 19 19' };
+  const found = { agy: [], gpt: [], opc: [] };
+  const re = /<span class="qh-subtab-icon qh-logo-(agy|gpt|opc)"[^>]*><svg[^>]*viewBox="([^"]+)"/g;
+  let m;
+  while ((m = re.exec(html))) found[m[1]].push(m[2]);
+  for (const key of Object.keys(expected)) {
+    assert.ok(found[key].length > 0, `index.html must include qh-logo-${key} subtab SVG icons`);
+    for (const vb of found[key]) {
+      assert.equal(vb, expected[key], `qh-logo-${key} subtab icon must use viewBox ${expected[key]}`);
+    }
+  }
+  // No vendor subtab icon may keep any un-tightened legacy viewBox.
+  assert.equal(/qh-subtab-icon qh-logo-(?:agy|gpt)"[^>]*><svg[^>]*viewBox="0 0 40 40"/.test(html), false);
+  assert.equal(/qh-subtab-icon qh-logo-opc"[^>]*><svg[^>]*viewBox="0 0 24 24"/.test(html), false);
+});

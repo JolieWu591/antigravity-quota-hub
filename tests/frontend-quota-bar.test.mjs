@@ -13,7 +13,14 @@ const BAR_CSS_PATH = path.join(REPO_ROOT, 'frontend', 'external-quota-bar.css');
 class MockNode {}
 class MockElement extends MockNode {}
 
-function createMockDom({ withAgyWrap = false } = {}) {
+function createMockDom({
+  withAgyWrap = false,
+  withAgyCompactBtn = false,
+  agyCompactStyle = null,
+  agyWrapStyle = null,
+  settingsStyle = null,
+  agyRingWidth = 16,
+} = {}) {
   const byId = new Map();
   const storage = new Map();
   const docListeners = new Map();
@@ -62,7 +69,13 @@ function createMockDom({ withAgyWrap = false } = {}) {
       value: '',
       type: '',
       placeholder: '',
-      title: '',
+      get title() {
+        return attrs.has('title') ? attrs.get('title') : '';
+      },
+      set title(v) {
+        if (v === null || v === undefined) attrs.delete('title');
+        else attrs.set('title', String(v));
+      },
       disabled: false,
       options: [],
       selectedIndex: 0,
@@ -200,18 +213,44 @@ function createMockDom({ withAgyWrap = false } = {}) {
     return s;
   }
 
+  function matchesSimpleSelector(el, sel) {
+    let rest = String(sel || '').trim();
+    if (!rest) return false;
+    const tagMatch = rest.match(/^([a-z][a-z0-9-]*)/i);
+    if (tagMatch) {
+      if (el.tagName !== tagMatch[1].toUpperCase()) return false;
+      rest = rest.slice(tagMatch[0].length);
+    }
+    while (rest.length) {
+      let m;
+      if ((m = rest.match(/^#([^#.[\]]+)/))) {
+        if (el.id !== m[1]) return false;
+        rest = rest.slice(m[0].length);
+      } else if ((m = rest.match(/^\.([^#.[\]]+)/))) {
+        if (!el.className.split(/\s+/).includes(m[1])) return false;
+        rest = rest.slice(m[0].length);
+      } else if ((m = rest.match(/^\[([^=\]]+)(?:="([^"]*)")?\]/))) {
+        const val = el.getAttribute(m[1]);
+        if (m[2] !== undefined ? val !== m[2] : val === null) return false;
+        rest = rest.slice(m[0].length);
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function matchesSelector(el, sel) {
-    if (sel.startsWith('.')) return el.className.split(/\s+/).includes(sel.slice(1));
-    if (sel.startsWith('#')) return el.id === sel.slice(1);
-    const attrMatch = sel.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
-    if (attrMatch) {
-      const val = el.getAttribute(attrMatch[1]);
-      return attrMatch[2] !== undefined ? val === attrMatch[2] : val !== null;
+    const parts = String(sel || '').trim().split(/\s+/);
+    if (!parts.length) return false;
+    if (!matchesSimpleSelector(el, parts[parts.length - 1])) return false;
+    let cur = el.parentElement;
+    for (let i = parts.length - 2; i >= 0; i--) {
+      while (cur && !matchesSimpleSelector(cur, parts[i])) cur = cur.parentElement;
+      if (!cur) return false;
+      cur = cur.parentElement;
     }
-    if (/^[a-z][a-z0-9-]*$/i.test(sel)) {
-      return el.tagName === sel.toUpperCase();
-    }
-    return false;
+    return true;
   }
 
   const body = createEl('body');
@@ -222,17 +261,42 @@ function createMockDom({ withAgyWrap = false } = {}) {
   sidebarParent._rect = { left: 0, top: 600, right: 260, bottom: 780, width: 260, height: 180 };
   const settingsBtn = createEl('button');
   settingsBtn.setAttribute('data-testid', 'settings-button');
+  if (settingsStyle) settingsBtn._computedStyle = settingsStyle;
   sidebarParent.appendChild(settingsBtn);
   let agyWrap = null;
   if (withAgyWrap) {
     agyWrap = createEl('div');
     agyWrap.id = 'ag-sidebar-quota-wrap';
     agyWrap.setAttribute('data-ag-ext-test-third-party', '1');
+    if (agyWrapStyle) agyWrap._computedStyle = agyWrapStyle;
     const agyInner = createEl('div');
     agyInner.setAttribute('data-ag-ext-test-third-party', '1');
     agyInner.textContent = 'AGY 5h 90% 7d 80%';
     agyWrap.appendChild(agyInner);
     sidebarParent.insertBefore(agyWrap, settingsBtn);
+  }
+  if (withAgyCompactBtn) {
+    const agyBtn = createEl('button');
+    agyBtn.id = 'ag-sidebar-quota-btn';
+    agyBtn.setAttribute('data-style', 'compact');
+    agyBtn._rect = { left: 8, top: 640, right: 252, bottom: 672, width: 244, height: 32 };
+    if (agyCompactStyle) agyBtn._computedStyle = agyCompactStyle;
+    const agyRing = createEl('span');
+    agyRing.className = 'ag-qb-compact-ring-btn';
+    agyRing._rect = {
+      left: 12,
+      top: 648,
+      right: 12 + agyRingWidth,
+      bottom: 648 + agyRingWidth,
+      width: agyRingWidth,
+      height: agyRingWidth,
+    };
+    const agyText = createEl('span');
+    agyText.className = 'ag-qb-compact-text';
+    agyText.textContent = '5h 90% · 7d 80%';
+    agyBtn.appendChild(agyRing);
+    agyBtn.appendChild(agyText);
+    (agyWrap || sidebarParent).appendChild(agyBtn);
   }
   body.appendChild(sidebarParent);
 
@@ -272,6 +336,7 @@ function createMockDom({ withAgyWrap = false } = {}) {
     },
     getComputedStyle: (el) => ({
       display: el.getAttribute('data-ag-ext-qb-flex') === '1' ? 'flex' : 'block',
+      ...(el._computedStyle || {}),
     }),
     addEventListener: (t, fn) => {
       if (!winListeners.has(t)) winListeners.set(t, []);
@@ -289,9 +354,26 @@ function createMockDom({ withAgyWrap = false } = {}) {
   return { documentObj, windowObj, sidebarParent, storage, winListeners, agyWrap };
 }
 
-function bootBar({ cachedQuota = null, fetchImpl = null, nowMs = Date.now(), withAgyWrap = false } = {}) {
+function bootBar({
+  cachedQuota = null,
+  fetchImpl = null,
+  nowMs = Date.now(),
+  withAgyWrap = false,
+  withAgyCompactBtn = false,
+  agyCompactStyle = null,
+  agyWrapStyle = null,
+  settingsStyle = null,
+  agyRingWidth = 16,
+} = {}) {
   const src = fs.readFileSync(BAR_JS_PATH, 'utf8');
-  const { documentObj, windowObj, sidebarParent, storage, winListeners, agyWrap } = createMockDom({ withAgyWrap });
+  const { documentObj, windowObj, sidebarParent, storage, winListeners, agyWrap } = createMockDom({
+    withAgyWrap,
+    withAgyCompactBtn,
+    agyCompactStyle,
+    agyWrapStyle,
+    settingsStyle,
+    agyRingWidth,
+  });
   if (cachedQuota) {
     const stamped =
       cachedQuota.cachedAt !== undefined || cachedQuota.fetchedAt
@@ -302,6 +384,7 @@ function bootBar({ cachedQuota = null, fetchImpl = null, nowMs = Date.now(), wit
 
   let nextTimerId = 1;
   const intervals = [];
+  const timeouts = new Map();
   const context = {
     window: windowObj,
     document: documentObj,
@@ -317,12 +400,14 @@ function bootBar({ cachedQuota = null, fetchImpl = null, nowMs = Date.now(), wit
         return Date.parse(s);
       }
     },
-    setTimeout: (fn) => {
+    setTimeout: (fn, ms) => {
       const id = nextTimerId++;
-      void fn;
+      timeouts.set(id, { fn, ms });
       return id;
     },
-    clearTimeout: () => {},
+    clearTimeout: (id) => {
+      timeouts.delete(id);
+    },
     setInterval: (fn, ms) => {
       const entry = { id: nextTimerId++, fn, ms };
       intervals.push(entry);
@@ -364,6 +449,17 @@ function bootBar({ cachedQuota = null, fetchImpl = null, nowMs = Date.now(), wit
     runSyncTick: () => {
       const syncEntry = intervals.find((e) => e.ms === 450);
       if (syncEntry) syncEntry.fn();
+    },
+    pendingTimeouts: (ms) => [...timeouts.values()].filter((t) => ms === undefined || t.ms === ms),
+    runTimeouts: (ms) => {
+      const due = [...timeouts.entries()].filter(([, t]) => ms === undefined || t.ms === ms);
+      for (const [id, t] of due) {
+        timeouts.delete(id);
+        t.fn();
+      }
+    },
+    dispatchWindowEvent: (type, ev = {}) => {
+      for (const fn of [...(winListeners.get(type) || [])]) fn(ev);
     },
     winListeners,
     agyWrap,
@@ -698,12 +794,13 @@ test('GPT temporary reset pill and popover card show when active and hide when e
     const pill = gptWrap.querySelector('[data-ag-ext-temp-reset="gpt"]');
     assert.ok(pill, 'active GPT upcoming reset must render a ⚡ pill');
     assert.ok(pill.className.split(/\s+/).includes('ag-ext-temp-reset-dot'));
-    // Compact sidebar row renders the ⚡ micro-pill only; full label stays in data-short-label/title.
+    // Compact sidebar row renders the ⚡ micro-pill only; full label lives in data-short-label/aria-label (never native title).
     assert.equal(pill.textContent, '⚡');
     assert.equal(pill.getAttribute('data-compact-pill'), '1');
     assert.equal(pill.getAttribute('data-short-label'), '今20:00');
-    assert.ok(String(pill.title).includes('今晚 20:00'));
-    assert.ok(String(pill.title).includes('官方临时重置预告'));
+    assert.equal(pill.getAttribute('title'), null);
+    assert.ok(String(pill.getAttribute('aria-label') || '').includes('今晚 20:00'));
+    assert.ok(String(pill.getAttribute('aria-label') || '').includes('官方临时重置预告'));
 
     gptWrap.querySelector('.ag-ext-btn').dispatch('click');
     const tt = env.documentObj.getElementById('ag-ext-quota-tooltip');
@@ -782,8 +879,9 @@ test('AGY companion pill mounts for upcoming direct_reset, opens AGY popover, an
     assert.ok(pill.className.split(/\s+/).includes('ag-ext-agy-companion-pill'));
     assert.ok(pill.textContent.includes('⚡明16:00'));
     assert.equal(agyWrap.getAttribute('data-ag-ext-agy-host'), '1');
-    assert.ok(String(pill.title).includes('Antigravity 官方临时重置预告'));
-    assert.equal(String(pill.title).includes('AGY'), false);
+    assert.equal(pill.getAttribute('title'), null);
+    assert.ok(String(pill.getAttribute('aria-label') || '').includes('Antigravity 官方临时重置预告'));
+    assert.equal(String(pill.getAttribute('aria-label') || '').includes('AGY'), false);
 
     pill.dispatch('click');
     const tt = env.documentObj.getElementById('ag-ext-quota-tooltip');
@@ -881,8 +979,9 @@ test('upcoming reset recomputes GMT+8 relative label across midnight, closes pin
     assert.equal(pill.getAttribute('data-compact-pill'), '1');
     assert.equal(pill.textContent, '⚡');
     assert.equal(pill.getAttribute('data-short-label'), '明08:00');
-    assert.ok(String(pill.title).includes('Antigravity 官方临时重置预告'));
-    assert.ok(String(pill.title).includes('明08:00') || String(pill.title).includes('08:00'));
+    assert.equal(pill.getAttribute('title'), null);
+    assert.ok(String(pill.getAttribute('aria-label') || '').includes('Antigravity 官方临时重置预告'));
+    assert.ok(String(pill.getAttribute('aria-label') || '').includes('明08:00') || String(pill.getAttribute('aria-label') || '').includes('08:00'));
 
     // Click to pin AGY popover and verify structured GMT+8 window + scope render
     pill.dispatch('click');
@@ -899,7 +998,8 @@ test('upcoming reset recomputes GMT+8 relative label across midnight, closes pin
     assert.equal(compactPill?.textContent, '⚡');
     assert.equal(compactPill?.getAttribute('data-compact-pill'), '1');
     assert.equal(compactPill?.getAttribute('data-short-label'), '今08:00');
-    assert.ok(String(compactPill?.title).includes('今08:00') || String(compactPill?.title).includes('08:00'));
+    assert.equal(compactPill?.getAttribute('title'), null);
+    assert.ok(String(compactPill?.getAttribute('aria-label') || '').includes('今08:00') || String(compactPill?.getAttribute('aria-label') || '').includes('08:00'));
 
     // Advance clock past deadline -> pill removes AND pinned AGY tooltip closes cleanly
     env.setNow(Date.parse('2026-12-20T00:05:00.000Z'));
@@ -910,14 +1010,14 @@ test('upcoming reset recomputes GMT+8 relative label across midnight, closes pin
     env.teardown();
   }
 
-  // Verify CSS reserves clearance for the 14px AGY icon and disables pointer-events in drag states
+  // Verify CSS reserves clearance for the 16px AGY icon and disables pointer-events in drag states
   const css = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'external-quota-bar.css'), 'utf8');
-  assert.match(css, /\.ag-ext-agy-companion-pill[\s\S]*right:\s*26px/);
-  assert.match(css, /\.ag-qb-compact-text[\s\S]*padding-right:\s*26px/);
+  assert.match(css, /\.ag-ext-agy-companion-pill[\s\S]*right:\s*28px/);
+  assert.match(css, /\.ag-qb-compact-text[\s\S]*padding-right:\s*28px/);
   assert.match(css, /#ag-ext-drag-ghost\s+\.ag-ext-agy-companion-pill[\s\S]*pointer-events:\s*none\s*!important/);
 });
 
-test('regression: compact temp-reset micro-pill shows ⚡ only while full label lives in data-short-label/title; bar style keeps full label', () => {
+test('regression: compact temp-reset micro-pill shows ⚡ only while full label lives in data-short-label/aria-label; bar style keeps full label', () => {
   const NOW = Date.parse('2026-12-19T15:50:00.000Z');
   const deadlineIso = '2026-12-20T00:00:00.000Z';
   const upcomingGpt = {
@@ -961,9 +1061,9 @@ test('regression: compact temp-reset micro-pill shows ⚡ only while full label 
     assert.equal(gptBarPill.textContent, '⚡明08:00');
     assert.equal(gptBarPill.getAttribute('data-compact-pill'), null);
     assert.equal(gptBarPill.getAttribute('data-short-label'), '明08:00');
-    assert.ok(String(gptBarPill.title).includes('明08:00'));
-    assert.ok(String(gptBarPill.title).includes('官方临时重置预告'));
+    assert.equal(gptBarPill.getAttribute('title'), null);
     assert.ok(String(gptBarPill.getAttribute('aria-label') || '').includes('明08:00'));
+    assert.ok(String(gptBarPill.getAttribute('aria-label') || '').includes('官方临时重置预告'));
 
     const agyWrap = env.documentObj.getElementById('ag-sidebar-quota-wrap');
     const agyPill = env.documentObj.getElementById('ag-ext-agy-temp-reset-pill');
@@ -972,8 +1072,9 @@ test('regression: compact temp-reset micro-pill shows ⚡ only while full label 
     assert.equal(agyPill.getAttribute('data-compact-pill'), null);
     assert.equal(agyPill.getAttribute('data-short-label'), '明08:00');
     assert.equal(agyPill.textContent, '⚡明08:00');
-    assert.ok(String(agyPill.title).includes('Antigravity 官方临时重置预告'));
-    assert.ok(String(agyPill.title).includes('明08:00'));
+    assert.equal(agyPill.getAttribute('title'), null);
+    assert.ok(String(agyPill.getAttribute('aria-label') || '').includes('Antigravity 官方临时重置预告'));
+    assert.ok(String(agyPill.getAttribute('aria-label') || '').includes('明08:00'));
 
     // Compact style shrinks both Codex and Antigravity pills to pure ⚡ micro-pills.
     env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact' }));
@@ -983,19 +1084,20 @@ test('regression: compact temp-reset micro-pill shows ⚡ only while full label 
     assert.equal(gptCompactPill.textContent, '⚡');
     assert.equal(gptCompactPill.getAttribute('data-compact-pill'), '1');
     assert.equal(gptCompactPill.getAttribute('data-short-label'), '明08:00');
-    assert.ok(String(gptCompactPill.title).includes('明08:00'));
+    assert.equal(gptCompactPill.getAttribute('title'), null);
     assert.ok(String(gptCompactPill.getAttribute('aria-label') || '').includes('明08:00'));
 
     assert.equal(agyWrap.getAttribute('data-ag-ext-agy-style'), 'compact');
     assert.equal(agyPill.getAttribute('data-compact-pill'), '1');
     assert.equal(agyPill.getAttribute('data-short-label'), '明08:00');
     assert.equal(agyPill.textContent, '⚡');
+    assert.equal(agyPill.getAttribute('title'), null);
     assert.ok(String(agyPill.getAttribute('aria-label') || '').includes('明08:00'));
   } finally {
     env.teardown();
   }
 
-  // Review regression: vague upstream timingText ("明天") must still include exact live GMT+8 clock time in title/aria-label.
+  // Review regression: vague upstream timingText ("明天") must still include exact live GMT+8 clock time in aria-label.
   const vagueEnv = bootBar({
     nowMs: NOW,
     withAgyWrap: true,
@@ -1016,11 +1118,11 @@ test('regression: compact temp-reset micro-pill shows ⚡ only while full label 
     const gptPill = vagueEnv.documentObj.getElementById('ag-ext-quota-gpt').querySelector('[data-ag-ext-temp-reset="gpt"]');
     const agyPill = vagueEnv.documentObj.getElementById('ag-ext-agy-temp-reset-pill');
     assert.equal(gptPill.textContent, '⚡');
-    assert.ok(String(gptPill.title).includes('08:00'), 'vague timingText must still expose exact live clock time in Codex title');
-    assert.ok(String(gptPill.getAttribute('aria-label') || '').includes('08:00'));
+    assert.equal(gptPill.getAttribute('title'), null);
+    assert.ok(String(gptPill.getAttribute('aria-label') || '').includes('08:00'), 'vague timingText must still expose exact live clock time in Codex aria-label');
     assert.equal(agyPill.textContent, '⚡');
-    assert.ok(String(agyPill.title).includes('08:00'), 'vague timingText must still expose exact live clock time in AGY title');
-    assert.ok(String(agyPill.getAttribute('aria-label') || '').includes('08:00'));
+    assert.equal(agyPill.getAttribute('title'), null);
+    assert.ok(String(agyPill.getAttribute('aria-label') || '').includes('08:00'), 'vague timingText must still expose exact live clock time in AGY aria-label');
   } finally {
     vagueEnv.teardown();
   }
@@ -1036,7 +1138,8 @@ test('regression: compact sidebar rows use vendor SVG icons instead of GPT/OPC t
     },
   });
   try {
-    // Default bar style renders a card brand with a 12px vendor SVG icon + formal name.
+    // Default bar style renders a card brand with a 13px vendor SVG icon + formal name.
+    const expectedViewBox = { gpt: '4.5 4.5 31 31', opc: '2.5 2.5 19 19' };
     for (const [wrapId, brand, formal] of [
       ['ag-ext-quota-gpt', 'gpt', 'Codex'],
       ['ag-ext-quota-opc', 'opc', 'OpenCode'],
@@ -1047,8 +1150,12 @@ test('regression: compact sidebar rows use vendor SVG icons instead of GPT/OPC t
       const brandIcon = cardBrand.querySelector('.ag-ext-brand-icon');
       assert.ok(brandIcon);
       assert.equal(brandIcon.getAttribute('data-brand'), brand);
-      assert.equal(brandIcon.style.width, '12px');
-      assert.equal(brandIcon.style.height, '12px');
+      assert.equal(brandIcon.getAttribute('title'), null);
+      assert.equal(brandIcon.style.width, '13px');
+      assert.equal(brandIcon.style.height, '13px');
+      const cardSvg = brandIcon.children.find((c) => c.tagName === 'SVG');
+      assert.ok(cardSvg);
+      assert.equal(cardSvg.getAttribute('viewBox'), expectedViewBox[brand]);
       assert.ok(collectText(cardBrand).includes(formal));
       assert.equal(wrap.querySelector('.ag-ext-code-label'), null);
     }
@@ -1062,15 +1169,20 @@ test('regression: compact sidebar rows use vendor SVG icons instead of GPT/OPC t
       const wrap = env.documentObj.getElementById(wrapId);
       const btn = wrap.querySelector('.ag-ext-btn');
       assert.equal(btn.getAttribute('data-style'), 'compact');
+      const ringBtn = wrap.querySelector('.ag-ext-compact-ring-btn');
+      assert.ok(ringBtn);
+      assert.equal(ringBtn.getAttribute('title'), null, 'compact ring button must never set native title');
+      assert.ok(String(ringBtn.getAttribute('aria-label') || '').includes(formal));
       const icon = wrap.querySelector(`[data-brand="${brand}"]`);
       assert.ok(icon, `${brand} compact row needs vendor icon instead of text label`);
       assert.ok(icon.className.split(/\s+/).includes('ag-ext-brand-icon'));
-      assert.equal(icon.getAttribute('title'), formal);
-      assert.equal(icon.style.width, '14px');
-      assert.equal(icon.style.height, '14px');
+      assert.equal(icon.getAttribute('title'), null, 'compact vendor icon must never set native title');
+      assert.equal(icon.style.width, '16px');
+      assert.equal(icon.style.height, '16px');
       const svg = icon.children.find((c) => c.tagName === 'SVG');
       assert.ok(svg, 'vendor icon must contain an inline SVG');
       assert.equal(svg.getAttribute('class'), 'ag-ext-brand-svg');
+      assert.equal(svg.getAttribute('viewBox'), expectedViewBox[brand]);
       assert.ok(svg.children.some((c) => c.tagName === 'PATH'));
       assert.ok(String(btn.getAttribute('aria-label')).startsWith(formal));
       assert.equal(wrap.querySelector('.ag-ext-code-label'), null);
@@ -1099,20 +1211,30 @@ test('regression: compact sidebar rows use vendor SVG icons instead of GPT/OPC t
   assert.match(compactBlock, /overflow:\s*visible/);
   assert.match(compactBlock, /white-space:\s*nowrap/);
   assert.equal(/text-overflow:\s*ellipsis/.test(compactBlock), false);
-  assert.match(css, /\.ag-ext-wrap \.ag-ext-provider-tag\s*\{[^}]*gap:\s*4px/);
-  assert.match(css, /\.ag-ext-brand-icon\s*\{[^}]*width:\s*14px[^}]*height:\s*14px/);
-  assert.match(css, /\.ag-ext-card-brand \.ag-ext-brand-icon\s*\{[^}]*width:\s*12px[^}]*height:\s*12px/);
+  assert.match(css, /\.ag-ext-wrap \.ag-ext-provider-tag\s*\{[^}]*gap:\s*3px/);
+  assert.match(css, /\.ag-ext-brand-icon\s*\{[^}]*width:\s*16px[^}]*height:\s*16px/);
+  assert.match(css, /\.ag-ext-card-brand \.ag-ext-brand-icon\s*\{[^}]*width:\s*13px[^}]*height:\s*13px/);
   assert.match(css, /\.ag-ext-brand-svg\s*\{[^}]*width:\s*100%[^}]*height:\s*100%/);
   assert.match(css, /\.ag-ext-brand-icon\[data-brand="agy"\]\s*\{[^}]*color:\s*#4285f4/);
   assert.match(css, /\.ag-ext-brand-icon\[data-brand="gpt"\]\s*\{[^}]*color:\s*var\(--ag-qb-text, #2C2A29\)/);
   assert.match(css, /\.ag-ext-brand-icon\[data-brand="opc"\]\s*\{[^}]*color:\s*var\(--primary, var\(--ag-qb-ok, #256847\)\)/);
+  assert.match(css, /\.ag-ext-wrap \.ag-ext-rc-mini-dot\s*\{[^}]*padding:\s*0 3\.5px/);
+
+  const barJs = fs.readFileSync(BAR_JS_PATH, 'utf8');
+  assert.match(barJs, /agy:\s*\{\s*viewBox:\s*'2 2 36 36'/);
+  assert.match(barJs, /gpt:\s*\{\s*viewBox:\s*'4\.5 4\.5 31 31'/);
+  assert.match(barJs, /opc:\s*\{\s*viewBox:\s*'2\.5 2\.5 19 19'/);
 
   const agyAfterBlock = (css.match(/html body #ag-sidebar-quota-wrap:not\(\[data-compact="1"\]\) #ag-sidebar-quota-btn\[data-style="compact"\]::after[\s\S]*?\n\}/) || [''])[0];
   assert.ok(agyAfterBlock.length > 0, 'AGY compact ::after rule must exist');
   assert.match(agyAfterBlock, /content:\s*'' !important/);
-  assert.match(agyAfterBlock, /width:\s*14px !important/);
+  assert.match(agyAfterBlock, /width:\s*16px !important/);
+  assert.match(agyAfterBlock, /min-width:\s*16px !important/);
+  assert.match(agyAfterBlock, /max-width:\s*16px !important/);
+  assert.match(agyAfterBlock, /height:\s*16px !important/);
+  assert.match(agyAfterBlock, /viewBox%3D'2%202%2036%2036'/);
+  assert.match(agyAfterBlock, /center \/ 16px 16px no-repeat !important/);
   assert.match(agyAfterBlock, /%234285f4/);
-  assert.match(agyAfterBlock, /14px 14px no-repeat/);
   assert.match(agyAfterBlock, /opacity:\s*1 !important/);
   assert.equal(/background:\s*transparent !important/.test(agyAfterBlock), false);
 
@@ -1121,14 +1243,16 @@ test('regression: compact sidebar rows use vendor SVG icons instead of GPT/OPC t
   assert.match(agyBeforeBlock, /content:\s*'Antigravity' !important/);
   assert.match(agyBeforeBlock, /display:\s*inline-flex !important/);
   assert.match(agyBeforeBlock, /align-items:\s*center !important/);
-  assert.match(agyBeforeBlock, /padding-left:\s*16px !important/);
+  assert.match(agyBeforeBlock, /padding-left:\s*17px !important/);
   assert.match(agyBeforeBlock, /min-height:\s*14px !important/);
-  assert.match(agyBeforeBlock, /12px 12px no-repeat/);
+  assert.match(agyBeforeBlock, /viewBox%3D'2%202%2036%2036'/);
+  assert.match(agyBeforeBlock, /left center \/ 13px 13px no-repeat !important/);
   assert.equal(/background:\s*transparent !important/.test(agyBeforeBlock), false);
 
-  assert.match(css, /\.ag-ext-temp-reset-dot\[data-compact-pill="1"\]\s*\{[^}]*min-width:\s*16px[^}]*max-width:\s*24px[^}]*padding:\s*0 3\.5px/);
-  assert.match(css, /#ag-sidebar-quota-wrap\[data-ag-ext-agy-host="1"\]\[data-ag-ext-agy-style="compact"\] #ag-sidebar-quota-btn\[data-style="compact"\] \.ag-qb-compact-text,\s*\n\.ag-ext-drag-ghost\[data-ag-ext-ghost-key="agy"\]\[data-ag-ext-agy-host="1"\]\[data-ag-ext-agy-style="compact"\] \[data-style="compact"\] \.ag-qb-compact-text\s*\{[^}]*padding-right:\s*26px/);
-  assert.match(css, /\.ag-ext-agy-companion-pill\s*\{[^}]*right:\s*26px/);
+  assert.match(css, /\.ag-ext-temp-reset-dot\[data-compact-pill="1"\]\s*\{[^}]*min-width:\s*15px[^}]*max-width:\s*24px[^}]*padding:\s*0 3px/);
+  assert.match(css, /#ag-sidebar-quota-wrap\[data-ag-ext-agy-host="1"\]\[data-ag-ext-agy-style="compact"\] #ag-sidebar-quota-btn\[data-style="compact"\] \.ag-qb-compact-text,\s*\n\.ag-ext-drag-ghost\[data-ag-ext-ghost-key="agy"\]\[data-ag-ext-agy-host="1"\]\[data-ag-ext-agy-style="compact"\] \[data-style="compact"\] \.ag-qb-compact-text\s*\{[^}]*padding-right:\s*28px/);
+  assert.match(css, /\.ag-ext-agy-companion-pill\s*\{[^}]*right:\s*28px/);
+  assert.match(css, /body\[data-ag-ext-dragging="1"\] #ag-ext-quota-bridge\s*\{[^}]*display:\s*none !important[^}]*pointer-events:\s*none !important/);
   assert.match(css, /\.ag-ext-drag-ghost\[data-ag-ext-ghost-key="agy"\]:not\(\[data-compact="1"\]\) \[data-style="compact"\]::after/);
   assert.match(css, /\.ag-ext-drag-ghost\[data-ag-ext-ghost-key="agy"\]\[data-ag-ext-agy-host="1"\]:not\(\[data-ag-ext-agy-style="compact"\]\) \.ag-ext-agy-companion-pill\s*\{[^}]*top:\s*6px[^}]*right:\s*8px/);
   assert.match(agyBeforeBlock, /opacity:\s*1 !important/);
@@ -1191,6 +1315,319 @@ test('regression: sidebar popover titles use formal vendor names and stay text-o
     const text = collectText(tt);
     assert.ok(text.includes('Antigravity 官方临时重置预告'));
     assert.equal(text.includes('AGY 官方临时重置'), false);
+  } finally {
+    env.teardown();
+  }
+});
+
+test('regression: all 3 compact sidebar rows share identical mirrored geometry with zero per-row badge divergence', () => {
+  const NOW = Date.parse('2026-12-19T15:50:00.000Z');
+  const upcomingGpt = {
+    id: 'gpt-align-1',
+    platform: 'codex',
+    type: 'direct_reset',
+    status: 'announced',
+    timingText: '明天 08:00',
+    summaryZh: '官方临时重置预告',
+    shortLabelZh: '明08:00',
+    shortLabelEn: 'Tmr 08:00',
+    deadlineAt: '2026-12-20T00:00:00.000Z',
+  };
+  const agyStyle = {
+    height: 32,
+    paddingLeft: '11px',
+    paddingRight: '11px',
+    gap: '8px',
+    fontSize: '13px',
+    fontWeight: '600',
+    borderRadius: '9px',
+  };
+  const agyWrapStyle = {
+    marginLeft: '4px',
+    marginRight: '4px',
+    paddingLeft: '2px',
+    paddingRight: '2px',
+  };
+  const env = bootBar({
+    nowMs: NOW,
+    withAgyWrap: true,
+    withAgyCompactBtn: true,
+    agyCompactStyle: agyStyle,
+    agyWrapStyle,
+    agyRingWidth: 17,
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: { ok: true, rem5h: 40, rem7d: 30 },
+      resetCards: [{ id: 'rc-align', status: 'active', expiresAt: new Date(NOW + 5 * 86400_000).toISOString(), label: 'Card' }],
+      upcomingResets: { gpt: upcomingGpt, agy: null },
+    },
+  });
+  try {
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact' }));
+    env.runSyncTick();
+    const gptWrap = env.documentObj.getElementById('ag-ext-quota-gpt');
+    const opcWrap = env.documentObj.getElementById('ag-ext-quota-opc');
+    const gptBtn = gptWrap.querySelector('.ag-ext-btn');
+    const opcBtn = opcWrap.querySelector('.ag-ext-btn');
+
+    // Codex has BOTH an active temp-reset micro-pill AND an active reset-card badge; OpenCode has neither.
+    assert.equal(gptWrap.querySelectorAll('.ag-ext-temp-reset-dot[data-compact-pill="1"]').length, 1);
+    assert.equal(gptWrap.querySelectorAll('.ag-ext-rc-mini-dot').length, 1);
+    assert.equal(opcWrap.querySelectorAll('.ag-ext-temp-reset-dot').length, 0);
+    assert.equal(opcWrap.querySelectorAll('.ag-ext-rc-mini-dot').length, 0);
+
+    for (const btn of [gptBtn, opcBtn]) {
+      assert.equal(btn.style.height, '32px');
+      assert.equal(btn.style.minHeight, '32px');
+      assert.equal(btn.style.paddingLeft, '11px');
+      assert.equal(btn.style.paddingRight, '11px');
+      assert.equal(btn.style.gap, '8px');
+      assert.equal(btn.style.fontSize, '13px');
+      assert.equal(btn.style.fontWeight, '600');
+      assert.equal(btn.style.borderRadius, '9px');
+      const ringBtn = btn.parentElement.querySelector('.ag-ext-compact-ring-btn');
+      assert.ok(ringBtn);
+      assert.equal(ringBtn.style.width, '17px');
+      assert.equal(ringBtn.style.height, '17px');
+    }
+    assert.deepEqual(
+      [gptBtn.style.height, gptBtn.style.paddingLeft, gptBtn.style.paddingRight, gptBtn.style.gap, gptBtn.style.fontSize],
+      [opcBtn.style.height, opcBtn.style.paddingLeft, opcBtn.style.paddingRight, opcBtn.style.gap, opcBtn.style.fontSize],
+    );
+    for (const wrap of [gptWrap, opcWrap]) {
+      assert.equal(wrap.style.width, 'auto');
+      assert.equal(wrap.style.marginLeft, '4px');
+      assert.equal(wrap.style.marginRight, '4px');
+      assert.equal(wrap.style.paddingLeft, '2px');
+      assert.equal(wrap.style.paddingRight, '2px');
+    }
+
+    // Switching to bar style resets the mirrored wrapper horizontal styles.
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'bar' }));
+    env.runSyncTick();
+    for (const wrap of [gptWrap, opcWrap]) {
+      assert.equal(wrap.style.width || '', '');
+      assert.equal(wrap.style.marginLeft || '', '');
+      assert.equal(wrap.style.marginRight || '', '');
+      assert.equal(wrap.style.paddingLeft || '', '');
+      assert.equal(wrap.style.paddingRight || '', '');
+    }
+  } finally {
+    env.teardown();
+  }
+
+  // Fallback: when the real AGY compact button is not mounted, both companion rows mirror settings-button identically.
+  const fallbackEnv = bootBar({
+    nowMs: NOW,
+    settingsStyle: { height: '30px', paddingLeft: '10px', paddingRight: '10px', gap: '6px', fontSize: '12px', fontWeight: '500', borderRadius: '7px' },
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: { ok: true, rem5h: 40, rem7d: 30 },
+      resetCards: [{ id: 'rc-fb', status: 'active', expiresAt: new Date(NOW + 5 * 86400_000).toISOString(), label: 'Card' }],
+      upcomingResets: { gpt: upcomingGpt, agy: null },
+    },
+  });
+  try {
+    fallbackEnv.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact' }));
+    fallbackEnv.runSyncTick();
+    const gptBtn = fallbackEnv.documentObj.getElementById('ag-ext-quota-gpt').querySelector('.ag-ext-btn');
+    const opcBtn = fallbackEnv.documentObj.getElementById('ag-ext-quota-opc').querySelector('.ag-ext-btn');
+    for (const btn of [gptBtn, opcBtn]) {
+      assert.equal(btn.style.height, '30px');
+      assert.equal(btn.style.paddingLeft, '10px');
+      assert.equal(btn.style.paddingRight, '10px');
+      assert.equal(btn.style.gap, '6px');
+      assert.equal(btn.style.fontSize, '12px');
+      assert.equal(btn.style.fontWeight, '500');
+      assert.equal(btn.style.borderRadius, '7px');
+    }
+  } finally {
+    fallbackEnv.teardown();
+  }
+});
+
+test('regression: hover bridge seals the gap above the anchor row and sibling row hover is suppressed while popover is open', () => {
+  const NOW = Date.parse('2026-12-19T15:50:00.000Z');
+  const env = bootBar({
+    nowMs: NOW,
+    withAgyWrap: true,
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: { ok: true, rem5h: 40, rem7d: 30 },
+      resetCards: [],
+    },
+  });
+  try {
+    const gptBtn = env.documentObj.getElementById('ag-ext-quota-gpt').querySelector('.ag-ext-btn');
+    const opcBtn = env.documentObj.getElementById('ag-ext-quota-opc').querySelector('.ag-ext-btn');
+    const agyWrap = env.documentObj.getElementById('ag-sidebar-quota-wrap');
+    gptBtn._rect = { left: 20, top: 680, right: 250, bottom: 712, width: 230, height: 32 };
+    opcBtn._rect = { left: 20, top: 716, right: 250, bottom: 748, width: 230, height: 32 };
+
+    // Open unpinned Codex popover via hover intent.
+    gptBtn.dispatch('mouseenter');
+    assert.equal(env.pendingTimeouts(240).length, 1);
+    env.runTimeouts(240);
+    const tt = env.documentObj.getElementById('ag-ext-quota-tooltip');
+    assert.ok(tt);
+    assert.equal(tt.getAttribute('data-open'), '1');
+    assert.ok(collectText(tt).includes('Codex 配额'));
+
+    // Simulate the rendered tooltip sitting above the Codex row.
+    tt._rect = { left: 20, top: 472, right: 338, bottom: 672, width: 318, height: 200 };
+    env.dispatchWindowEvent('resize');
+
+    const bridge = env.documentObj.getElementById('ag-ext-quota-bridge');
+    assert.ok(bridge, 'hover bridge must mount while popover sits above anchor');
+    assert.equal(bridge.parentElement, env.documentObj.body);
+    assert.equal(bridge.getAttribute('data-ag-ext-quota-ui'), '1');
+    assert.equal(bridge.style.position, 'fixed');
+    assert.equal(bridge.style.zIndex, '2147483646');
+    assert.equal(bridge.style.background, 'transparent');
+    assert.equal(bridge.style.pointerEvents, 'auto');
+    assert.equal(bridge.style.display, 'block');
+    assert.equal(bridge.style.left, '20px');
+    assert.equal(bridge.style.top, '670px');
+    assert.equal(bridge.style.width, '318px');
+    assert.equal(bridge.style.height, '12px');
+
+    // Leaving the anchor schedules hover close; entering the bridge cancels it.
+    gptBtn.dispatch('mouseleave');
+    assert.equal(env.pendingTimeouts(180).length, 1);
+    bridge.dispatch('mouseenter');
+    assert.equal(env.pendingTimeouts(180).length, 0);
+    env.runTimeouts(180);
+    assert.equal(tt.getAttribute('data-open'), '1', 'bridge must keep open popover alive while traversing corridor');
+
+    // AGY hover guard: hovering Antigravity while Codex popover is open must not dismiss/replace it or schedule AGY opening.
+    agyWrap.dispatch('mouseenter');
+    assert.equal(env.documentObj.body.getAttribute('data-ag-ext-agy-hover-wait'), '1');
+    assert.equal(env.pendingTimeouts(240).length, 0, 'AGY hover wait must not release while sibling popover is open');
+    env.runTimeouts(240);
+    assert.equal(env.documentObj.body.getAttribute('data-ag-ext-agy-hover-wait'), '1');
+    assert.equal(tt.getAttribute('data-open'), '1');
+    assert.ok(collectText(tt).includes('Codex 配额'));
+    assert.equal(collectText(tt).includes('Antigravity 官方临时重置'), false);
+
+    // Pinned popover: sibling hover is ignored completely, even after delay.
+    gptBtn.dispatch('click');
+    assert.equal(env.documentObj.getElementById('ag-ext-quota-tooltip').getAttribute('data-open'), '1');
+    const bridgePinned = env.documentObj.getElementById('ag-ext-quota-bridge');
+    assert.ok(bridgePinned);
+    opcBtn.dispatch('mouseenter');
+    assert.equal(env.pendingTimeouts(240).length, 0);
+    env.runTimeouts(240);
+    assert.ok(collectText(env.documentObj.getElementById('ag-ext-quota-tooltip')).includes('Codex 配额'));
+    assert.equal(collectText(env.documentObj.getElementById('ag-ext-quota-tooltip')).includes('OpenCode 配额'), false);
+
+    // Review regression: if upstream AGY sets data-open="1" while suppressed/pinned, syncTimer dismisses AGY instead of closing our popover.
+    agyWrap.dispatch('mouseenter');
+    const upstreamAgyTt = env.documentObj.createElement('div');
+    upstreamAgyTt.id = 'ag-quota-tooltip';
+    upstreamAgyTt.setAttribute('data-open', '1');
+    upstreamAgyTt.setAttribute('data-visible', '1');
+    env.documentObj.body.appendChild(upstreamAgyTt);
+    env.runSyncTick();
+    assert.equal(upstreamAgyTt.getAttribute('data-open'), null, 'syncTimer must dismiss suppressed AGY tooltip');
+    assert.equal(env.documentObj.getElementById('ag-ext-quota-tooltip').getAttribute('data-open'), '1', 'pinned Codex popover must stay open');
+
+    // Suppression marker clears on AGY mouseleave or when our popover closes.
+    agyWrap.dispatch('mouseenter');
+    assert.equal(env.documentObj.body.getAttribute('data-ag-ext-agy-hover-wait'), '1');
+    agyWrap.dispatch('mouseleave');
+    assert.equal(env.documentObj.body.getAttribute('data-ag-ext-agy-hover-wait'), null);
+    agyWrap.dispatch('mouseenter');
+    assert.equal(env.documentObj.body.getAttribute('data-ag-ext-agy-hover-wait'), '1');
+    gptBtn.dispatch('click'); // pinned -> closes
+    assert.equal(env.documentObj.getElementById('ag-ext-quota-tooltip').getAttribute('data-open'), null);
+    assert.equal(env.documentObj.body.getAttribute('data-ag-ext-agy-hover-wait'), null);
+    assert.equal(env.documentObj.getElementById('ag-ext-quota-bridge'), null);
+
+    // Reopen pinned, ensure bridge re-mounts, then teardown removes it.
+    gptBtn.dispatch('click');
+    assert.ok(env.documentObj.getElementById('ag-ext-quota-bridge'));
+    env.teardown();
+    assert.equal(env.documentObj.getElementById('ag-ext-quota-bridge'), null);
+  } finally {
+    env.teardown();
+  }
+});
+
+test('regression: no native title tooltips on pills, compact ring buttons or compact vendor icons while aria-label keeps live GMT+8 details', () => {
+  const NOW = Date.parse('2026-12-19T15:50:00.000Z');
+  const upcomingGpt = {
+    id: 'gpt-title-1',
+    platform: 'codex',
+    type: 'direct_reset',
+    status: 'announced',
+    timingText: '明天 08:00',
+    summaryZh: '官方临时重置预告',
+    shortLabelZh: '明08:00',
+    shortLabelEn: 'Tmr 08:00',
+    deadlineAt: '2026-12-20T00:00:00.000Z',
+  };
+  const upcomingAgy = {
+    id: 'agy-title-2',
+    platform: 'antigravity',
+    type: 'direct_reset',
+    status: 'announced',
+    timingText: '明天 08:00',
+    summaryZh: '官方临时重置预告',
+    shortLabelZh: '明08:00',
+    shortLabelEn: 'Tmr 08:00',
+    deadlineAt: '2026-12-20T00:00:00.000Z',
+  };
+  const env = bootBar({
+    nowMs: NOW,
+    withAgyWrap: true,
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: { ok: true, rem5h: 40, rem7d: 30 },
+      resetCards: [{ id: 'rc-title', status: 'active', expiresAt: new Date(NOW + 5 * 86400_000).toISOString(), label: 'Card' }],
+      upcomingResets: { gpt: upcomingGpt, agy: upcomingAgy },
+    },
+  });
+  try {
+    const gptWrap = env.documentObj.getElementById('ag-ext-quota-gpt');
+    const agyPill = env.documentObj.getElementById('ag-ext-agy-temp-reset-pill');
+    const gptBarPill = gptWrap.querySelector('[data-ag-ext-temp-reset="gpt"]');
+    assert.ok(gptBarPill);
+    assert.ok(agyPill);
+    assert.equal(gptBarPill.getAttribute('title'), null);
+    assert.equal(agyPill.getAttribute('title'), null);
+    assert.ok(String(gptBarPill.getAttribute('aria-label') || '').includes('08:00'));
+    assert.ok(String(gptBarPill.getAttribute('data-short-label')).includes('明08:00'));
+    assert.ok(String(agyPill.getAttribute('aria-label') || '').includes('Antigravity 官方临时重置预告'));
+    assert.ok(String(agyPill.getAttribute('aria-label') || '').includes('08:00'));
+    assert.equal(gptWrap.querySelector('.ag-ext-card-brand .ag-ext-brand-icon').getAttribute('title'), null);
+
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact' }));
+    env.runSyncTick();
+    const gptPill = gptWrap.querySelector('[data-ag-ext-temp-reset="gpt"]');
+    assert.ok(gptPill);
+    assert.equal(gptPill.getAttribute('title'), null);
+    assert.ok(String(gptPill.getAttribute('aria-label') || '').includes('08:00'));
+    const agyPillCompact = env.documentObj.getElementById('ag-ext-agy-temp-reset-pill');
+    assert.ok(agyPillCompact);
+    assert.equal(agyPillCompact.getAttribute('title'), null);
+    assert.ok(String(agyPillCompact.getAttribute('aria-label') || '').includes('08:00'));
+
+    for (const [wrapId, formal] of [['ag-ext-quota-gpt', 'Codex'], ['ag-ext-quota-opc', 'OpenCode']]) {
+      const wrap = env.documentObj.getElementById(wrapId);
+      const btn = wrap.querySelector('.ag-ext-btn');
+      const ringBtn = wrap.querySelector('.ag-ext-compact-ring-btn');
+      const icon = wrap.querySelector('.ag-ext-brand-icon');
+      assert.ok(btn && ringBtn && icon);
+      assert.equal(btn.getAttribute('title'), null);
+      assert.equal(ringBtn.getAttribute('title'), null);
+      assert.equal(icon.getAttribute('title'), null);
+      assert.ok(String(ringBtn.getAttribute('aria-label') || '').includes(formal));
+      assert.ok(String(btn.getAttribute('aria-label') || '').startsWith(formal));
+    }
   } finally {
     env.teardown();
   }

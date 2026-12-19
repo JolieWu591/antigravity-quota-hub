@@ -2297,3 +2297,16 @@ test('review regressions: in-flight tokens race invalidated, cross-month RM cale
   assert.equal(pricingTableWrap.scrollTop, 0, 'independent scroll container scrollTop must reset');
   assert.equal(pricingTableWrap.scrollLeft, 0, 'independent scroll container scrollLeft must reset');
 });
+
+test('pricing drawer vendor logos tighten all three viewBoxes for AGY, GPT/OpenAI, and OPC', () => {
+  const { js } = readUi();
+
+  const expectEntry = (key, viewBox, extra = '') => {
+    const prefix = `${key}: "<svg class=\\"qh-brand-svg\\" aria-hidden=\\"true\\" viewBox=\\"${viewBox}\\"${extra}`;
+    assert.ok(js.includes(prefix), `PRICING_LOGOS.${key} must use tightened viewBox="${viewBox}"`);
+  };
+  expectEntry('openai', '4.5 4.5 31 31');
+  expectEntry('gpt', '4.5 4.5 31 31');
+  expectEntry('agy', '2 2 36 36');
+  expectEntry('opc', '2.5 2.5 19 19', ' fill=\\"none\\"');
+});

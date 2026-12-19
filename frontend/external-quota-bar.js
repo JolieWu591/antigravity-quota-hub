@@ -18,6 +18,7 @@
   const OPC_WRAP_ID = 'ag-ext-quota-opc';
   const AGY_WRAP_ID = 'ag-sidebar-quota-wrap';
   const TOOLTIP_ID = 'ag-ext-quota-tooltip';
+  const BRIDGE_ID = 'ag-ext-quota-bridge';
   const AGY_TEMP_RESET_PILL_ID = 'ag-ext-agy-temp-reset-pill';
   const UPSTREAM_PREFS_KEY = 'ag-local-ui-quota-prefs-v1';
   const UPSTREAM_COOKIE_KEY = 'ag_local_qb_prefs';
@@ -41,7 +42,7 @@
   // Exact 1:1 vendor SVG paths shared with sidecar/ui/hub.js PRICING_LOGOS.
   const VENDOR_ICON_SPECS = Object.freeze({
     agy: {
-      viewBox: '0 0 40 40',
+      viewBox: '2 2 36 36',
       paths: [
         {
           d: 'M37 20.034C27.8809 20.5837 20.5808 27.8809 20.0326 37H19.966C19.4163 27.8809 12.1177 20.5837 3 20.034V19.9674C12.1191 19.4163 19.4163 12.1191 19.966 3H20.0326C20.5822 12.1191 27.8809 19.4163 37 19.9674V20.034Z',
@@ -49,7 +50,7 @@
       ],
     },
     gpt: {
-      viewBox: '0 0 40 40',
+      viewBox: '4.5 4.5 31 31',
       paths: [
         {
           d: 'M32.8377 17.282C33.2127 16.25 33.3072 15.218 33.2127 14.1875C33.1197 13.1571 32.7447 12.1251 32.2752 11.1876C31.4322 9.78209 30.2127 8.6571 28.8072 8.0001C27.3072 7.34461 25.7127 7.15711 24.1197 7.53211C23.3698 6.78212 22.5253 6.12512 21.5878 5.65713C20.6503 5.18913 19.5253 5.00013 18.4948 5.00013C16.8851 4.99074 15.3125 5.48246 13.9948 6.40712C12.6824 7.34311 11.7449 8.6571 11.2754 10.1571C10.1504 10.4376 9.21289 10.9071 8.27539 11.4696C7.4324 12.1251 6.77541 12.9696 6.21291 13.8126C5.36992 15.2195 5.08792 16.8125 5.27542 18.407C5.46399 19.9968 6.11605 21.496 7.1504 22.718C6.79608 23.7086 6.66795 24.7659 6.77541 25.8124C6.86991 26.8444 7.2449 27.8749 7.7129 28.8124C8.55739 30.2194 9.77538 31.3444 11.1824 31.9999C12.6824 32.6569 14.2753 32.8444 15.8698 32.4694C16.6198 33.2194 17.4628 33.8749 18.4003 34.3444C19.3378 34.8139 20.4628 34.9999 21.4948 34.9999C23.1043 35.0097 24.6769 34.5185 25.9947 33.5944C27.3072 32.6569 28.2447 31.3444 28.7127 29.8444C29.7719 29.6432 30.7682 29.1934 31.6197 28.5319C32.4627 27.8749 33.2127 27.1249 33.6822 26.1874C34.5251 24.7819 34.8071 23.1875 34.6196 21.5945C34.4322 20 33.8697 18.5015 32.8377 17.282ZM21.5878 33.0304C20.0878 33.0304 18.9628 32.5609 17.9323 31.7179C17.9323 31.7179 18.0253 31.6234 18.1198 31.6234L24.1197 28.1554C24.2862 28.0803 24.4196 27.9469 24.4947 27.7804C24.5698 27.636 24.6021 27.4731 24.5877 27.3109V18.875L27.1197 20.375V27.3124C27.1455 28.0547 27.0215 28.7945 26.755 29.4878C26.4885 30.181 26.085 30.8134 25.5687 31.3473C25.0523 31.8811 24.4337 32.3054 23.7497 32.5949C23.0658 32.8843 22.3305 33.0314 21.5878 33.0304ZM9.49488 27.8749C8.83789 26.7499 8.55739 25.4374 8.83789 24.125C8.83789 24.125 8.93239 24.2195 9.02539 24.2195L15.0253 27.6874C15.1693 27.7638 15.3325 27.7966 15.4948 27.7819C15.6823 27.7819 15.8698 27.7819 15.9628 27.6874L23.2753 23.4695V26.3749L17.1823 29.9374C16.5506 30.3042 15.8527 30.5427 15.1287 30.6393C14.4046 30.7358 13.6686 30.6884 12.9629 30.4999C11.4629 30.1249 10.2449 29.1874 9.49488 27.8749ZM7.9004 14.8445C8.56239 13.7234 9.58826 12.8627 10.8074 12.4056V19.532C10.8074 19.718 10.8074 19.907 10.9004 20C10.9755 20.1665 11.1089 20.2998 11.2754 20.375L18.5878 24.5944L16.0573 26.0944L10.0574 22.625C9.41842 22.2639 8.85742 21.7797 8.40684 21.2004C7.95627 20.6211 7.62506 19.9582 7.4324 19.25C7.05741 17.8445 7.1504 16.157 7.9004 14.8445ZM28.6197 19.625L21.3073 15.407L23.8377 13.9071L29.8377 17.375C30.7752 17.9375 31.5252 18.6875 31.9947 19.625C32.4642 20.5625 32.7447 21.5945 32.6502 22.7195C32.5603 23.7755 32.1699 24.7837 31.5252 25.6249C30.8697 26.4694 30.0252 27.1249 28.9947 27.4999V20.375C28.9947 20.1875 28.9947 20 28.9002 19.907C28.9002 19.907 28.8072 19.718 28.6197 19.625ZM31.1502 15.875C31.1502 15.875 31.0572 15.782 30.9627 15.782L24.9627 12.3126C24.7752 12.2196 24.6822 12.2196 24.4947 12.2196C24.3072 12.2196 24.1197 12.2196 24.0252 12.3126L16.7128 16.532V13.6251L22.8073 10.0626C23.7448 9.50009 24.7752 9.31259 25.9002 9.31259C26.9322 9.31259 27.9627 9.68759 28.9002 10.3446C29.7447 11.0001 30.4947 11.8446 30.8697 12.7821C31.2447 13.7196 31.3377 14.8445 31.1502 15.875ZM15.4003 21.125L12.8699 19.625V12.5946C12.8699 11.5626 13.1503 10.4376 13.7128 9.59459C14.2753 8.6571 15.1198 8.0001 16.0573 7.53211C17.0127 7.05249 18.0956 6.88812 19.1503 7.06261C20.1823 7.15711 21.2128 7.62511 22.0573 8.2821C22.0573 8.2821 21.9628 8.3751 21.8698 8.3751L15.8698 11.8446C15.7033 11.9197 15.57 12.0531 15.4948 12.2196C15.4003 12.4071 15.4003 12.5001 15.4003 12.6876V21.125ZM16.7128 18.125L19.9948 16.25L23.2753 18.125V21.875L19.9948 23.75L16.7128 21.875V18.125Z',
@@ -57,7 +58,7 @@
       ],
     },
     opc: {
-      viewBox: '0 0 24 24',
+      viewBox: '2.5 2.5 19 19',
       fill: 'none',
       paths: [
         { d: 'M15.6 17.4H8.4V10.2H15.6V17.4Z', fillOpacity: '0.4' },
@@ -668,7 +669,8 @@
     const timing = tempResetLivePillTiming(item, isZh, nowMs);
     const summary = tempResetSummaryText(item);
     const titleText = [timing, summary].filter(Boolean).join(' · ');
-    pill.title = titleText;
+    // Never set a native `title`: full live GMT+8 timing & summary live in aria-label only.
+    pill.removeAttribute('title');
     pill.setAttribute('aria-label', titleText || `⚡${shortLabel}`);
     return pill;
   }
@@ -820,8 +822,9 @@
       ? `${formalName} 官方临时重置预告`
       : `${formalName} Upcoming Official Reset`;
     const detail = [timing, summary].filter(Boolean).join(' · ') || shortLabel;
-    pill.title = `${heading} · ${detail}`;
-    pill.setAttribute('aria-label', pill.title);
+    // Never set a native `title` on the AGY companion pill either; keep full details in aria-label.
+    pill.removeAttribute('title');
+    pill.setAttribute('aria-label', `${heading} · ${detail}`);
   }
 
   function getProviderData(provider) {
@@ -1079,9 +1082,91 @@
     }, 180);
   }
 
+  let lastPointerX = null;
+  let lastPointerY = null;
+
+  function handleDocumentPointerMove(ev) {
+    if (typeof ev?.clientX === 'number' && Number.isFinite(ev.clientX) && typeof ev?.clientY === 'number' && Number.isFinite(ev.clientY)) {
+      lastPointerX = ev.clientX;
+      lastPointerY = ev.clientY;
+    }
+  }
+
+  function isPointerInsideOpenPopover(event) {
+    let x = lastPointerX;
+    let y = lastPointerY;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      if (typeof event?.clientX === 'number' && typeof event?.clientY === 'number') {
+        x = event.clientX;
+        y = event.clientY;
+      }
+    }
+    for (const id of [TOOLTIP_ID, BRIDGE_ID]) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      try {
+        if (typeof el.matches === 'function' && el.matches(':hover')) return true;
+      } catch (e) {}
+      try {
+        const r = el.getBoundingClientRect();
+        if (
+          r &&
+          Number.isFinite(x) &&
+          Number.isFinite(y) &&
+          r.width > 0 &&
+          r.height > 0 &&
+          x >= r.left &&
+          x <= r.right &&
+          y >= r.top &&
+          y <= r.bottom
+        ) {
+          return true;
+        }
+      } catch (e) {}
+    }
+    return false;
+  }
+
+  function ensureHoverBridge() {
+    let bridge = document.getElementById(BRIDGE_ID);
+    if (bridge) return bridge;
+    bridge = document.createElement('div');
+    bridge.id = BRIDGE_ID;
+    bridge.setAttribute('data-ag-ext-quota-ui', '1');
+    bridge.setAttribute('aria-hidden', 'true');
+    bridge.style.position = 'fixed';
+    bridge.style.zIndex = '2147483646';
+    bridge.style.background = 'transparent';
+    bridge.style.pointerEvents = 'auto';
+    bridge.addEventListener('mouseenter', () => {
+      cancelHoverClose();
+      cancelHoverOpen();
+      cancelAgyHoverWait();
+    });
+    bridge.addEventListener('mouseleave', () => {
+      if (!tooltipPinned) scheduleHoverClose();
+    });
+    document.body?.appendChild(bridge);
+    return bridge;
+  }
+
+  function hideHoverBridge() {
+    const bridge = document.getElementById(BRIDGE_ID);
+    if (bridge) bridge.style.display = 'none';
+  }
+
+  function removeHoverBridge() {
+    const bridge = document.getElementById(BRIDGE_ID);
+    if (!bridge) return;
+    bridge.style.display = 'none';
+    bridge.remove();
+  }
+
   function closeTooltip() {
     cancelHoverClose();
+    removeHoverBridge();
     if (!tooltipOpen) return;
+    cancelAgyHoverWait();
     tooltipOpen = false;
     tooltipPinned = false;
     tooltipAnchorEl = null;
@@ -1103,9 +1188,15 @@
 
   function positionTooltip(anchorEl) {
     const tt = document.getElementById(TOOLTIP_ID);
-    if (!tt || !anchorEl) return;
+    if (!tt || !anchorEl) {
+      hideHoverBridge();
+      return;
+    }
     const ar = anchorEl.getBoundingClientRect();
-    if (ar.width <= 0 || ar.height <= 0) return;
+    if (ar.width <= 0 || ar.height <= 0) {
+      hideHoverBridge();
+      return;
+    }
 
     tt.style.visibility = 'hidden';
     tt.setAttribute('data-open', '1');
@@ -1125,6 +1216,23 @@
     tt.style.left = `${Math.round(left)}px`;
     tt.style.top = `${Math.round(top)}px`;
     tt.style.visibility = '';
+
+    // Transparent fixed hover bridge sealing the corridor between an above-anchor
+    // popover's bottom edge and the anchor row's top edge (prevents sibling hover theft).
+    if (!sidebarCompact && top + tr.height <= ar.top + 1) {
+      const bridge = ensureHoverBridge();
+      const bridgeTop = Math.floor(top + tr.height) - 2;
+      const bridgeBottom = Math.ceil(ar.top) + 2;
+      const bridgeLeft = Math.floor(Math.min(left, ar.left));
+      const bridgeRight = Math.ceil(Math.max(left + tr.width, ar.right));
+      bridge.style.left = `${bridgeLeft}px`;
+      bridge.style.top = `${bridgeTop}px`;
+      bridge.style.width = `${Math.max(1, bridgeRight - bridgeLeft)}px`;
+      bridge.style.height = `${Math.max(1, bridgeBottom - bridgeTop)}px`;
+      bridge.style.display = 'block';
+    } else {
+      hideHoverBridge();
+    }
   }
 
   function openTooltip(provider, anchorEl, pinned) {
@@ -1169,7 +1277,7 @@
     }
     const { click } = readUpstreamPrefs();
     if (click === 'refresh') {
-      if (tooltipOpen && tooltipPinned) closeTooltip();
+      if (tooltipOpen && (tooltipPinned || tooltipProvider !== provider)) closeTooltip();
       void fetchQuota(true);
       return;
     }
@@ -1190,6 +1298,9 @@
     btnEl.__ag_ext_bound = true;
     btnEl.addEventListener('pointerdown', () => {
       cancelHoverOpen();
+      if (tooltipOpen && !tooltipPinned && tooltipProvider !== provider) {
+        closeTooltip();
+      }
     });
     btnEl.addEventListener('click', (ev) => {
       if (ev?.target instanceof Element && ev.target.closest('.ag-ext-compact-ring-btn')) return;
@@ -1199,19 +1310,32 @@
       if (ev?.target instanceof Element && ev.target.closest('.ag-ext-compact-ring-btn')) return;
       if (ev.key === 'Enter' || ev.key === ' ') handleTriggerClick(provider, btnEl, ev);
     });
-    btnEl.addEventListener('mouseenter', () => {
+    btnEl.addEventListener('mouseenter', (ev) => {
       if (activeDrag || pointerPressedInBar || postDragLocked || Date.now() < dragSuppressUntil) return;
-      if (tooltipOpen && tooltipPinned && tooltipProvider === provider) {
+      if (tooltipOpen && tooltipPinned) {
+        if (tooltipProvider === provider) cancelHoverClose();
+        // Never let sibling row hover steal a pinned popover.
+        return;
+      }
+      if (tooltipOpen && tooltipProvider === provider) {
+        // Pointer returned to the row that already owns the open hover popover; keep it alive.
+        cancelHoverOpen();
         cancelHoverClose();
         return;
       }
+      const siblingPopoverOpen = tooltipOpen && tooltipProvider !== provider;
+      if (siblingPopoverOpen) cancelHoverClose();
       cancelHoverOpen();
       hoverOpenTimer = setTimeout(() => {
         hoverOpenTimer = null;
         if (disposed || activeDrag || pointerPressedInBar || postDragLocked || Date.now() < dragSuppressUntil) return;
+        if (tooltipOpen && tooltipPinned) return;
+        if (tooltipOpen && tooltipProvider === provider) return;
+        if (siblingPopoverOpen && isPointerInsideOpenPopover(ev)) return;
         try {
           if (!btnEl.matches(':hover')) return;
         } catch (e) {}
+        if (siblingPopoverOpen && isPointerInsideOpenPopover(ev)) return;
         const { style, click } = readUpstreamPrefs();
         if (click === 'refresh' || click === 'settings' || style === 'compact' || click === 'popover') {
           openTooltip(provider, btnEl, false);
@@ -1224,56 +1348,155 @@
     });
   }
 
-  function syncCompactRowGeometry(btn, hasCompactBadges = false) {
-    let iconSize = 16;
-    const settingsBtn = document.querySelector('[data-testid="settings-button"]');
-    if (!settingsBtn || typeof window.getComputedStyle !== 'function') return iconSize;
+  function normalizeCssLength(value) {
+    if (value === null || value === undefined) return '';
+    if (typeof value === 'number') return Number.isFinite(value) ? `${value}px` : '';
+    const str = String(value).trim();
+    if (!str || str === 'auto' || str === 'normal' || str === 'none') return '';
+    if (/^-?\d+(\.\d+)?$/.test(str)) return `${str}px`;
+    return str;
+  }
+
+  function measureCompactGap(container) {
+    if (!container || typeof container.querySelector !== 'function') return '';
     try {
-      const cs = window.getComputedStyle(settingsBtn);
-      const sRect = settingsBtn.getBoundingClientRect();
-      const iconEl = settingsBtn.querySelector('svg');
-      const iconRect = iconEl ? iconEl.getBoundingClientRect() : null;
-      const textEl =
-        Array.from(settingsBtn.querySelectorAll('span')).find((el) => (el.textContent || '').trim().length > 0) ||
-        settingsBtn;
-      const tcs = window.getComputedStyle(textEl);
+      const ringEl = container.querySelector('.ag-qb-compact-ring-btn') || container.querySelector('svg');
+      const textEl = container.querySelector('.ag-qb-compact-text');
+      if (!ringEl || !textEl) return '';
+      const rr = ringEl.getBoundingClientRect();
+      const tr = textEl.getBoundingClientRect();
+      const gapPx = tr.left - rr.right;
+      if (Number.isFinite(gapPx) && gapPx >= 0) return `${Math.round(gapPx)}px`;
+    } catch (e) {}
+    return '';
+  }
 
-      if (sRect && sRect.height >= 22 && sRect.height <= 44) {
-        btn.style.height = `${Math.round(sRect.height)}px`;
+  function measureSquareElementSize(el) {
+    if (!el) return 0;
+    try {
+      const rect = el.getBoundingClientRect();
+      const rw = rect && Number.isFinite(rect.width) ? rect.width : 0;
+      const rh = rect && Number.isFinite(rect.height) ? rect.height : 0;
+      if (rw >= 10 && rw <= 32) return Math.round(rw);
+      if (rh >= 10 && rh <= 32) return Math.round(rh);
+    } catch (e) {}
+    try {
+      if (typeof window.getComputedStyle === 'function') {
+        const cs = window.getComputedStyle(el);
+        const w = parseFloat(cs.width);
+        if (Number.isFinite(w) && w >= 10 && w <= 32) return Math.round(w);
+        const h = parseFloat(cs.height);
+        if (Number.isFinite(h) && h >= 10 && h <= 32) return Math.round(h);
       }
-      if (cs.paddingLeft) {
-        const pl = parseFloat(cs.paddingLeft);
-        btn.style.paddingLeft =
-          hasCompactBadges && Number.isFinite(pl) ? `${Math.min(8, Math.round(pl))}px` : cs.paddingLeft;
-      }
-      if (cs.paddingRight) {
-        const pr = parseFloat(cs.paddingRight);
-        btn.style.paddingRight =
-          hasCompactBadges && Number.isFinite(pr) ? `${Math.min(8, Math.round(pr))}px` : cs.paddingRight;
-      }
-      if (cs.borderRadius) btn.style.borderRadius = cs.borderRadius;
-      if (tcs.fontSize) {
-        const basePx = parseFloat(tcs.fontSize);
-        const maxFont = hasCompactBadges ? 13 : 14;
-        btn.style.fontSize = Number.isFinite(basePx)
-          ? `${Math.max(12, Math.min(maxFont, Math.round(basePx - 1)))}px`
-          : tcs.fontSize;
-      }
-      if (tcs.fontWeight) btn.style.fontWeight = tcs.fontWeight;
-      btn.style.color = '';
+    } catch (e) {}
+    return 0;
+  }
 
-      if (iconRect && iconRect.width >= 12 && iconRect.width <= 22) {
-        iconSize = Math.max(15, Math.min(hasCompactBadges ? 16 : 18, Math.round(iconRect.width)));
+  function applyMirroredButtonGeometry(btn, sourceBtn) {
+    let iconSize = 0;
+    const cs = window.getComputedStyle(sourceBtn);
+    const h = normalizeCssLength(cs.height);
+    btn.style.height = h;
+    btn.style.minHeight = h;
+    btn.style.paddingLeft = normalizeCssLength(cs.paddingLeft);
+    btn.style.paddingRight = normalizeCssLength(cs.paddingRight);
+    btn.style.borderRadius = normalizeCssLength(cs.borderRadius);
+    btn.style.fontSize = normalizeCssLength(cs.fontSize);
+    const fw = cs.fontWeight;
+    btn.style.fontWeight = fw === null || fw === undefined || fw === '' ? '' : String(fw);
+    const gapCss = cs.columnGap && cs.columnGap !== 'normal' ? cs.columnGap : cs.gap;
+    let gap = normalizeCssLength(gapCss);
+    if (!gap) gap = measureCompactGap(sourceBtn);
+    btn.style.gap = gap;
+    btn.style.color = '';
+    const ringEl = sourceBtn.querySelector?.('.ag-qb-compact-ring-btn') || sourceBtn.querySelector?.('svg');
+    iconSize = measureSquareElementSize(ringEl);
+    return iconSize;
+  }
+
+  function resetWrapHorizontalStyle(wrap) {
+    if (!wrap?.style) return;
+    wrap.style.width = '';
+    wrap.style.marginLeft = '';
+    wrap.style.marginRight = '';
+    wrap.style.paddingLeft = '';
+    wrap.style.paddingRight = '';
+  }
+
+  function syncWrapHorizontalGeometry(wrap, stylePref) {
+    if (!wrap?.style) return;
+    if (stylePref !== 'compact' || sidebarCompact) {
+      resetWrapHorizontalStyle(wrap);
+      return;
+    }
+    const agyWrap = document.getElementById(AGY_WRAP_ID);
+    if (!agyWrap || typeof window.getComputedStyle !== 'function') {
+      resetWrapHorizontalStyle(wrap);
+      return;
+    }
+    try {
+      const wcs = window.getComputedStyle(agyWrap);
+      const ml = normalizeCssLength(wcs.marginLeft);
+      const mr = normalizeCssLength(wcs.marginRight);
+      wrap.style.marginLeft = ml;
+      wrap.style.marginRight = mr;
+      wrap.style.paddingLeft = normalizeCssLength(wcs.paddingLeft);
+      wrap.style.paddingRight = normalizeCssLength(wcs.paddingRight);
+      // Avoid width: 100% + non-zero horizontal margin overflowing a column flex container.
+      const hasHorizMargin = (parseFloat(ml) || 0) !== 0 || (parseFloat(mr) || 0) !== 0;
+      wrap.style.width = hasHorizMargin ? 'auto' : '';
+    } catch (e) {}
+  }
+
+  function syncCompactRowGeometry(btn, wrap, stylePref) {
+    let iconSize = 16;
+    const targetWrap = wrap || btn?.parentElement || null;
+    const effStylePref = stylePref || btn?.getAttribute('data-style') || '';
+    syncWrapHorizontalGeometry(targetWrap, effStylePref);
+    if (!btn) return iconSize;
+    if (typeof window.getComputedStyle !== 'function') return iconSize;
+
+    // Preferred source: mirror the real Antigravity compact row button exactly for BOTH Codex & OpenCode rows.
+    const agyBtn = document.querySelector('#ag-sidebar-quota-btn[data-style="compact"]');
+    if (agyBtn) {
+      try {
+        const mirrored = applyMirroredButtonGeometry(btn, agyBtn);
+        if (mirrored) iconSize = mirrored;
+        if (!btn.style.height) {
+          const agyRect = agyBtn.getBoundingClientRect();
+          if (agyRect && agyRect.height >= 22 && agyRect.height <= 44) {
+            const h = `${Math.round(agyRect.height)}px`;
+            btn.style.height = h;
+            btn.style.minHeight = h;
+          }
+        }
+      } catch (e) {}
+      return iconSize;
+    }
+
+    // Fallback ONLY when the real Antigravity compact button is not mounted; still identical for both companion rows.
+    const settingsBtn = document.querySelector('[data-testid="settings-button"]');
+    if (!settingsBtn) return iconSize;
+    try {
+      const mirrored = applyMirroredButtonGeometry(btn, settingsBtn);
+      if (mirrored) iconSize = mirrored;
+      if (!btn.style.height) {
+        const sRect = settingsBtn.getBoundingClientRect();
+        if (sRect && sRect.height >= 22 && sRect.height <= 44) {
+          const h = `${Math.round(sRect.height)}px`;
+          btn.style.height = h;
+          btn.style.minHeight = h;
+        }
       }
-      const maxGap = hasCompactBadges ? 6 : 10;
-      const textRect = textEl && textEl !== settingsBtn ? textEl.getBoundingClientRect() : null;
-      if (iconRect && textRect && textRect.left > iconRect.right) {
-        btn.style.gap = `${Math.max(4, Math.min(maxGap, Math.round(textRect.left - iconRect.right)))}px`;
-      } else if (cs.columnGap || cs.gap) {
-        const rawGap = parseFloat(cs.columnGap || cs.gap);
-        btn.style.gap = Number.isFinite(rawGap)
-          ? `${Math.max(4, Math.min(maxGap, Math.round(rawGap)))}px`
-          : cs.columnGap || cs.gap;
+      if (!btn.style.gap) {
+        const ringEl = settingsBtn.querySelector('.ag-qb-compact-ring-btn') || settingsBtn.querySelector('svg');
+        const textEl =
+          Array.from(settingsBtn.querySelectorAll('span')).find((el) => (el.textContent || '').trim().length > 0) || settingsBtn;
+        const iconRect = ringEl ? ringEl.getBoundingClientRect() : null;
+        const textRect = textEl && textEl !== settingsBtn ? textEl.getBoundingClientRect() : null;
+        if (iconRect && textRect && textRect.left > iconRect.right) {
+          btn.style.gap = `${Math.max(4, Math.min(10, Math.round(textRect.left - iconRect.right)))}px`;
+        }
       }
     } catch (e) {}
     return iconSize;
@@ -1282,6 +1505,7 @@
   function resetBtnInlineStyle(btn) {
     if (!btn?.style) return;
     btn.style.height = '';
+    btn.style.minHeight = '';
     btn.style.paddingLeft = '';
     btn.style.paddingRight = '';
     btn.style.gap = '';
@@ -1506,13 +1730,27 @@
         dismissAgyTooltip();
         return;
       }
+      if (tooltipOpen && tooltipProvider !== 'agy') {
+        // Suppress AGY hover opening completely while our sibling popover is open (especially pinned).
+        // Only AGY mouseleave or closing our popover may release data-ag-ext-agy-hover-wait.
+        dismissAgyTooltip();
+        cancelAgyHoverWait();
+        document.body?.setAttribute('data-ag-ext-agy-hover-wait', '1');
+        return;
+      }
       const agyBtn = document.getElementById('ag-sidebar-quota-btn');
       if (agyBtn?.getAttribute('aria-expanded') === 'true') return;
       cancelAgyHoverWait();
       document.body?.setAttribute('data-ag-ext-agy-hover-wait', '1');
       agyHoverWaitTimer = setTimeout(() => {
         agyHoverWaitTimer = null;
-        if (!disposed && !activeDrag && !pointerPressedInBar && !postDragLocked) {
+        if (
+          !disposed &&
+          !activeDrag &&
+          !pointerPressedInBar &&
+          !postDragLocked &&
+          !(tooltipOpen && tooltipProvider !== 'agy')
+        ) {
           document.body?.removeAttribute('data-ag-ext-agy-hover-wait');
         }
       }, HOVER_OPEN_DELAY_MS);
@@ -1565,6 +1803,7 @@
             if (nextCompact !== sidebarCompact) {
               sidebarCompact = nextCompact;
               renderAllRows();
+              if (tooltipOpen && tooltipAnchorEl) positionTooltip(tooltipAnchorEl);
             }
           }
         });
@@ -1642,6 +1881,7 @@
     wrap.setAttribute('data-ui-skin', upstreamSkin ? 'upstream' : 'local');
     wrap.setAttribute('data-card-fade', effectiveFade ? '1' : '0');
     btn.setAttribute('data-style', stylePref);
+    syncWrapHorizontalGeometry(wrap, stylePref);
     if (isFetching) btn.setAttribute('data-loading', '1');
     else btn.removeAttribute('data-loading');
 
@@ -1663,14 +1903,13 @@
     }
 
     if (stylePref === 'compact') {
-      const hasCompactBadges = Boolean(upcomingTempReset || (rcSummary && rcSummary.count > 0));
-      const iconSize = syncCompactRowGeometry(btn, hasCompactBadges);
+      const iconSize = syncCompactRowGeometry(btn, wrap, stylePref);
       const ringBtn = document.createElement('button');
       ringBtn.type = 'button';
       ringBtn.className = isFetching ? 'ag-ext-compact-ring-btn ag-ext-spinning' : 'ag-ext-compact-ring-btn';
       const tip = isZh ? `点击刷新 ${formalName} 配额` : `Click to refresh ${formalName}`;
       ringBtn.setAttribute('aria-label', tip);
-      ringBtn.title = tip;
+      ringBtn.removeAttribute('title');
       ringBtn.style.width = `${iconSize}px`;
       ringBtn.style.height = `${iconSize}px`;
       ringBtn.appendChild(buildRingSvg(data.rem5h, data.rem7d, iconSize, true));
@@ -1720,7 +1959,7 @@
         dot.textContent = `↺${rcSummary.count}`;
         tag.appendChild(dot);
       }
-      tag.appendChild(buildVendorIconEl(data.provider, 14, formalName));
+      tag.appendChild(buildVendorIconEl(data.provider, 16, ''));
 
       btn.appendChild(ringBtn);
       btn.appendChild(textSpan);
@@ -1734,7 +1973,7 @@
     cardHead.className = 'ag-ext-card-head';
     const brandEl = document.createElement('span');
     brandEl.className = 'ag-ext-card-brand';
-    brandEl.appendChild(buildVendorIconEl(data.provider, 12, ''));
+    brandEl.appendChild(buildVendorIconEl(data.provider, 13, ''));
     const nameEl = document.createElement('span');
     nameEl.textContent = formalName;
     brandEl.appendChild(nameEl);
@@ -2296,7 +2535,10 @@
       tt.id = TOOLTIP_ID;
       tt.setAttribute('role', 'dialog');
       tt.setAttribute('data-ag-ext-quota-ui', '1');
-      tt.addEventListener('mouseenter', cancelHoverClose);
+      tt.addEventListener('mouseenter', () => {
+        cancelHoverClose();
+        cancelHoverOpen();
+      });
       tt.addEventListener('mouseleave', () => {
         if (!tooltipPinned) scheduleHoverClose();
       });
@@ -2421,6 +2663,7 @@
     } else if (ev?.key === ORDER_STORAGE_KEY) {
       orderPrefs = readOrderPrefs();
       applySlotOrders();
+      if (tooltipOpen && tooltipAnchorEl) positionTooltip(tooltipAnchorEl);
     }
   }
 
@@ -2449,10 +2692,12 @@
       try { sidebarResizeObserver.disconnect(); } catch (e) {}
     }
     document.removeEventListener('click', handleDocumentClick, true);
+    document.removeEventListener('pointermove', handleDocumentPointerMove);
     document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     window.removeEventListener('focus', handleVisibilityOrFocus);
     window.removeEventListener('storage', handleStorageEvent);
     window.removeEventListener('resize', handleWindowResize);
+    window.removeEventListener('scroll', handleWindowResize, true);
     while (dragCleanups.length > 0) {
       try { dragCleanups.pop()(); } catch (e) {}
     }
@@ -2460,6 +2705,7 @@
     document.body?.removeAttribute('data-ag-ext-post-drag');
     document.body?.removeAttribute('data-ag-ext-agy-hover-wait');
     document.getElementById(GHOST_ID)?.remove();
+    removeHoverBridge();
     document.querySelectorAll('[data-ag-ext-dragging-placeholder]').forEach((el) => el.removeAttribute('data-ag-ext-dragging-placeholder'));
     document.getElementById(AGY_TEMP_RESET_PILL_ID)?.remove();
     document.getElementById(AGY_WRAP_ID)?.removeAttribute('data-ag-ext-agy-host');
@@ -2481,10 +2727,12 @@
   }
 
   document.addEventListener('click', handleDocumentClick, true);
+  document.addEventListener('pointermove', handleDocumentPointerMove);
   document.addEventListener('visibilitychange', handleVisibilityOrFocus);
   window.addEventListener('focus', handleVisibilityOrFocus);
   window.addEventListener('storage', handleStorageEvent);
   window.addEventListener('resize', handleWindowResize);
+  window.addEventListener('scroll', handleWindowResize, true);
 
   // Clean up any leftover legacy Settings row from v1.0.0
   document.querySelectorAll('[data-ag-ext-quota-pos-row="1"]').forEach((el) => el.remove());
@@ -2510,7 +2758,14 @@
     const oWrap = document.getElementById(OPC_WRAP_ID);
     const agyWrap = document.getElementById(AGY_WRAP_ID);
     const agyTooltipOpen = document.getElementById('ag-quota-tooltip')?.getAttribute('data-open') === '1';
-    if (agyTooltipOpen && tooltipOpen) closeTooltip();
+    const agySuppressed = document.body?.getAttribute('data-ag-ext-agy-hover-wait') === '1';
+    if (agyTooltipOpen && tooltipOpen) {
+      if (agySuppressed || tooltipPinned) {
+        dismissAgyTooltip();
+      } else {
+        closeTooltip();
+      }
+    }
 
     const nowMs = Date.now();
     const isZh = lang === 'zh-CN';

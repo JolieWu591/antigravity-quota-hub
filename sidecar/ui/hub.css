@@ -264,13 +264,13 @@ body {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
 }
 
 .qh-subtab-icon .qh-brand-svg {
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
 }
 
 .qh-inline-brand-icon {
@@ -278,23 +278,23 @@ body {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
 }
 
 .qh-inline-brand-icon .qh-brand-svg {
+  width: 15px;
+  height: 15px;
+}
+
+.qh-inline-brand-icon--sm {
   width: 13px;
   height: 13px;
 }
 
-.qh-inline-brand-icon--sm {
-  width: 12px;
-  height: 12px;
-}
-
 .qh-inline-brand-icon--sm .qh-brand-svg {
-  width: 12px;
-  height: 12px;
+  width: 13px;
+  height: 13px;
 }
 
 .qh-tab:hover,
