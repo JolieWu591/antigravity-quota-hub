@@ -247,11 +247,20 @@ test('node --check sidecar/ui/hub.js passes', () => {
   assert.equal(result.status, 0, result.stderr || result.stdout || 'syntax check failed');
 });
 
-function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload, initialStorage = {} }) {
+function makeFakeHubEnv({
+  html,
+  pricingPayload,
+  diagPayload,
+  tokensPayload,
+  initialStorage = {},
+  resetMonitorPayload = null,
+}) {
   const elementsById = new Map();
   const docListeners = new Map();
   const windowListeners = new Map();
   const intervals = [];
+  const resizeObservers = [];
+  const scrollToCalls = [];
   const localStorageMap = new Map(Object.entries(initialStorage));
 
   function makeEl(id = '', dataset = {}) {
@@ -360,8 +369,14 @@ function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload, init
   ];
   const primaryTabsEl = elementsById.get('qh-primary-tabs');
   primaryTabsEl.querySelectorAll = (sel) => (sel === '[data-tab]' ? tabButtons : []);
-  for (const id of ['qh-subtabs-quota', 'qh-subtabs-tokens', 'qh-subtabs-reset']) {
-    elementsById.get(id).querySelectorAll = () => [];
+  const subTabButtons = {
+    quota: ['all', 'agy-diag', 'gpt', 'opc'].map((subtab) => makeEl('', { subtab })),
+    tokens: ['all', 'agy-token', 'gpt', 'opc'].map((subtab) => makeEl('', { subtab })),
+    reset: ['codex', 'antigravity'].map((subtab) => makeEl('', { subtab })),
+  };
+  for (const [groupKey, btns] of Object.entries(subTabButtons)) {
+    elementsById.get(`qh-subtabs-${groupKey}`).querySelectorAll = (sel) =>
+      sel === '[data-subtab]' ? btns : [];
   }
 
   function docQuerySelectorAll(sel) {
@@ -405,7 +420,23 @@ function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload, init
       setItem: (k, v) => localStorageMap.set(k, String(v)),
     },
     matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+    scrollTo: (...args) => {
+      scrollToCalls.push(args);
+    },
   };
+
+  class FakeResizeObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      resizeObservers.push(this);
+    }
+    observe(target) {
+      this.targets.push(target);
+    }
+    unobserve() {}
+    disconnect() {}
+  }
 
   function jsonResponse(obj) {
     return {
@@ -432,6 +463,7 @@ function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload, init
     Date,
     URLSearchParams,
     AbortController,
+    ResizeObserver: FakeResizeObserver,
     MutationObserver: class {
       observe() {}
       disconnect() {}
@@ -450,6 +482,11 @@ function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload, init
       if (s.includes('/api/hub/pricing')) return jsonResponse(pricingPayload);
       if (s.includes('/api/hub/tokens')) return jsonResponse(tokensPayload);
       if (s.includes('/api/hub/diag')) return jsonResponse(diagPayload);
+      if (s.includes('/api/reset-monitor')) {
+        const payload =
+          typeof resetMonitorPayload === 'function' ? resetMonitorPayload(s) : resetMonitorPayload;
+        if (payload) return jsonResponse(payload);
+      }
       return jsonResponse({ ok: true, quotaCards: [], summary: {}, items: [] });
     },
   };
@@ -464,7 +501,10 @@ function makeFakeHubEnv({ html, pricingPayload, diagPayload, tokensPayload, init
     currencyButtons,
     pricingTabButtons,
     tabButtons,
+    subTabButtons,
     primaryTabsEl,
+    resizeObservers,
+    scrollToCalls,
     fetchCalls,
   };
 }
@@ -1197,11 +1237,19 @@ test('pricing favorites are isolated per subscription channel, 全部模型 hide
   clickDataset(env, 'qh-pricing-cards', { pricingPlatform: 'GPT' });
   assert.ok(/data-fav-id="GPT:gpt-6-luna"[^>]*aria-pressed="false"/.test(tbody.innerHTML));
 
-  // Close & reopen drawer -> drill-down state resets cleanly to card grid when entering 我的订阅 / 全部模型.
+  // Close & reopen drawer -> always returns to the original default 常用模型 tab with drill-down & search cleared.
   env.elementsById.get('qh-pricing-close').dispatch('click');
   env.elementsById.get('qh-diag-pricing-btn').dispatch('click');
   await waitMs(20);
-  assert.equal(cards.hidden, false, 'reopening drawer while on 我的订阅 must start at platform card grid');
+  assert.equal(cards.hidden, true, 'reopening drawer must return to default 常用模型 table, not the last visited tab');
+  assert.equal(env.elementsById.get('qh-pricing-table-wrap').hidden, false, 'reopening drawer shows the 常用模型 table');
+  assert.equal(env.elementsById.get('qh-pricing-breadcrumb').hidden, true, 'reopening drawer clears subscription drill-down');
+  assert.deepEqual(
+    env.pricingTabButtons.filter((t) => t.classList.contains('active')).map((t) => t.dataset.pricingTab),
+    ['favorites'],
+    'reopening drawer must reset pricingState.tab back to favorites',
+  );
+  assert.ok(tbody.innerHTML.includes('data-fav-id="OPC:gpt-6-luna"'), 'favorites tab is shown after reopen');
 
   // 全部模型 (pure provider catalog) renders NO subscription star buttons, and re-entry resets to provider cards.
   clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'all' });
@@ -1517,4 +1565,565 @@ test('legacy OPC-only favorites migrate to OPC, explicit empty subscription arra
   clickDataset(env2, 'qh-pricing-tabs', { pricingTab: 'subscriptions' });
   const cardsHtml = env2.elementsById.get('qh-pricing-cards').innerHTML;
   assert.ok(cardsHtml.includes('0 个模型'), 'explicit empty OPC subscription list must display 0 个模型 rather than inventing models');
+});
+
+/* ---------------------------------------------------------------------- */
+/* Full-plugin default initial state reset (re-entry / tab switch / drawer) */
+/* ---------------------------------------------------------------------- */
+
+function sampleResetMonitorPayload(platform = 'codex') {
+  const monthKey = '2026-12';
+  return {
+    ok: true,
+    platform,
+    stats: {},
+    activities: [],
+    events: [],
+    localEvents: [],
+    banner: null,
+    sync: {},
+    calendar: {
+      monthKey,
+      year: 2026,
+      month: 12,
+      prevMonthKey: '2026-11',
+      nextMonthKey: '2027-01',
+      latestEventDateKey: '2026-12-15',
+      latestEventMonth: monthKey,
+      monthSummary: { directResetCount: 0, cardDropCount: 0, pendingCount: 0 },
+      weekdays: ['一', '二', '三', '四', '五', '六', '日'],
+      days: [
+        {
+          dateKey: '2026-12-15',
+          day: 15,
+          inMonth: true,
+          isToday: false,
+          badges: [],
+          events: [],
+          dismissedEvents: [{ id: 'ev-15', summaryZh: '旧忽略事件', sourceText: 'src' }],
+        },
+        {
+          dateKey: '2026-12-17',
+          day: 17,
+          inMonth: true,
+          isToday: true,
+          badges: [],
+          events: [],
+          dismissedEvents: [{ id: 'ev-17', summaryZh: '今日忽略事件', sourceText: 'src' }],
+        },
+      ],
+    },
+  };
+}
+
+function clickPanelDataset(env, panelKey, dataset) {
+  const panel = env.documentObj.querySelector(`[data-panel="${panelKey}"]`);
+  assert.ok(panel, `panel ${panelKey} should exist`);
+  const btn = env.context.document.createElement('button');
+  Object.assign(btn.dataset, dataset);
+  panel.dispatch('click', { target: btn });
+}
+
+function clickResetPanelId(env, id) {
+  const panel = env.documentObj.querySelector('[data-panel="reset:main"]');
+  const target = env.elementsById.get(id);
+  assert.ok(target, `element #${id} should exist`);
+  panel.dispatch('click', { target });
+}
+
+function fireVisibility(env, state) {
+  env.documentObj.visibilityState = state;
+  for (const fn of env.docListeners.get('visibilitychange') || []) fn({});
+}
+
+function fireResize(env, width, height) {
+  assert.ok(env.resizeObservers.length > 0, 'ResizeObserver should be registered on #qh-shell');
+  for (const ro of env.resizeObservers) {
+    ro.callback([{ contentRect: { width, height }, target: ro.targets[0] || null }]);
+  }
+}
+
+function lastFetchUrl(env, fragment) {
+  const matches = env.fetchCalls.filter((u) => u.includes(fragment));
+  return matches.length ? matches[matches.length - 1] : '';
+}
+
+function urlParam(url, key) {
+  return new URL(url, 'http://localhost').searchParams.get(key);
+}
+
+function activeTabs(env) {
+  return env.tabButtons.filter((b) => b.classList.contains('active')).map((b) => b.dataset.tab);
+}
+
+function activeSubTabs(env, groupKey) {
+  return env.subTabButtons[groupKey]
+    .filter((b) => b.classList.contains('active'))
+    .map((b) => b.dataset.subtab);
+}
+
+test('hide -> show re-entry resets entire hub to quota/all defaults, closes drawers, resets RM state, keeps preferences', async () => {
+  const { html, js } = readUi();
+  const initialFavorites = JSON.stringify(['AGY:gemini-4-neon', 'OPC:deepseek-v4.1-flash']);
+  const env = makeFakeHubEnv({
+    html,
+    pricingPayload: samplePricingPayload(),
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+    resetMonitorPayload: (url) => sampleResetMonitorPayload(url.includes('platform=antigravity') ? 'antigravity' : 'codex'),
+    initialStorage: {
+      'qh-diag-currency-v1': 'CNY',
+      'qh-pricing-favorites-v1': initialFavorites,
+    },
+  });
+  vm.runInNewContext(js, env.context);
+  await waitMs(40);
+
+  // Dirty diag filters first.
+  clickPanelDataset(env, 'quota:diag-native', { drange: '30d' });
+  await waitMs(15);
+  clickPanelDataset(env, 'quota:diag-native', { dst: 'error' });
+  await waitMs(20);
+  let diagUrl = lastFetchUrl(env, '/api/hub/diag');
+  assert.equal(urlParam(diagUrl, 'rangePreset'), '30d');
+  assert.equal(urlParam(diagUrl, 'status'), 'error');
+
+  // Enter Reset Monitor -> Antigravity sub-tab, select a date, open dismissed list, toggle inactive cards, open RM drawer.
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'reset') });
+  await waitMs(30);
+  assert.deepEqual(activeTabs(env), ['reset']);
+  assert.equal(env.documentObj.querySelector('[data-panel="reset:main"]').hidden, false);
+  clickDataset(env, 'qh-subtabs-reset', { subtab: 'antigravity' });
+  await waitMs(30);
+  assert.deepEqual(activeSubTabs(env, 'reset'), ['antigravity']);
+  let resetUrl = lastFetchUrl(env, '/api/reset-monitor');
+  assert.match(resetUrl, /platform=antigravity/);
+  assert.equal(urlParam(resetUrl, 'month'), null, 'fresh antigravity entry should use current month default (no month param)');
+
+  // Default selected date is today (12-17); switch to 12-15, expand dismissed list, show inactive cards.
+  assert.equal(env.elementsById.get('qh-rm-detail-title').textContent, '12月17日 今天');
+  clickPanelDataset(env, 'reset:main', { rmDate: '2026-12-15' });
+  assert.equal(env.elementsById.get('qh-rm-detail-title').textContent, '12月15日');
+  clickResetPanelId(env, 'qh-rm-toggle-dismissed');
+  assert.equal(env.elementsById.get('qh-rm-toggle-dismissed').textContent, '收起已忽略');
+  assert.equal(env.elementsById.get('qh-rm-dismissed-list').hidden, false);
+  const inactiveToggle = env.elementsById.get('qh-rm-show-inactive');
+  inactiveToggle.checked = true;
+  inactiveToggle.dispatch('change');
+
+  env.elementsById.get('qh-rm-manage-btn').dispatch('click');
+  assert.equal(env.elementsById.get('qh-rm-drawer').hidden, false);
+  assert.equal(env.elementsById.get('qh-rm-drawer-backdrop').hidden, false);
+
+  // Open pricing drawer, change tab & search, then hide -> show the hub.
+  env.elementsById.get('qh-ta-pricing-btn').dispatch('click');
+  await waitMs(20);
+  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'subscriptions' });
+  setSearch(env, 'gem');
+  assert.equal(env.elementsById.get('qh-pricing-drawer').hidden, false);
+  assert.equal(env.elementsById.get('qh-shell').inert, true);
+  const currencyBefore = env.localStorageMap.get('qh-diag-currency-v1');
+  const favoritesBefore = env.localStorageMap.get('qh-pricing-favorites-v1');
+
+  fireVisibility(env, 'hidden');
+  await waitMs(10);
+  // Hiding alone must not reset anything yet.
+  assert.deepEqual(activeTabs(env), ['reset']);
+  assert.deepEqual(activeSubTabs(env, 'reset'), ['antigravity']);
+  assert.equal(env.elementsById.get('qh-rm-detail-title').textContent, '12月15日');
+
+  fireVisibility(env, 'visible');
+  await waitMs(60);
+
+  // Back to quota / 三端总览 (all), reset panel hidden, drawers closed, shell no longer inert.
+  assert.deepEqual(activeTabs(env), ['quota']);
+  assert.deepEqual(activeSubTabs(env, 'quota'), ['all']);
+  assert.equal(env.documentObj.querySelector('[data-panel="quota:diag-native"]').hidden, false);
+  assert.equal(env.documentObj.querySelector('[data-panel="tokens:native"]').hidden, true);
+  assert.equal(env.documentObj.querySelector('[data-panel="reset:main"]').hidden, true);
+  assert.equal(env.elementsById.get('qh-rm-drawer').hidden, true);
+  assert.equal(env.elementsById.get('qh-rm-drawer-backdrop').hidden, true);
+  assert.equal(env.elementsById.get('qh-pricing-drawer').hidden, true);
+  assert.equal(env.elementsById.get('qh-pricing-backdrop').hidden, true);
+  assert.equal(env.elementsById.get('qh-shell').inert, false);
+  assert.deepEqual(env.scrollToCalls[env.scrollToCalls.length - 1], [0, 0]);
+
+  // Diag ephemeral filters reset to authentic defaults.
+  diagUrl = lastFetchUrl(env, '/api/hub/diag');
+  assert.equal(urlParam(diagUrl, 'rangePreset'), '1h');
+  assert.equal(urlParam(diagUrl, 'status'), 'all');
+  assert.equal(urlParam(diagUrl, 'sortBy'), 'time_desc');
+  assert.equal(urlParam(diagUrl, 'page'), '1');
+  assert.equal(urlParam(diagUrl, 'platform'), 'all');
+  assert.equal(urlParam(diagUrl, 'project'), 'all');
+  assert.equal(urlParam(diagUrl, 'model'), 'all');
+  assert.equal(urlParam(diagUrl, 'pool'), 'all');
+  assert.equal(urlParam(diagUrl, 'search'), '');
+
+  // Persistent preferences survive untouched.
+  assert.equal(currencyBefore, 'CNY');
+  assert.equal(env.localStorageMap.get('qh-diag-currency-v1'), 'CNY');
+  assert.equal(env.localStorageMap.get('qh-pricing-favorites-v1'), favoritesBefore);
+  assert.deepEqual(JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')), [
+    'AGY:gemini-4-neon',
+    'OPC:deepseek-v4.1-flash',
+  ]);
+  assert.equal(env.currencyButtons.find((b) => b.dataset.diagCur === 'CNY').classList.contains('active'), true);
+
+  // Reopening pricing drawer after the hub reset starts at 常用模型 (favorites) with cleared search/drill-down.
+  env.elementsById.get('qh-diag-pricing-btn').dispatch('click');
+  await waitMs(20);
+  assert.deepEqual(
+    env.pricingTabButtons.filter((t) => t.classList.contains('active')).map((t) => t.dataset.pricingTab),
+    ['favorites'],
+  );
+  assert.equal(env.elementsById.get('qh-pricing-search').value, '');
+  assert.equal(env.elementsById.get('qh-pricing-cards').hidden, true);
+  assert.equal(env.elementsById.get('qh-pricing-table-wrap').hidden, false);
+  assert.equal(env.elementsById.get('qh-pricing-breadcrumb').hidden, true);
+  env.elementsById.get('qh-pricing-close').dispatch('click');
+
+  // Reset Monitor state was reset: entering Antigravity again uses default current month, today, showDismissed=false, inactive off.
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'reset') });
+  await waitMs(30);
+  resetUrl = lastFetchUrl(env, '/api/reset-monitor');
+  assert.match(resetUrl, /platform=codex/);
+  assert.equal(urlParam(resetUrl, 'month'), null);
+  assert.deepEqual(activeSubTabs(env, 'reset'), ['codex']);
+  clickDataset(env, 'qh-subtabs-reset', { subtab: 'antigravity' });
+  await waitMs(30);
+  resetUrl = lastFetchUrl(env, '/api/reset-monitor');
+  assert.match(resetUrl, /platform=antigravity/);
+  assert.equal(urlParam(resetUrl, 'month'), null, 'monthByPlatform.antigravity must be reset to current month');
+  assert.equal(env.elementsById.get('qh-rm-detail-title').textContent, '12月17日 今天');
+  assert.equal(env.elementsById.get('qh-rm-toggle-dismissed').textContent, '查看已忽略 (1)');
+  assert.equal(env.elementsById.get('qh-rm-dismissed-list').hidden, true);
+  assert.equal(env.elementsById.get('qh-rm-show-inactive').checked, false);
+});
+
+test('ResizeObserver collapse -> expand resets hub, plain window focus does not, and back-to-back triggers reset once per tick', async () => {
+  const { html, js } = readUi();
+  const env = makeFakeHubEnv({
+    html,
+    pricingPayload: samplePricingPayload(),
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+    resetMonitorPayload: sampleResetMonitorPayload,
+  });
+  vm.runInNewContext(js, env.context);
+  await waitMs(40);
+
+  assert.equal(env.resizeObservers.length, 1, 'hub must register a ResizeObserver');
+  assert.equal(env.resizeObservers[0].targets[0], env.elementsById.get('qh-shell'));
+
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'reset') });
+  await waitMs(30);
+  clickDataset(env, 'qh-subtabs-reset', { subtab: 'antigravity' });
+  await waitMs(30);
+  assert.deepEqual(activeTabs(env), ['reset']);
+  assert.deepEqual(activeSubTabs(env, 'reset'), ['antigravity']);
+
+  // Collapse (Antigravity display:none) must NOT reset on its own.
+  fireResize(env, 0, 0);
+  await waitMs(10);
+  assert.deepEqual(activeTabs(env), ['reset']);
+  assert.deepEqual(activeSubTabs(env, 'reset'), ['antigravity']);
+
+  // Expand back to visible size -> full default reset.
+  fireResize(env, 1024, 768);
+  await waitMs(60);
+  assert.deepEqual(activeTabs(env), ['quota']);
+  assert.deepEqual(activeSubTabs(env, 'quota'), ['all']);
+
+  // Plain window focus must NOT reset away from the current tab.
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(40);
+  assert.deepEqual(activeTabs(env), ['tokens']);
+  for (const fn of env.windowListeners.get('focus') || []) fn({});
+  await waitMs(20);
+  assert.deepEqual(activeTabs(env), ['tokens'], 'window focus must not reset the hub view');
+  assert.equal(env.documentObj.querySelector('[data-panel="tokens:native"]').hidden, false);
+
+  // Back-to-back hide/show + collapse/expand in the same tick resets only once.
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'reset') });
+  await waitMs(30);
+  const diagBefore = env.fetchCalls.filter((u) => u.includes('/api/hub/diag')).length;
+  fireVisibility(env, 'hidden');
+  fireVisibility(env, 'visible');
+  fireResize(env, 0, 0);
+  fireResize(env, 1024, 768);
+  await waitMs(60);
+  const diagAfter = env.fetchCalls.filter((u) => u.includes('/api/hub/diag')).length;
+  assert.equal(diagAfter - diagBefore, 1, 'same-tick double trigger must not reset/load twice');
+  assert.deepEqual(activeTabs(env), ['quota']);
+  assert.deepEqual(activeSubTabs(env, 'quota'), ['all']);
+
+  // A later (separate tick) collapse -> expand resets again.
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(40);
+  assert.deepEqual(activeTabs(env), ['tokens']);
+  fireResize(env, 0, 0);
+  fireResize(env, 1024, 768);
+  await waitMs(60);
+  assert.deepEqual(activeTabs(env), ['quota']);
+  assert.deepEqual(activeSubTabs(env, 'quota'), ['all']);
+});
+
+test('switching away from tokens and back resets token stats to original defaults (30d, weighted, models, empty filters)', async () => {
+  const { html, js } = readUi();
+  const env = makeFakeHubEnv({
+    html,
+    pricingPayload: samplePricingPayload(),
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+  });
+  vm.runInNewContext(js, env.context);
+  await waitMs(40);
+
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(40);
+  assert.deepEqual(activeTabs(env), ['tokens']);
+  assert.deepEqual(activeSubTabs(env, 'tokens'), ['all']);
+  assert.equal(urlParam(lastFetchUrl(env, '/api/hub/tokens'), 'range'), '30d');
+
+  const taSearchAlias = env.context.document.createElement('input');
+  taSearchAlias.value = 'stale-alias';
+  env.elementsById.set('qh-ta-search', taSearchAlias);
+  const taSearchInput = env.context.document.createElement('input');
+  taSearchInput.value = 'stale-input';
+  env.elementsById.set('qh-ta-search-input', taSearchInput);
+
+  // Dirty every token ephemeral control.
+  clickPanelDataset(env, 'tokens:native', { tarange: '7d' });
+  await waitMs(20);
+  clickPanelDataset(env, 'tokens:native', { tametric: 'calls' });
+  assert.ok(env.elementsById.get('qh-ta-kpi-grid').innerHTML.includes('总调用次数'));
+  clickPanelDataset(env, 'tokens:native', { dmode: 'bars' });
+  assert.equal(env.elementsById.get('qh-ta-bars-wrap').hidden, false);
+  clickPanelDataset(env, 'tokens:native', { tatab: 'projects' });
+  env.elementsById.get('qh-ta-tab-toolbar').dispatch('input', {
+    target: { id: 'qh-ta-search-input', value: 'proj-x' },
+  });
+  clickPanelDataset(env, 'tokens:native', { mgroup: 'pools' });
+  clickPanelDataset(env, 'tokens:native', { tatier: 'opc-go' });
+  await waitMs(15);
+  clickPanelDataset(env, 'tokens:native', { filterModel: 'deepseek-v4.1-flash' });
+  await waitMs(20);
+  clickPanelDataset(env, 'tokens:native', { hmDate: '2026-12-15' });
+  await waitMs(30);
+
+  let tokensUrl = lastFetchUrl(env, '/api/hub/tokens');
+  assert.equal(urlParam(tokensUrl, 'range'), '7d');
+  assert.equal(urlParam(tokensUrl, 'model'), 'deepseek-v4.1-flash');
+  assert.equal(urlParam(tokensUrl, 'dates'), '2026-12-15');
+  assert.equal(env.elementsById.get('qh-ta-active-filters').hidden, false);
+  assert.ok(env.elementsById.get('qh-ta-active-filters').innerHTML.includes('模型：deepseek-v4.1-flash'));
+
+  // Switch to quota then back to tokens.
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'quota') });
+  await waitMs(30);
+  assert.deepEqual(activeTabs(env), ['quota']);
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(40);
+
+  assert.deepEqual(activeTabs(env), ['tokens']);
+  assert.deepEqual(activeSubTabs(env, 'tokens'), ['all']);
+  tokensUrl = lastFetchUrl(env, '/api/hub/tokens');
+  assert.equal(urlParam(tokensUrl, 'scope'), 'all');
+  assert.equal(urlParam(tokensUrl, 'range'), '30d', 'tokens range must reset to original default 30d');
+  for (const key of ['dates', 'pool', 'model', 'project', 'tier']) {
+    assert.equal(urlParam(tokensUrl, key), null, `tokens request must not carry stale ${key} filter`);
+  }
+  // metric -> weighted (default KPI label), dailyMode -> heatmap, tab -> models, modelGroup -> models.
+  assert.ok(env.elementsById.get('qh-ta-kpi-grid').innerHTML.includes('等效成本（默认）'));
+  assert.equal(env.elementsById.get('qh-ta-kpi-grid').innerHTML.includes('总调用次数'), false);
+  assert.equal(env.elementsById.get('qh-ta-heatmap-wrap').hidden, false);
+  assert.equal(env.elementsById.get('qh-ta-bars-wrap').hidden, true);
+  assert.ok(env.elementsById.get('qh-ta-tab-panel').innerHTML.includes('data-filter-model="deepseek-v4.1-flash"'));
+  assert.ok(env.elementsById.get('qh-ta-tab-toolbar').innerHTML.includes('ta-seg-btn active" data-mgroup="models"'));
+  assert.equal(env.elementsById.get('qh-ta-active-filters').hidden, true);
+  assert.equal(env.elementsById.get('qh-ta-active-filters').innerHTML, '');
+  assert.equal(taSearchAlias.value, '', '#qh-ta-search value should be cleared');
+  assert.equal(taSearchInput.value, '', '#qh-ta-search-input value should be cleared');
+});
+
+test('re-clicking already-active primary tab or sub-tab resets ephemeral filters, and pricing drawer always reopens on favorites', async () => {
+  const { html, js } = readUi();
+  const env = makeFakeHubEnv({
+    html,
+    pricingPayload: samplePricingPayload(),
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+    resetMonitorPayload: sampleResetMonitorPayload,
+  });
+  vm.runInNewContext(js, env.context);
+  await waitMs(40);
+
+  // Quota sub-tab: switch to gpt, dirty filters, then re-click the already-active gpt sub-tab.
+  clickDataset(env, 'qh-subtabs-quota', { subtab: 'gpt' });
+  await waitMs(30);
+  assert.deepEqual(activeSubTabs(env, 'quota'), ['gpt']);
+  clickPanelDataset(env, 'quota:diag-native', { drange: '30d' });
+  await waitMs(15);
+  clickPanelDataset(env, 'quota:diag-native', { dst: 'error' });
+  await waitMs(20);
+  let diagUrl = lastFetchUrl(env, '/api/hub/diag');
+  assert.equal(urlParam(diagUrl, 'scope'), 'gpt');
+  assert.equal(urlParam(diagUrl, 'rangePreset'), '30d');
+  assert.equal(urlParam(diagUrl, 'status'), 'error');
+
+  clickDataset(env, 'qh-subtabs-quota', { subtab: 'gpt' });
+  await waitMs(30);
+  diagUrl = lastFetchUrl(env, '/api/hub/diag');
+  assert.equal(urlParam(diagUrl, 'scope'), 'gpt');
+  assert.equal(urlParam(diagUrl, 'rangePreset'), '1h');
+  assert.equal(urlParam(diagUrl, 'status'), 'all');
+  assert.equal(urlParam(diagUrl, 'page'), '1');
+
+  // Re-clicking the already-active quota primary tab resets its sub-tab back to all (三端总览).
+  clickPanelDataset(env, 'quota:diag-native', { dst: 'error' });
+  await waitMs(20);
+  assert.equal(urlParam(lastFetchUrl(env, '/api/hub/diag'), 'status'), 'error');
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'quota') });
+  await waitMs(30);
+  assert.deepEqual(activeTabs(env), ['quota']);
+  assert.deepEqual(activeSubTabs(env, 'quota'), ['all']);
+  diagUrl = lastFetchUrl(env, '/api/hub/diag');
+  assert.equal(urlParam(diagUrl, 'scope'), 'all');
+  assert.equal(urlParam(diagUrl, 'rangePreset'), '1h');
+  assert.equal(urlParam(diagUrl, 'status'), 'all');
+
+  // Tokens primary tab: dirty everything, then re-click the already-active primary tab.
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(40);
+  clickPanelDataset(env, 'tokens:native', { tarange: '7d' });
+  await waitMs(15);
+  clickPanelDataset(env, 'tokens:native', { tametric: 'calls' });
+  clickPanelDataset(env, 'tokens:native', { dmode: 'bars' });
+  clickPanelDataset(env, 'tokens:native', { filterModel: 'deepseek-v4.1-flash' });
+  await waitMs(15);
+  clickPanelDataset(env, 'tokens:native', { hmDate: '2026-12-15' });
+  await waitMs(20);
+  assert.equal(urlParam(lastFetchUrl(env, '/api/hub/tokens'), 'range'), '7d');
+
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(40);
+  assert.deepEqual(activeTabs(env), ['tokens']);
+  assert.deepEqual(activeSubTabs(env, 'tokens'), ['all']);
+  let tokensUrl = lastFetchUrl(env, '/api/hub/tokens');
+  assert.equal(urlParam(tokensUrl, 'range'), '30d');
+  assert.equal(urlParam(tokensUrl, 'model'), null);
+  assert.equal(urlParam(tokensUrl, 'dates'), null);
+  assert.ok(env.elementsById.get('qh-ta-kpi-grid').innerHTML.includes('等效成本（默认）'));
+  assert.equal(env.elementsById.get('qh-ta-heatmap-wrap').hidden, false);
+  assert.equal(env.elementsById.get('qh-ta-active-filters').hidden, true);
+
+  // Tokens sub-tab: switch to gpt, dirty, then re-click already-active gpt sub-tab.
+  clickDataset(env, 'qh-subtabs-tokens', { subtab: 'gpt' });
+  await waitMs(40);
+  clickPanelDataset(env, 'tokens:native', { tarange: '7d' });
+  await waitMs(15);
+  clickPanelDataset(env, 'tokens:native', { filterModel: 'deepseek-v4.1-flash' });
+  await waitMs(25);
+  tokensUrl = lastFetchUrl(env, '/api/hub/tokens');
+  assert.equal(urlParam(tokensUrl, 'scope'), 'gpt');
+  assert.equal(urlParam(tokensUrl, 'range'), '7d');
+  assert.equal(urlParam(tokensUrl, 'model'), 'deepseek-v4.1-flash');
+
+  clickDataset(env, 'qh-subtabs-tokens', { subtab: 'gpt' });
+  await waitMs(40);
+  assert.deepEqual(activeSubTabs(env, 'tokens'), ['gpt']);
+  tokensUrl = lastFetchUrl(env, '/api/hub/tokens');
+  assert.equal(urlParam(tokensUrl, 'scope'), 'gpt');
+  assert.equal(urlParam(tokensUrl, 'range'), '30d');
+  assert.equal(urlParam(tokensUrl, 'model'), null);
+  assert.equal(env.elementsById.get('qh-ta-active-filters').hidden, true);
+
+  // OPC scope tier resets to all on sub-tab re-click.
+  clickDataset(env, 'qh-subtabs-tokens', { subtab: 'opc' });
+  await waitMs(40);
+  clickPanelDataset(env, 'tokens:native', { tatier: 'opc-go' });
+  await waitMs(25);
+  tokensUrl = lastFetchUrl(env, '/api/hub/tokens');
+  assert.equal(urlParam(tokensUrl, 'scope'), 'opc');
+  assert.equal(urlParam(tokensUrl, 'tier'), 'opc-go');
+  clickDataset(env, 'qh-subtabs-tokens', { subtab: 'opc' });
+  await waitMs(40);
+  tokensUrl = lastFetchUrl(env, '/api/hub/tokens');
+  assert.equal(urlParam(tokensUrl, 'scope'), 'opc');
+  assert.equal(urlParam(tokensUrl, 'tier'), null, 'tier must reset back to all');
+
+  // Reset Monitor: dirty date/dismissed/inactive on Antigravity, re-click active sub-tab resets it.
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'reset') });
+  await waitMs(30);
+  clickDataset(env, 'qh-subtabs-reset', { subtab: 'antigravity' });
+  await waitMs(30);
+  clickPanelDataset(env, 'reset:main', { rmDate: '2026-12-15' });
+  clickResetPanelId(env, 'qh-rm-toggle-dismissed');
+  const inactiveToggle = env.elementsById.get('qh-rm-show-inactive');
+  inactiveToggle.checked = true;
+  inactiveToggle.dispatch('change');
+  assert.equal(env.elementsById.get('qh-rm-detail-title').textContent, '12月15日');
+  assert.equal(env.elementsById.get('qh-rm-dismissed-list').hidden, false);
+
+  clickDataset(env, 'qh-subtabs-reset', { subtab: 'antigravity' });
+  await waitMs(35);
+  assert.deepEqual(activeSubTabs(env, 'reset'), ['antigravity']);
+  let resetUrl = lastFetchUrl(env, '/api/reset-monitor');
+  assert.match(resetUrl, /platform=antigravity/);
+  assert.equal(urlParam(resetUrl, 'month'), null);
+  assert.equal(env.elementsById.get('qh-rm-detail-title').textContent, '12月17日 今天');
+  assert.equal(env.elementsById.get('qh-rm-dismissed-list').hidden, true);
+  assert.equal(env.elementsById.get('qh-rm-toggle-dismissed').textContent, '查看已忽略 (1)');
+  assert.equal(env.elementsById.get('qh-rm-show-inactive').checked, false);
+  assert.equal(env.elementsById.get('qh-rm-drawer').hidden, true);
+
+  // Re-clicking active reset primary tab returns to default codex sub-tab.
+  env.elementsById.get('qh-rm-manage-btn').dispatch('click');
+  assert.equal(env.elementsById.get('qh-rm-drawer').hidden, false);
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'reset') });
+  await waitMs(35);
+  assert.deepEqual(activeTabs(env), ['reset']);
+  assert.deepEqual(activeSubTabs(env, 'reset'), ['codex']);
+  assert.equal(env.elementsById.get('qh-rm-drawer').hidden, true);
+  resetUrl = lastFetchUrl(env, '/api/reset-monitor');
+  assert.match(resetUrl, /platform=codex/);
+  assert.equal(urlParam(resetUrl, 'month'), null);
+
+  // Pricing drawer: close & reopen resets tab to favorites + clears drill-down & search.
+  env.elementsById.get('qh-ta-pricing-btn').dispatch('click');
+  await waitMs(25);
+  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'subscriptions' });
+  clickDataset(env, 'qh-pricing-cards', { pricingPlatform: 'OPC' });
+  setSearch(env, 'gem');
+  assert.equal(env.elementsById.get('qh-pricing-search').value, 'gem');
+  env.elementsById.get('qh-pricing-close').dispatch('click');
+  assert.equal(env.elementsById.get('qh-pricing-drawer').hidden, true);
+
+  env.elementsById.get('qh-diag-pricing-btn').dispatch('click');
+  await waitMs(25);
+  assert.equal(env.elementsById.get('qh-pricing-drawer').hidden, false);
+  assert.deepEqual(
+    env.pricingTabButtons.filter((t) => t.classList.contains('active')).map((t) => t.dataset.pricingTab),
+    ['favorites'],
+    'pricing drawer must reopen on 常用模型',
+  );
+  assert.equal(env.elementsById.get('qh-pricing-search').value, '');
+  assert.equal(env.elementsById.get('qh-pricing-cards').hidden, true);
+  assert.equal(env.elementsById.get('qh-pricing-table-wrap').hidden, false);
+  assert.equal(env.elementsById.get('qh-pricing-breadcrumb').hidden, true);
+  assert.ok(env.elementsById.get('qh-pricing-tbody').innerHTML.includes('data-fav-id="AGY:gemini-4-neon"'));
+
+  // Clicking a primary tab while the pricing drawer is open closes it without yanking focus back to the opener.
+  const opener = env.elementsById.get('qh-ta-pricing-btn');
+  let openerFocusCalls = 0;
+  opener.focus = () => {
+    openerFocusCalls += 1;
+  };
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(40);
+  assert.equal(env.elementsById.get('qh-pricing-drawer').hidden, true);
+  assert.equal(env.elementsById.get('qh-shell').inert, false);
+  assert.equal(openerFocusCalls, 0, 'tab switch close must pass restoreFocus: false');
+  assert.deepEqual(activeTabs(env), ['tokens']);
 });

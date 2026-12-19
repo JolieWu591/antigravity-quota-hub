@@ -434,6 +434,8 @@
   /* ------------------------------------------------------------------ */
 
   const VALID_TABS = new Set(['quota', 'tokens', 'reset']);
+  const DEFAULT_PRIMARY_TAB = 'quota';
+  const DEFAULT_SUBTABS = Object.freeze({ quota: 'all', tokens: 'all', reset: 'codex' });
   const VALID_SUBTABS = {
     quota: new Set(['all', 'agy-diag', 'gpt', 'opc']),
     tokens: new Set(['all', 'agy-token', 'gpt', 'opc']),
@@ -443,11 +445,11 @@
   const initialTab = urlParams.get('tab');
   const initialSub = urlParams.get('sub');
   const navState = {
-    primaryTab: VALID_TABS.has(initialTab) ? initialTab : 'quota',
+    primaryTab: VALID_TABS.has(initialTab) ? initialTab : DEFAULT_PRIMARY_TAB,
     subTabs: {
-      quota: initialTab === 'quota' && VALID_SUBTABS.quota.has(initialSub) ? initialSub : 'all',
-      tokens: initialTab === 'tokens' && VALID_SUBTABS.tokens.has(initialSub) ? initialSub : 'all',
-      reset: initialTab === 'reset' && VALID_SUBTABS.reset.has(initialSub) ? initialSub : 'codex',
+      quota: initialTab === 'quota' && VALID_SUBTABS.quota.has(initialSub) ? initialSub : DEFAULT_SUBTABS.quota,
+      tokens: initialTab === 'tokens' && VALID_SUBTABS.tokens.has(initialSub) ? initialSub : DEFAULT_SUBTABS.tokens,
+      reset: initialTab === 'reset' && VALID_SUBTABS.reset.has(initialSub) ? initialSub : DEFAULT_SUBTABS.reset,
     },
   };
 
@@ -718,6 +720,27 @@
     abortController: null,
     searchTimer: null,
   };
+
+  function resetDiagViewState() {
+    if (diagState.searchTimer) {
+      clearTimeout(diagState.searchTimer);
+      diagState.searchTimer = null;
+    }
+    diagState.rangePreset = '1h';
+    diagState.sinceSec = 0;
+    diagState.pinnedWindowKey = '';
+    diagState.pinnedWindowLabel = '';
+    diagState.pinnedPool = 'all';
+    diagState.platform = 'all';
+    diagState.project = 'all';
+    diagState.model = 'all';
+    diagState.status = 'all';
+    diagState.sortBy = 'time_desc';
+    diagState.search = '';
+    diagState.page = 1;
+    diagState.expandedRowKey = '';
+    diagState.reqCopiedKey = '';
+  }
 
   function diagActiveScope() {
     const sub = navState.subTabs.quota;
@@ -1415,6 +1438,35 @@
     abortController: null,
     searchTimer: null,
   };
+
+  function resetTokensViewState() {
+    if (taState.searchTimer) {
+      clearTimeout(taState.searchTimer);
+      taState.searchTimer = null;
+    }
+    taState.range = '30d';
+    taState.metric = 'weighted';
+    taState.dailyMode = 'heatmap';
+    taState.tab = 'models';
+    taState.modelGroup = 'models';
+    taState.tier = 'all';
+    taState.dates = new Set();
+    taState.pool = '';
+    taState.model = '';
+    taState.project = '';
+    taState.projectName = '';
+    taState.searchQuery = '';
+    taState.projectSort = 'metric';
+    taState.convSort = 'metric';
+    taState.expandedConvs = new Set();
+    taState.hoveredDayDate = '';
+    for (const id of ['qh-ta-search', 'qh-ta-search-input']) {
+      const inp = document.getElementById(id);
+      if (inp) inp.value = '';
+    }
+    const clearEl = document.getElementById('qh-ta-search-clear');
+    if (clearEl) clearEl.hidden = true;
+  }
 
   function taActiveScope() {
     const sub = navState.subTabs.tokens;
@@ -2543,10 +2595,27 @@
     if (backdrop) backdrop.hidden = true;
     if (drawer) drawer.hidden = true;
     rmState.editingCardId = null;
+    rmState.formError = '';
+    const errEl = document.getElementById('qh-rm-form-error');
+    if (errEl) {
+      errEl.hidden = true;
+      errEl.textContent = '';
+    }
     const cancelBtn = document.getElementById('qh-rm-form-cancel');
     if (cancelBtn) cancelBtn.hidden = true;
     const formTitle = document.getElementById('qh-rm-form-title');
     if (formTitle) formTitle.textContent = '新增个人重置卡';
+  }
+
+  function resetResetMonitorViewState() {
+    closeRmDrawer();
+    rmState.monthByPlatform = { codex: null, antigravity: null };
+    rmState.selectedDateByPlatform = { codex: null, antigravity: null };
+    rmState.pendingSelectedDateByPlatform = { codex: null, antigravity: null };
+    rmState.showDismissed = false;
+    rmState.showInactiveCards = false;
+    const inactiveToggle = document.getElementById('qh-rm-show-inactive');
+    if (inactiveToggle) inactiveToggle.checked = false;
   }
 
   async function saveCardForm(event) {
@@ -3744,6 +3813,7 @@
   function openPricingDrawer() {
     if (!pricingState.open) {
       pricingState.previouslyFocused = document.activeElement || null;
+      pricingState.tab = 'favorites';
       resetPricingDrilldown();
       pricingState.search = '';
     }
@@ -3760,19 +3830,22 @@
     } catch {}
   }
 
-  function closePricingDrawer() {
+  function closePricingDrawer({ restoreFocus = true } = {}) {
     pricingState.open = false;
+    pricingState.tab = 'favorites';
     resetPricingDrilldown();
     const backdrop = document.getElementById('qh-pricing-backdrop');
     const drawer = document.getElementById('qh-pricing-drawer');
     if (backdrop) backdrop.hidden = true;
     if (drawer) drawer.hidden = true;
     setShellInert(false);
-    const target = pricingState.previouslyFocused;
+    const target = restoreFocus ? pricingState.previouslyFocused : null;
     pricingState.previouslyFocused = null;
-    try {
-      if (target && typeof target.focus === 'function') target.focus();
-    } catch {}
+    if (target) {
+      try {
+        if (typeof target.focus === 'function') target.focus();
+      } catch {}
+    }
   }
 
   /* ------------------------------------------------------------------ */
@@ -3827,15 +3900,6 @@
     }
 
     if (panelKey === 'quota:diag-native') {
-      diagState.platform = 'all';
-      diagState.pinnedPool = 'all';
-      diagState.pinnedWindowKey = '';
-      diagState.pinnedWindowLabel = '';
-      diagState.sinceSec = 0;
-      diagState.project = 'all';
-      diagState.model = 'all';
-      diagState.search = '';
-      diagState.page = 1;
       void loadDiag();
     } else if (panelKey === 'tokens:native') {
       const tScope = taActiveScope();
@@ -3849,12 +3913,22 @@
     }
   }
 
+  const TAB_STATE_RESETTERS = {
+    quota: resetDiagViewState,
+    tokens: resetTokensViewState,
+    reset: resetResetMonitorViewState,
+  };
+
   primaryTabsEl?.addEventListener('click', (event) => {
     const btn = event.target?.closest?.('[data-tab]');
     if (!btn) return;
     const nextTab = btn.dataset.tab;
-    if (!VALID_TABS.has(nextTab) || nextTab === navState.primaryTab) return;
+    if (!VALID_TABS.has(nextTab)) return;
+    if (pricingState.open) closePricingDrawer({ restoreFocus: false });
+    closeRmDrawer();
     navState.primaryTab = nextTab;
+    navState.subTabs[nextTab] = DEFAULT_SUBTABS[nextTab];
+    TAB_STATE_RESETTERS[nextTab]?.();
     renderNav();
   });
 
@@ -3863,8 +3937,12 @@
       const btn = event.target?.closest?.('[data-subtab]');
       if (!btn) return;
       const nextSub = btn.dataset.subtab;
-      if (!VALID_SUBTABS[groupKey].has(nextSub) || nextSub === navState.subTabs[groupKey]) return;
+      if (!VALID_SUBTABS[groupKey].has(nextSub)) return;
+      if (pricingState.open) closePricingDrawer({ restoreFocus: false });
+      closeRmDrawer();
+      navState.primaryTab = groupKey;
       navState.subTabs[groupKey] = nextSub;
+      TAB_STATE_RESETTERS[groupKey]?.();
       renderNav();
     });
   }
@@ -4565,13 +4643,72 @@
       void refreshResetCardsLive();
     }
   });
+
+  let hubResetInProgress = false;
+  function resetHubToDefaultView() {
+    if (hubResetInProgress) return;
+    hubResetInProgress = true;
+    try {
+      if (pricingState.open) closePricingDrawer({ restoreFocus: false });
+      closeRmDrawer();
+      navState.primaryTab = DEFAULT_PRIMARY_TAB;
+      navState.subTabs = { ...DEFAULT_SUBTABS };
+      resetDiagViewState();
+      resetTokensViewState();
+      resetResetMonitorViewState();
+      try {
+        window.scrollTo?.(0, 0);
+      } catch {}
+      renderNav();
+      void loadPricing();
+    } finally {
+      Promise.resolve().then(() => {
+        hubResetInProgress = false;
+      });
+    }
+  }
+
+  let hubWasHidden = document.visibilityState === 'hidden';
   document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      hubWasHidden = true;
+      return;
+    }
     if (document.visibilityState !== 'visible') return;
+    if (hubWasHidden) {
+      hubWasHidden = false;
+      resetHubToDefaultView();
+      return;
+    }
     void loadPricing();
     if (activePanelKey() === 'reset:main') {
       void refreshResetCardsLive();
     }
   });
+
+  // Antigravity hides the sidebar/aux pane with display:none (no visibilitychange event),
+  // so also treat a collapsed -> expanded shell as a real hide -> show re-entry.
+  let shellWasCollapsed = false;
+  const shellEl = document.getElementById('qh-shell');
+  if (shellEl && typeof ResizeObserver === 'function') {
+    try {
+      const shellObserver = new ResizeObserver((entries) => {
+        for (const entry of entries || []) {
+          const rect = entry?.contentRect || entry?.target?.getBoundingClientRect?.() || null;
+          if (!rect) continue;
+          const width = Number(rect.width) || 0;
+          const height = Number(rect.height) || 0;
+          if (width === 0 || height === 0) {
+            shellWasCollapsed = true;
+          } else if (shellWasCollapsed) {
+            shellWasCollapsed = false;
+            resetHubToDefaultView();
+          }
+        }
+      });
+      shellObserver.observe(shellEl);
+    } catch {}
+  }
 
   renderNav();
   void refreshShellStatus();
