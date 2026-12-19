@@ -464,8 +464,8 @@
   };
 
   const embedRuntime = {
-    diag: { status: 'idle', mountPromise: null, frame: null, watchdogTimer: null },
-    token: { status: 'idle', mountPromise: null, frame: null, watchdogTimer: null },
+    diag: { status: 'idle', mountPromise: null, frame: null, watchdogTimer: null, needsReset: false },
+    token: { status: 'idle', mountPromise: null, frame: null, watchdogTimer: null, needsReset: false },
   };
 
   function buildEmbedUrl(target, { shell = false } = {}) {
@@ -538,11 +538,21 @@
     }
   });
 
-  async function ensureEmbedMounted(target, { force = false } = {}) {
+  async function ensureEmbedMounted(target, { force = false, reset = false } = {}) {
     const embedState = embedRuntime[target];
     if (!embedState) return;
-    if (!force && (embedState.status === 'ready' || embedState.status === 'loading')) return;
+    if (!force && embedState.status === 'ready') {
+      if ((reset || embedState.needsReset) && embedState.frame) {
+        embedState.needsReset = false;
+        try {
+          embedState.frame.src = buildEmbedUrl(target, { shell: false });
+        } catch {}
+      }
+      return;
+    }
+    if (!force && embedState.status === 'loading') return;
     if (!force && embedState.mountPromise) return embedState.mountPromise;
+    embedState.needsReset = false;
 
     embedState.status = 'loading';
     clearEmbedWatchdog(target);
@@ -726,6 +736,18 @@
       clearTimeout(diagState.searchTimer);
       diagState.searchTimer = null;
     }
+    if (diagState.abortController) {
+      try {
+        diagState.abortController.abort();
+      } catch {}
+      diagState.abortController = null;
+    }
+    diagState.fetchSeq += 1;
+    diagState.loading = false;
+    diagState.error = '';
+    const refreshBtn = document.getElementById('qh-diag-refresh');
+    if (refreshBtn) refreshBtn.classList.remove('spinning');
+    diagState.dataByScope = { all: null, gpt: null, opc: null };
     diagState.rangePreset = '1h';
     diagState.sinceSec = 0;
     diagState.pinnedWindowKey = '';
@@ -1444,6 +1466,17 @@
       clearTimeout(taState.searchTimer);
       taState.searchTimer = null;
     }
+    if (taState.abortController) {
+      try {
+        taState.abortController.abort();
+      } catch {}
+      taState.abortController = null;
+    }
+    taState.fetchSeq += 1;
+    taState.loading = false;
+    taState.error = '';
+    const refreshBtn = document.getElementById('qh-ta-refresh');
+    if (refreshBtn) refreshBtn.classList.remove('spinning');
     taState.range = '30d';
     taState.metric = 'weighted';
     taState.dailyMode = 'heatmap';
@@ -2596,6 +2629,14 @@
     if (drawer) drawer.hidden = true;
     rmState.editingCardId = null;
     rmState.formError = '';
+    const labelEl = document.getElementById('qh-rm-card-label');
+    if (labelEl) labelEl.value = '';
+    const typeEl = document.getElementById('qh-rm-card-type');
+    if (typeEl) typeEl.value = 'full_reset';
+    const expEl = document.getElementById('qh-rm-card-expires');
+    if (expEl) expEl.value = '';
+    const noteEl = document.getElementById('qh-rm-card-note');
+    if (noteEl) noteEl.value = '';
     const errEl = document.getElementById('qh-rm-form-error');
     if (errEl) {
       errEl.hidden = true;
@@ -2609,6 +2650,18 @@
 
   function resetResetMonitorViewState() {
     closeRmDrawer();
+    if (rmState.abortController) {
+      try {
+        rmState.abortController.abort();
+      } catch {}
+      rmState.abortController = null;
+    }
+    rmState.fetchSeq += 1;
+    rmState.loading = false;
+    rmState.error = '';
+    const refreshBtn = document.getElementById('qh-rm-refresh');
+    if (refreshBtn) refreshBtn.disabled = false;
+    rmState.dataByPlatform = { codex: null, antigravity: null };
     rmState.monthByPlatform = { codex: null, antigravity: null };
     rmState.selectedDateByPlatform = { codex: null, antigravity: null };
     rmState.pendingSelectedDateByPlatform = { codex: null, antigravity: null };
@@ -3869,7 +3922,7 @@
     return 'reset:main';
   }
 
-  function renderNav() {
+  function renderNav({ resetEmbed = false } = {}) {
     if (primaryTabsEl) {
       for (const btn of primaryTabsEl.querySelectorAll('[data-tab]')) {
         const active = btn.dataset.tab === navState.primaryTab;
@@ -3896,7 +3949,7 @@
     const embedKey = `${navState.primaryTab}:${navState.subTabs[navState.primaryTab]}`;
     const embedTarget = PANEL_TO_EMBED[embedKey];
     if (embedTarget) {
-      void ensureEmbedMounted(embedTarget);
+      void ensureEmbedMounted(embedTarget, { reset: resetEmbed });
     }
 
     if (panelKey === 'quota:diag-native') {
@@ -3943,7 +3996,7 @@
       navState.primaryTab = groupKey;
       navState.subTabs[groupKey] = nextSub;
       TAB_STATE_RESETTERS[groupKey]?.();
-      renderNav();
+      renderNav({ resetEmbed: true });
     });
   }
 
@@ -4644,21 +4697,61 @@
     }
   });
 
+  function resetHubScrollPositions() {
+    try {
+      window.scrollTo?.(0, 0);
+    } catch {}
+    const resetElScroll = (el) => {
+      if (!el) return;
+      if ('scrollTop' in el) el.scrollTop = 0;
+      if ('scrollLeft' in el) el.scrollLeft = 0;
+    };
+    for (const id of ['qh-pricing-table-wrap', 'qh-pricing-drawer', 'qh-rm-drawer', 'qh-ta-heatmap-wrap']) {
+      try {
+        resetElScroll(document.getElementById(id));
+      } catch {}
+    }
+    const selectors = [
+      '.diag-table-wrap',
+      '.ta-heatmap-scroll',
+      '.ta-tabs',
+      '.qh-rm-drawer',
+      '.qh-pricing-drawer',
+      '.qh-pricing-table-wrap',
+      '.qh-panel',
+    ];
+    for (const sel of selectors) {
+      try {
+        for (const el of document.querySelectorAll(sel)) resetElScroll(el);
+      } catch {}
+    }
+  }
+
+  let hubWasHidden = document.visibilityState === 'hidden';
+  let shellWasCollapsed = false;
   let hubResetInProgress = false;
   function resetHubToDefaultView() {
     if (hubResetInProgress) return;
     hubResetInProgress = true;
+    // Clear both re-entry flags atomically so a follow-up macrotask signal from the same
+    // hide -> show transition (e.g. ResizeObserver firing 16ms after visibilitychange)
+    // does not trigger a duplicate reset.
+    hubWasHidden = false;
+    shellWasCollapsed = false;
     try {
       if (pricingState.open) closePricingDrawer({ restoreFocus: false });
       closeRmDrawer();
       navState.primaryTab = DEFAULT_PRIMARY_TAB;
       navState.subTabs = { ...DEFAULT_SUBTABS };
+      for (const embedState of Object.values(embedRuntime)) {
+        if (embedState && embedState.status === 'ready') {
+          embedState.needsReset = true;
+        }
+      }
       resetDiagViewState();
       resetTokensViewState();
       resetResetMonitorViewState();
-      try {
-        window.scrollTo?.(0, 0);
-      } catch {}
+      resetHubScrollPositions();
       renderNav();
       void loadPricing();
     } finally {
@@ -4668,7 +4761,6 @@
     }
   }
 
-  let hubWasHidden = document.visibilityState === 'hidden';
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       hubWasHidden = true;
@@ -4676,7 +4768,6 @@
     }
     if (document.visibilityState !== 'visible') return;
     if (hubWasHidden) {
-      hubWasHidden = false;
       resetHubToDefaultView();
       return;
     }
@@ -4688,7 +4779,6 @@
 
   // Antigravity hides the sidebar/aux pane with display:none (no visibilitychange event),
   // so also treat a collapsed -> expanded shell as a real hide -> show re-entry.
-  let shellWasCollapsed = false;
   const shellEl = document.getElementById('qh-shell');
   if (shellEl && typeof ResizeObserver === 'function') {
     try {
@@ -4701,7 +4791,6 @@
           if (width === 0 || height === 0) {
             shellWasCollapsed = true;
           } else if (shellWasCollapsed) {
-            shellWasCollapsed = false;
             resetHubToDefaultView();
           }
         }

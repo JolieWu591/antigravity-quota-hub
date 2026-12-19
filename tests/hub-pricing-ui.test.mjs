@@ -2114,16 +2114,184 @@ test('re-clicking already-active primary tab or sub-tab resets ephemeral filters
   assert.equal(env.elementsById.get('qh-pricing-breadcrumb').hidden, true);
   assert.ok(env.elementsById.get('qh-pricing-tbody').innerHTML.includes('data-fav-id="AGY:gemini-4-neon"'));
 
-  // Clicking a primary tab while the pricing drawer is open closes it without yanking focus back to the opener.
-  const opener = env.elementsById.get('qh-ta-pricing-btn');
-  let openerFocusCalls = 0;
-  opener.focus = () => {
-    openerFocusCalls += 1;
+  // Clicking a primary tab while the pricing drawer is open closes it without yanking focus back to the REAL opener.
+  const diagOpener = env.elementsById.get('qh-diag-pricing-btn');
+  let diagOpenerFocusCalls = 0;
+  diagOpener.focus = () => {
+    diagOpenerFocusCalls += 1;
+    env.documentObj.activeElement = diagOpener;
   };
+  env.elementsById.get('qh-pricing-close').dispatch('click');
+  env.documentObj.activeElement = diagOpener;
+  diagOpener.dispatch('click');
+  await waitMs(25);
+  assert.equal(env.elementsById.get('qh-pricing-drawer').hidden, false);
   env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
   await waitMs(40);
   assert.equal(env.elementsById.get('qh-pricing-drawer').hidden, true);
   assert.equal(env.elementsById.get('qh-shell').inert, false);
-  assert.equal(openerFocusCalls, 0, 'tab switch close must pass restoreFocus: false');
+  assert.equal(diagOpenerFocusCalls, 0, 'tab switch close must pass restoreFocus: false to the real opener');
   assert.deepEqual(activeTabs(env), ['tokens']);
+});
+
+test('review regressions: in-flight tokens race invalidated, cross-month RM calendar resets to today, RM form inputs clear, cross-macrotask hide/show resets once, and scroll containers reset', async () => {
+  const { html, js } = readUi();
+
+  // 1. In-flight 7d tokens request must NOT overwrite default 30d view after tab re-click.
+  let resolveSlow7d;
+  const baseFetchEnv = makeFakeHubEnv({
+    html,
+    pricingPayload: samplePricingPayload(),
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+    resetMonitorPayload: (url) => {
+      const u = new URL(url, 'http://localhost');
+      const month = u.searchParams.get('month');
+      if (month === '2027-01') {
+        return {
+          ok: true,
+          platform: u.searchParams.get('platform') || 'codex',
+          banner: { status: 'quiet', title: '2027-01' },
+          stats: {},
+          calendar: {
+            monthKey: '2027-01',
+            prevMonthKey: '2026-12',
+            nextMonthKey: '2027-02',
+            todayDateKey: '2026-12-19',
+            days: [
+              { dateKey: '2027-01-01', day: 1, inMonth: true, isToday: false, events: [] },
+              { dateKey: '2027-01-02', day: 2, inMonth: true, isToday: false, events: [] },
+            ],
+          },
+          events: [],
+          dismissedEvents: [],
+        };
+      }
+      return {
+        ok: true,
+        platform: u.searchParams.get('platform') || 'codex',
+        banner: { status: 'quiet', title: '2026-12' },
+        stats: {},
+        calendar: {
+          monthKey: '2026-12',
+          prevMonthKey: '2026-11',
+          nextMonthKey: '2027-01',
+          todayDateKey: '2026-12-19',
+          days: [
+            { dateKey: '2026-12-19', day: 19, inMonth: true, isToday: true, events: [] },
+            { dateKey: '2027-01-01', day: 1, inMonth: false, isToday: false, events: [] },
+          ],
+        },
+        events: [],
+        dismissedEvents: [],
+      };
+    },
+    initialStorage: {
+      'qh-diag-pagesize-v1': '50',
+      'qh-diag-currency-v1': 'CNY',
+    },
+  });
+
+  const origFetch = baseFetchEnv.context.fetch;
+  baseFetchEnv.context.fetch = async (url, init) => {
+    const s = String(url);
+    if (s.includes('/api/hub/tokens') && s.includes('range=7d')) {
+      return new Promise((resolve) => {
+        resolveSlow7d = () => {
+          const payload = sampleTokensPayload();
+          payload.view.kpi.weighted = 999_999_999;
+          resolve({
+            ok: true,
+            status: 200,
+            async text() {
+              return JSON.stringify(payload);
+            },
+          });
+        };
+      });
+    }
+    return origFetch(url, init);
+  };
+
+  // Register real RM form inputs & scroll containers to verify clearing.
+  const rmLabel = baseFetchEnv.elementsById.get('qh-rm-card-label');
+  const rmType = baseFetchEnv.elementsById.get('qh-rm-card-type');
+  const rmExpires = baseFetchEnv.elementsById.get('qh-rm-card-expires');
+  const rmNote = baseFetchEnv.elementsById.get('qh-rm-card-note');
+  const pricingTableWrap = baseFetchEnv.elementsById.get('qh-pricing-table-wrap');
+  pricingTableWrap.scrollTop = 180;
+  pricingTableWrap.scrollLeft = 90;
+
+  vm.runInNewContext(js, baseFetchEnv.context);
+  await waitMs(40);
+
+  // Preserve non-default pageSize (50) across reset!
+  assert.equal(urlParam(lastFetchUrl(baseFetchEnv, '/api/hub/diag'), 'pageSize'), '50');
+
+  // Switch to tokens (loads 30d cache), click 7d (stays in-flight), immediately re-click tokens tab -> resets to 30d.
+  baseFetchEnv.primaryTabsEl.dispatch('click', {
+    target: baseFetchEnv.tabButtons.find((b) => b.dataset.tab === 'tokens'),
+  });
+  await waitMs(35);
+  clickPanelDataset(baseFetchEnv, 'tokens:native', { tarange: '7d' });
+  await waitMs(10);
+  assert.equal(typeof resolveSlow7d, 'function', '7d tokens request should be in flight');
+  baseFetchEnv.primaryTabsEl.dispatch('click', {
+    target: baseFetchEnv.tabButtons.find((b) => b.dataset.tab === 'tokens'),
+  });
+  await waitMs(20);
+  resolveSlow7d();
+  await waitMs(30);
+  assert.equal(
+    baseFetchEnv.elementsById.get('qh-ta-kpi-grid').innerHTML.includes('1000.0M'),
+    false,
+    'stale in-flight 7d tokens response must not overwrite default 30d view',
+  );
+
+  // 2. Cross-month Reset Monitor: advance to 2027-01, open RM drawer with edit values, then re-click reset tab.
+  baseFetchEnv.primaryTabsEl.dispatch('click', {
+    target: baseFetchEnv.tabButtons.find((b) => b.dataset.tab === 'reset'),
+  });
+  await waitMs(35);
+  clickPanelDataset(baseFetchEnv, 'reset:main', { rmAction: 'next-month' });
+  await waitMs(35);
+  assert.equal(urlParam(lastFetchUrl(baseFetchEnv, '/api/reset-monitor'), 'month'), '2027-01');
+  baseFetchEnv.elementsById.get('qh-rm-manage-btn').dispatch('click');
+  rmLabel.value = 'Old Card Name';
+  rmType.value = 'window_5h';
+  rmExpires.value = '2026-12-25T10:00';
+  rmNote.value = 'draft note';
+
+  baseFetchEnv.primaryTabsEl.dispatch('click', {
+    target: baseFetchEnv.tabButtons.find((b) => b.dataset.tab === 'reset'),
+  });
+  await waitMs(40);
+  assert.equal(rmLabel.value, '', 'RM card label input must be cleared on reset');
+  assert.equal(rmType.value, 'full_reset', 'RM card type select must reset to full_reset');
+  assert.equal(rmExpires.value, '', 'RM card expires input must be cleared on reset');
+  assert.equal(rmNote.value, '', 'RM card note input must be cleared on reset');
+  assert.equal(
+    baseFetchEnv.elementsById.get('qh-rm-detail-title').textContent,
+    '12月19日 今天',
+    'returning from 2027-01 must select today (2026-12-19), not carry over 2027-01-01',
+  );
+
+  // 3. Cross-macrotask hide -> show (visibilitychange visible first, ResizeObserver expand 20ms later) resets ONCE!
+  const diagBefore = baseFetchEnv.fetchCalls.filter((u) => u.includes('/api/hub/diag')).length;
+  fireVisibility(baseFetchEnv, 'hidden');
+  fireResize(baseFetchEnv, 0, 0);
+
+  fireVisibility(baseFetchEnv, 'visible');
+  await waitMs(25);
+  fireResize(baseFetchEnv, 1024, 768);
+  await waitMs(30);
+  const diagAfter = baseFetchEnv.fetchCalls.filter((u) => u.includes('/api/hub/diag')).length;
+  assert.equal(
+    diagAfter - diagBefore,
+    1,
+    'cross-macrotask visibilitychange + ResizeObserver from one hide->show must reset only once',
+  );
+  assert.equal(urlParam(lastFetchUrl(baseFetchEnv, '/api/hub/diag'), 'pageSize'), '50', 'pageSize preference must persist');
+  assert.equal(pricingTableWrap.scrollTop, 0, 'independent scroll container scrollTop must reset');
+  assert.equal(pricingTableWrap.scrollLeft, 0, 'independent scroll container scrollLeft must reset');
 });
