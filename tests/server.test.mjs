@@ -23,7 +23,14 @@ function iso(ms) {
  */
 async function startServer(
   t,
-  { withKey = true, cacheTtlMs = 30000, pricingFetchImpl, execImpl: customExecImpl, openCodeDbPath: customDbPath } = {},
+  {
+    withKey = true,
+    cacheTtlMs = 30000,
+    pricingFetchImpl,
+    execImpl: customExecImpl,
+    openCodeDbPath: customDbPath,
+    resetMonitorSeed,
+  } = {},
 ) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eqb-server-'));
   const dataDir = path.join(root, 'data');
@@ -33,6 +40,13 @@ async function startServer(
   const secretPath = path.join(dataDir, 'secrets.local.json');
   if (withKey) {
     fs.writeFileSync(secretPath, JSON.stringify({ opencodeGoApiKey: FAKE_KEY }), 'utf8');
+  }
+  if (resetMonitorSeed) {
+    fs.writeFileSync(
+      path.join(dataDir, 'reset-monitor.json'),
+      JSON.stringify(resetMonitorSeed),
+      'utf8',
+    );
   }
 
   const sessionsDir = path.join(codexDir, 'sessions');
@@ -1318,3 +1332,76 @@ test('getHubPricing keeps OPC-used OpenAI models attributed to OPC (no platform-
 });
 
 
+
+test('GET /api/quota exposes Zen todaySteps and local upcomingResets without calling reset feeds', async (t) => {
+  const pending = (id, platform, throughMs, title) => ({
+    id,
+    platform,
+    type: 'direct_reset',
+    status: 'announced',
+    title,
+    scope: '所有付费用户',
+    createdAt: iso(NOW - HOUR),
+    updatedAt: iso(NOW - HOUR),
+    presentation: { status: 'announced', audienceZh: '所有付费用户', productsZh: platform === 'codex' ? 'Codex' : 'AGY' },
+    schedule: { through: iso(throughMs), label: '今晚' },
+    posts: [
+      {
+        id: `${id}-post`,
+        author: 'thsottiaux',
+        publishedAt: iso(NOW - HOUR),
+        text: `预告：${title}`,
+        url: 'https://x.com/thsottiaux/status/900',
+      },
+    ],
+  });
+
+  const { base, fetchCalls } = await startServer(t, {
+    resetMonitorSeed: {
+      version: 2,
+      platforms: {
+        codex: {
+          events: [
+            pending('gpt-pending', 'codex', NOW + 2 * HOUR, 'GPT 临时重置'),
+            {
+              id: 'gpt-credit',
+              platform: 'codex',
+              type: 'reset_credit',
+              status: 'announced',
+              title: '发重置卡',
+              createdAt: iso(NOW - HOUR),
+              updatedAt: iso(NOW - HOUR),
+              schedule: { through: iso(NOW + HOUR), label: '马上' },
+              posts: [],
+            },
+          ],
+        },
+        antigravity: {
+          events: [pending('agy-pending', 'antigravity', NOW + 24 * HOUR, 'AGY 临时重置')],
+        },
+      },
+      codexBaseline: { '5h': null, '7d': null },
+      localEvents: [],
+    },
+    execImpl: () => JSON.stringify({ prompts: 3, steps: 9, tokens: 300, activeTokens: 200 }),
+  });
+
+  const body = await (await fetch(`${base}/api/quota`)).json();
+  assert.equal(body.opc.zen.todaySteps, 9);
+  assert.equal(body.opc.zen.todayTokens, 300);
+
+  assert.equal(body.upcomingResets.gpt.id, 'gpt-pending');
+  assert.equal(body.upcomingResets.gpt.type, 'direct_reset');
+  assert.equal(body.upcomingResets.gpt.status, 'announced');
+  assert.equal(body.upcomingResets.gpt.shortLabelZh, '今18:00');
+  assert.equal(body.upcomingResets.gpt.shortLabelEn, 'Today 18:00');
+  assert.equal(body.upcomingResets.agy.id, 'agy-pending');
+  assert.equal(body.upcomingResets.agy.shortLabelZh, '明16:00');
+  assert.equal(body.upcomingResets.agy.shortLabelEn, 'Tmr 16:00');
+
+  assert.equal(
+    fetchCalls.some((call) => String(call.url).includes('aihot.news')),
+    false,
+    'GET /api/quota must not call reset-monitor network feeds',
+  );
+});

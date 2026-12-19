@@ -940,8 +940,8 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
 }
 
 #ag-ext-quota-tooltip .ag-ext-zen-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-direction: column;
   gap: 6px;
 }
 
@@ -949,8 +949,120 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 4px;
+  gap: 10px;
+  min-width: 0;
   font-size: 11px;
+}
+
+#ag-ext-quota-tooltip .ag-ext-zen-cell .ag-ext-detail-k {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+#ag-ext-quota-tooltip .ag-ext-zen-cell .ag-ext-detail-v {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* Official temporary reset pills & popover summary */
+.ag-ext-wrap .ag-ext-temp-reset-dot,
+.ag-ext-temp-reset-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 14px;
+  max-width: 72px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--ag-qb-badge-bg, rgba(200, 109, 81, 0.12));
+  color: var(--ag-qb-badge-text, #A8543A);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+
+#ag-sidebar-quota-wrap[data-ag-ext-agy-host="1"] {
+  position: relative;
+}
+
+/* Reserve right-edge clearance so AGY companion pill never overlaps the 24px AGY label or quota text */
+#ag-sidebar-quota-wrap[data-ag-ext-agy-host="1"][data-ag-ext-agy-style="compact"] #ag-sidebar-quota-btn[data-style="compact"] .ag-qb-compact-text {
+  padding-right: 60px;
+}
+
+.ag-ext-agy-companion-pill {
+  position: absolute;
+  top: 50%;
+  right: 34px;
+  transform: translateY(-50%);
+  z-index: 2;
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+  pointer-events: auto;
+}
+
+/* In bar / ring card styles, place AGY pill cleanly in the card top-right header instead of over bars/rings */
+#ag-sidebar-quota-wrap[data-ag-ext-agy-host="1"]:not([data-ag-ext-agy-style="compact"]) .ag-ext-agy-companion-pill {
+  top: 6px;
+  right: 8px;
+  transform: none;
+}
+
+.ag-ext-agy-companion-pill:hover {
+  filter: brightness(0.96);
+}
+
+/* Never intercept pointer events during drag, ghost animation, or placeholder state */
+body[data-ag-ext-dragging="1"] .ag-ext-agy-companion-pill,
+#ag-ext-drag-ghost .ag-ext-agy-companion-pill,
+[data-ag-ext-dragging-placeholder="1"] .ag-ext-agy-companion-pill {
+  pointer-events: none !important;
+}
+
+#ag-ext-quota-tooltip .ag-ext-temp-reset-card {
+  border-color: var(--ag-qb-border-hover, rgba(44, 42, 41, 0.18));
+}
+
+#ag-ext-quota-tooltip .ag-ext-temp-reset-head {
+  color: var(--ag-qb-badge-text, #A8543A);
+}
+
+#ag-ext-quota-tooltip .ag-ext-temp-reset-timing {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ag-qb-text, #2C2A29);
+  font-variant-numeric: tabular-nums;
+}
+
+#ag-ext-quota-tooltip .ag-ext-temp-reset-scope {
+  font-size: 10px;
+  color: var(--ag-qb-muted, #6E6A66);
+}
+
+#ag-ext-quota-tooltip .ag-ext-temp-reset-summary {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--ag-qb-text, #2C2A29);
+}
+
+#ag-ext-quota-tooltip .ag-ext-temp-reset-source {
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--ag-qb-muted, #6E6A66);
+}
+
+#ag-ext-quota-tooltip .ag-ext-temp-reset-link {
+  align-self: flex-start;
+  font-size: 10px;
+  color: var(--ag-qb-badge-text, #A8543A);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 #ag-ext-quota-tooltip .ag-ext-tt-foot {

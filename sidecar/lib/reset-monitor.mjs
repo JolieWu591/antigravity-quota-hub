@@ -143,6 +143,164 @@ export function toGmt8MonthKey(ts) {
 }
 
 /**
+ * Format deterministic GMT+8 short labels for a future deadline.
+ *
+ * @param {number} deadlineMs
+ * @param {number} nowMs
+ * @returns {{ shortLabelZh: string, shortLabelEn: string }}
+ */
+function formatGmt8ShortLabels(deadlineMs, nowMs) {
+  const iso = new Date(deadlineMs + 8 * HOUR_MS).toISOString();
+  const hhmm = iso.slice(11, 16);
+  const deadlineKey = iso.slice(0, 10);
+  if (deadlineKey === toGmt8DateKey(nowMs)) {
+    return { shortLabelZh: `今${hhmm}`, shortLabelEn: `Today ${hhmm}` };
+  }
+  if (deadlineKey === toGmt8DateKey(nowMs + DAY_MS)) {
+    return { shortLabelZh: `明${hhmm}`, shortLabelEn: `Tmr ${hhmm}` };
+  }
+  const mmdd = `${iso.slice(5, 7)}/${iso.slice(8, 10)}`;
+  return { shortLabelZh: `${mmdd} ${hhmm}`, shortLabelEn: `${mmdd} ${hhmm}` };
+}
+
+function formatGmt8DateTime(ms) {
+  const iso = new Date(ms + 8 * HOUR_MS).toISOString();
+  return {
+    dateKey: iso.slice(0, 10),
+    mmdd: `${iso.slice(5, 7)}/${iso.slice(8, 10)}`,
+    hhmm: iso.slice(11, 16),
+  };
+}
+
+function formatGmt8WindowText(fromMs, throughMs) {
+  const end = formatGmt8DateTime(throughMs);
+  if (Number.isFinite(fromMs) && fromMs > 0 && fromMs < throughMs) {
+    const start = formatGmt8DateTime(fromMs);
+    if (start.dateKey === end.dateKey) {
+      return `北京时间 ${start.mmdd} ${start.hhmm}–${end.hhmm}`;
+    }
+    return `北京时间 ${start.mmdd} ${start.hhmm}–${end.mmdd} ${end.hhmm}`;
+  }
+  return `北京时间预计 ${end.mmdd} ${end.hhmm} 前`;
+}
+
+const KNOWN_PLAN_TIERS = ['enterprise', 'business', 'team', 'ultra', 'pro', 'plus', 'free'];
+
+/**
+ * Determine whether an event scope explicitly conflicts with a known plan tier.
+ * Unknown/empty scope or unknown planType degrades conservatively to applicable.
+ *
+ * @param {string} scope
+ * @param {string | null | undefined} audienceZh
+ * @param {string | null | undefined} planType
+ * @returns {boolean}
+ */
+export function isScopeApplicableToPlan(scope, audienceZh, planType) {
+  const rawScope = String(scope || '').trim();
+  const rawAudience = String(audienceZh || '').trim();
+  const combined = `${rawScope} ${rawAudience}`.toLowerCase();
+  if (!rawScope && !rawAudience) return true;
+  if (/(?:^|\b)(?:all|everyone|all users)(?:\b|$)|全部|所有用户|全员/i.test(combined)) {
+    return true;
+  }
+  const mentioned = KNOWN_PLAN_TIERS.filter((tier) => new RegExp(`\\b${tier}\\b`, 'i').test(combined));
+  if (mentioned.length === 0) {
+    return true;
+  }
+  const plan = String(planType || '').trim().toLowerCase();
+  if (!plan) {
+    // Without knowing user's plan, avoid treating enterprise/business/team-only notices as general resets.
+    const isOrgOnly = mentioned.every((t) => t === 'business' || t === 'enterprise' || t === 'team');
+    return !isOrgOnly;
+  }
+  return mentioned.some((tier) => new RegExp(`\\b${tier}\\b`, 'i').test(plan));
+}
+
+function resolvePairedTimingWindow(record) {
+  const sources = [
+    { from: record.schedule?.from, through: record.schedule?.through, label: record.schedule?.label },
+    { from: record.estimate?.from, through: record.estimate?.through, label: record.estimate?.label },
+    { from: null, through: record.eventAt, label: '' },
+  ];
+  for (const src of sources) {
+    const throughMs = toMs(src.through);
+    if (Number.isFinite(throughMs)) {
+      const fromMs = toMs(src.from);
+      return {
+        fromMs: Number.isFinite(fromMs) && fromMs <= throughMs ? fromMs : Number.NaN,
+        throughMs,
+        sourceLabel: typeof src.label === 'string' ? src.label.trim() : '',
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Pick the soonest unexpired pending official temporary reset among events.
+ *
+ * @param {unknown} events
+ * @param {number} [nowMs]
+ * @param {{ planType?: string | null }} [options]
+ * @returns {Record<string, any> | null}
+ */
+export function selectUpcomingDirectReset(events, nowMs = Date.now(), options = {}) {
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const planType = typeof options?.planType === 'string' ? options.planType : null;
+  if (!Array.isArray(events)) {
+    return null;
+  }
+
+  let best = null;
+  let bestWindow = null;
+  for (const event of events) {
+    if (!event || typeof event !== 'object') continue;
+    const record = /** @type {Record<string, any>} */ (event);
+    if (record.dismissed === true) continue;
+    if (record.type !== 'direct_reset') continue;
+    if (record.status !== 'announced') continue;
+    if (record.confirmed === true) continue;
+    if (record.presentationStatus === 'confirmed' || record.presentationStatus === 'likely_completed') continue;
+    if (!isScopeApplicableToPlan(record.scope, record.presentation?.audienceZh, planType)) continue;
+
+    const win = resolvePairedTimingWindow(record);
+    if (!win || win.throughMs <= now) continue;
+    if (!bestWindow || win.throughMs < bestWindow.throughMs) {
+      bestWindow = win;
+      best = record;
+    }
+  }
+
+  if (!best || !bestWindow) {
+    return null;
+  }
+
+  const bestDeadlineMs = bestWindow.throughMs;
+  const labels = formatGmt8ShortLabels(bestDeadlineMs, now);
+  const structuredTiming = formatGmt8WindowText(bestWindow.fromMs, bestDeadlineMs);
+  return {
+    id: best.id,
+    platform: typeof best.platform === 'string' ? best.platform : '',
+    type: 'direct_reset',
+    status: 'announced',
+    scope: best.scope || '',
+    audienceZh: best.presentation?.audienceZh || null,
+    productsZh: best.presentation?.productsZh || null,
+    title: best.title || best.summaryZh || '',
+    summaryZh: best.summaryZh || best.title || '',
+    sourceText: best.sourceText || '',
+    sourceUrl: best.sourceUrl || null,
+    timingText: best.timingText || bestWindow.sourceLabel || structuredTiming,
+    deadlineAt: new Date(bestDeadlineMs).toISOString(),
+    windowFromAt: Number.isFinite(bestWindow.fromMs) ? new Date(bestWindow.fromMs).toISOString() : null,
+    windowThroughAt: new Date(bestDeadlineMs).toISOString(),
+    shortLabelZh: labels.shortLabelZh,
+    shortLabelEn: labels.shortLabelEn,
+    hoursUntil: Math.max(0, Math.round(((bestDeadlineMs - now) / HOUR_MS) * 10) / 10),
+  };
+}
+
+/**
  * Remove scraped X chrome/footer noise from source text.
  *
  * @param {unknown} text
@@ -1872,10 +2030,32 @@ export function createResetMonitor({
     };
   }
 
+  /**
+   * Read upcoming official temporary resets from local state only (non-blocking, never network).
+   *
+   * @param {{ nowMs?: number, planTypes?: { gpt?: string | null, agy?: string | null } }} [options]
+   * @returns {{ gpt: Record<string, any> | null, agy: Record<string, any> | null }}
+   */
+  function getUpcomingDirectResets({ nowMs, planTypes } = {}) {
+    const now = Number.isFinite(nowMs) ? nowMs : Number(nowFn());
+    try {
+      refreshStateFromDisk();
+    } catch {
+      // Non-blocking fallback to in-memory state if disk read races or fails.
+    }
+    const codexEvents = state.platforms.codex.events.slice();
+    const agyEvents = state.platforms.antigravity.events.slice();
+    return {
+      gpt: selectUpcomingDirectReset(codexEvents, now, { planType: planTypes?.gpt ?? null }),
+      agy: selectUpcomingDirectReset(agyEvents, now, { planType: planTypes?.agy ?? null }),
+    };
+  }
+
   return {
     filePath,
     observeCodexSnapshot,
     setLocalEventDismissed,
     getSnapshot,
+    getUpcomingDirectResets,
   };
 }

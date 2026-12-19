@@ -10,6 +10,7 @@ import {
   createResetMonitor,
   normalizeResetPlatform,
   sanitizeSourceText,
+  selectUpcomingDirectReset,
   toGmt8DateKey,
   toGmt8MonthKey,
 } from '../sidecar/lib/reset-monitor.mjs';
@@ -1682,4 +1683,304 @@ test('persist failure preserves freshly synced remote events and cross-instance 
     fs.renameSync = origRenameSync;
     void mon;
   }
+});
+
+function pendingResetEvent(overrides = {}) {
+  const baseAt = iso(NOW);
+  return {
+    id: 'pending-1',
+    platform: 'codex',
+    type: 'direct_reset',
+    status: 'announced',
+    title: '今晚临时重置',
+    scope: '所有付费用户',
+    createdAt: baseAt,
+    updatedAt: baseAt,
+    presentation: { status: 'announced', audienceZh: '所有付费用户', productsZh: 'Codex' },
+    schedule: { through: iso(NOW + 2 * HOUR), label: '今晚 20:00' },
+    posts: [
+      {
+        id: 'p1',
+        author: 'thsottiaux',
+        publishedAt: baseAt,
+        text: '今晚临时重置。',
+        url: 'https://x.com/thsottiaux/status/900',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function seedResetMonitorState(filePath, { codex = [], antigravity = [] } = {}) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(
+    filePath,
+    JSON.stringify(
+      {
+        version: 2,
+        platforms: {
+          codex: { events: codex },
+          antigravity: { events: antigravity },
+        },
+        codexBaseline: { '5h': null, '7d': null },
+        localEvents: [],
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+}
+
+test('selectUpcomingDirectReset filters announced direct_reset only, picks soonest, and formats GMT+8 short labels', () => {
+  const soon = selectUpcomingDirectReset(
+    [
+      pendingResetEvent({ id: 'later', schedule: { through: iso(NOW + 3 * DAY), label: 'later' } }),
+      pendingResetEvent({ id: 'soon', schedule: { through: iso(NOW + 2 * HOUR), label: '今晚 20:00' } }),
+      pendingResetEvent({ id: 'credit', type: 'reset_credit', schedule: { through: iso(NOW + HOUR) } }),
+      pendingResetEvent({
+        id: 'confirmed',
+        status: 'confirmed',
+        confirmed: true,
+        presentation: { status: 'confirmed' },
+        schedule: { through: iso(NOW + HOUR) },
+      }),
+      pendingResetEvent({ id: 'dismissed', dismissed: true, schedule: { through: iso(NOW + HOUR) } }),
+      pendingResetEvent({ id: 'expired', schedule: { through: iso(NOW - HOUR) } }),
+      null,
+    ],
+    NOW,
+  );
+  assert.equal(soon.id, 'soon');
+  assert.equal(soon.type, 'direct_reset');
+  assert.equal(soon.status, 'announced');
+  assert.equal(soon.shortLabelZh, '今16:00');
+  assert.equal(soon.shortLabelEn, 'Today 16:00');
+  assert.equal(soon.deadlineAt, iso(NOW + 2 * HOUR));
+  assert.equal(soon.windowThroughAt, iso(NOW + 2 * HOUR));
+  assert.equal(soon.hoursUntil, 2);
+
+  const tomorrow = selectUpcomingDirectReset(
+    [pendingResetEvent({ id: 'tomorrow', schedule: { through: iso(NOW + DAY), label: '明天' } })],
+    NOW,
+  );
+  assert.equal(tomorrow.shortLabelZh, '明14:00');
+  assert.equal(tomorrow.shortLabelEn, 'Tmr 14:00');
+
+  const later = selectUpcomingDirectReset(
+    [pendingResetEvent({ id: 'later', schedule: { through: iso(NOW + 3 * DAY), label: 'later' } })],
+    NOW,
+  );
+  assert.equal(later.shortLabelZh, '12/19 14:00');
+  assert.equal(later.shortLabelEn, '12/19 14:00');
+
+  const fromEstimate = selectUpcomingDirectReset(
+    [
+      pendingResetEvent({
+        id: 'estimate',
+        schedule: null,
+        estimate: { from: iso(NOW + HOUR), through: iso(NOW + 3 * HOUR), label: '约3小时后' },
+      }),
+    ],
+    NOW,
+  );
+  assert.equal(fromEstimate.id, 'estimate');
+  assert.equal(fromEstimate.deadlineAt, iso(NOW + 3 * HOUR));
+  assert.equal(fromEstimate.windowFromAt, iso(NOW + HOUR));
+  assert.equal(fromEstimate.timingText, '约3小时后');
+
+  const fromEventAt = selectUpcomingDirectReset(
+    [
+      pendingResetEvent({
+        id: 'eventat',
+        schedule: null,
+        estimate: null,
+        eventAt: iso(NOW + 4 * HOUR),
+        createdAt: iso(NOW + 4 * HOUR),
+        updatedAt: iso(NOW + 4 * HOUR),
+      }),
+    ],
+    NOW,
+  );
+  assert.equal(fromEventAt.id, 'eventat');
+  assert.equal(fromEventAt.deadlineAt, iso(NOW + 4 * HOUR));
+
+  assert.equal(selectUpcomingDirectReset([pendingResetEvent({ id: 'old' })], NOW + 10 * DAY), null);
+  assert.equal(selectUpcomingDirectReset(null, NOW), null);
+});
+
+test('getUpcomingDirectResets reads local state only without network calls and excludes non-direct/non-announced events', () => {
+  const filePath = monitorPath();
+  seedResetMonitorState(filePath, {
+    codex: [
+      pendingResetEvent({
+        id: 'gpt-pending',
+        platform: 'codex',
+        schedule: { from: iso(NOW + HOUR), through: iso(NOW + 2 * HOUR), label: '今晚 20:00' },
+      }),
+      pendingResetEvent({
+        id: 'gpt-credit',
+        platform: 'codex',
+        type: 'reset_credit',
+        schedule: { through: iso(NOW + HOUR) },
+      }),
+      pendingResetEvent({
+        id: 'gpt-dismissed',
+        platform: 'codex',
+        dismissed: true,
+        schedule: { through: iso(NOW + HOUR) },
+      }),
+      pendingResetEvent({
+        id: 'gpt-confirmed',
+        platform: 'codex',
+        status: 'confirmed',
+        confirmed: true,
+        presentation: { status: 'confirmed' },
+        schedule: { through: iso(NOW + HOUR) },
+      }),
+      pendingResetEvent({
+        id: 'gpt-expired',
+        platform: 'codex',
+        schedule: { through: iso(NOW - HOUR) },
+      }),
+    ],
+    antigravity: [
+      pendingResetEvent({
+        id: 'agy-confirmed',
+        platform: 'antigravity',
+        status: 'confirmed',
+        confirmed: true,
+        presentation: { status: 'confirmed' },
+        schedule: { through: iso(NOW + HOUR) },
+      }),
+      pendingResetEvent({
+        id: 'agy-pending',
+        platform: 'antigravity',
+        title: 'AGY 临时重置',
+        schedule: { through: iso(NOW + DAY), label: '明天' },
+      }),
+    ],
+  });
+
+  let fetchCalls = 0;
+  const monitor = createResetMonitor({
+    filePath,
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      throw new Error('network should not be called');
+    },
+    nowFn: () => NOW,
+  });
+
+  const out = monitor.getUpcomingDirectResets({ nowMs: NOW });
+  assert.equal(fetchCalls, 0);
+  assert.equal(out.gpt.id, 'gpt-pending');
+  assert.equal(out.gpt.platform, 'codex');
+  assert.equal(out.gpt.type, 'direct_reset');
+  assert.equal(out.gpt.status, 'announced');
+  assert.equal(out.gpt.scope, '所有付费用户');
+  assert.equal(out.gpt.audienceZh, '所有付费用户');
+  assert.equal(out.gpt.productsZh, 'Codex');
+  assert.equal(out.gpt.title, '今晚临时重置');
+  assert.equal(out.gpt.summaryZh, '今晚临时重置');
+  assert.equal(out.gpt.sourceUrl, 'https://x.com/thsottiaux/status/900');
+  assert.equal(out.gpt.timingText, '今晚 20:00');
+  assert.equal(out.gpt.deadlineAt, iso(NOW + 2 * HOUR));
+  assert.equal(out.gpt.windowFromAt, iso(NOW + HOUR));
+  assert.equal(out.gpt.windowThroughAt, iso(NOW + 2 * HOUR));
+  assert.equal(out.gpt.shortLabelZh, '今16:00');
+  assert.equal(out.gpt.shortLabelEn, 'Today 16:00');
+  assert.equal(out.gpt.hoursUntil, 2);
+
+  assert.equal(out.agy.id, 'agy-pending');
+  assert.equal(out.agy.platform, 'antigravity');
+  assert.equal(out.agy.shortLabelZh, '明14:00');
+  assert.equal(out.agy.shortLabelEn, 'Tmr 14:00');
+
+  const expired = monitor.getUpcomingDirectResets({ nowMs: NOW + 10 * DAY });
+  assert.equal(expired.gpt, null);
+  assert.equal(expired.agy, null);
+  assert.equal(fetchCalls, 0);
+});
+
+test('selectUpcomingDirectReset excludes likely_completed, filters mismatched scope, pairs timing window and reads lock-free', () => {
+  const events = [
+    {
+      id: 'likely-done',
+      platform: 'codex',
+      type: 'direct_reset',
+      status: 'announced',
+      presentationStatus: 'likely_completed',
+      confirmed: false,
+      dismissed: false,
+      scope: '',
+      eventAt: iso(NOW + HOUR),
+    },
+    {
+      id: 'business-only',
+      platform: 'codex',
+      type: 'direct_reset',
+      status: 'announced',
+      presentationStatus: 'announced',
+      confirmed: false,
+      dismissed: false,
+      scope: 'Business',
+      eventAt: iso(NOW + 2 * HOUR),
+    },
+    {
+      id: 'all-users-paired',
+      platform: 'codex',
+      type: 'direct_reset',
+      status: 'announced',
+      presentationStatus: 'announced',
+      confirmed: false,
+      dismissed: false,
+      scope: '',
+      timingText: '',
+      schedule: { from: iso(NOW + 4 * HOUR), through: iso(NOW + 6 * HOUR) },
+      estimate: { from: iso(NOW + HOUR), through: iso(NOW + 3 * HOUR) },
+    },
+  ];
+
+  // For a Plus user, likely_completed and Business-only are excluded; schedule from/through stay paired.
+  const plusMatch = selectUpcomingDirectReset(events, NOW, { planType: 'plus' });
+  assert.equal(plusMatch.id, 'all-users-paired');
+  assert.equal(plusMatch.windowFromAt, iso(NOW + 4 * HOUR));
+  assert.equal(plusMatch.windowThroughAt, iso(NOW + 6 * HOUR));
+  assert.match(plusMatch.timingText, /^北京时间 /);
+
+  // For a Business user, the earlier Business-only announcement matches.
+  const bizMatch = selectUpcomingDirectReset(events, NOW, { planType: 'business' });
+  assert.equal(bizMatch.id, 'business-only');
+
+  // Lock-free read still serves in-memory state even if a fresh lock file exists on disk.
+  const filePath = monitorPath();
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(
+    filePath,
+    JSON.stringify({
+      version: 2,
+      platforms: {
+        codex: { events: [events[2]], activities: [], monitor: null, outage: null },
+        antigravity: { events: [], activities: [], monitor: null, outage: null },
+      },
+      codexBaseline: { '5h': null, '7d': null },
+      localEvents: [],
+    }),
+    'utf8',
+  );
+  const monitor = createResetMonitor({
+    filePath,
+    fetchImpl: async () => {
+      throw new Error('should not fetch');
+    },
+    nowFn: () => NOW,
+  });
+  // Seed a fresh lock file to simulate contention; getUpcomingDirectResets must not block or throw.
+  fs.writeFileSync(`${filePath}.lock`, 'busy', 'utf8');
+  const start = Date.now();
+  const out = monitor.getUpcomingDirectResets({ nowMs: NOW, planTypes: { gpt: 'plus' } });
+  const elapsed = Date.now() - start;
+  assert.equal(out.gpt?.id, 'all-users-paired');
+  assert.ok(elapsed < 150, `lock-free read should not busy-wait (took ${elapsed}ms)`);
 });

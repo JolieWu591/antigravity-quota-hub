@@ -18,6 +18,7 @@
   const OPC_WRAP_ID = 'ag-ext-quota-opc';
   const AGY_WRAP_ID = 'ag-sidebar-quota-wrap';
   const TOOLTIP_ID = 'ag-ext-quota-tooltip';
+  const AGY_TEMP_RESET_PILL_ID = 'ag-ext-agy-temp-reset-pill';
   const UPSTREAM_PREFS_KEY = 'ag-local-ui-quota-prefs-v1';
   const UPSTREAM_COOKIE_KEY = 'ag_local_qb_prefs';
   const ORDER_STORAGE_KEY = 'ag-ext-quota-order-v1';
@@ -43,7 +44,7 @@
   let coldBootRetryIdx = 0;
   let tooltipOpen = false;
   let tooltipPinned = false;
-  let tooltipProvider = 'gpt'; // 'gpt' | 'opc'
+  let tooltipProvider = 'gpt'; // 'gpt' | 'opc' | 'agy'
   let tooltipAnchorEl = null;
   let addFormOpen = false;
   let addFormError = '';
@@ -211,7 +212,9 @@
         ...next.opc,
         ok: Boolean(goOk || zenOk),
         go: goOk ? next.opc.go : { ok: false, error: next.opc.go?.liveError || next.opc.go?.error || 'expired' },
-        zen: zenOk ? next.opc.zen : { ok: false, dailyRequests: null, weeklyRequests: null, monthlyRequests: null, todayTokens: null },
+        zen: zenOk
+          ? next.opc.zen
+          : { ok: false, dailyRequests: null, weeklyRequests: null, monthlyRequests: null, todaySteps: null, todayTokens: null },
       };
       if (!goOk) {
         next.opc.rem5h = null;
@@ -220,7 +223,7 @@
         next.opc.reset7dAt = null;
       }
     }
-    return next.gpt?.ok || next.opc?.ok ? next : null;
+    return next.gpt?.ok || next.opc?.ok || hasLiveUpcomingResets(next.upcomingResets, nowMs) ? next : null;
   }
 
   function readCachedQuota() {
@@ -489,6 +492,232 @@
     return { active, count: active.length, worstUrgency };
   }
 
+  function isLiveUpcomingResetItem(item, nowMs) {
+    if (!item || typeof item !== 'object') return false;
+    if (item.type !== 'direct_reset' || item.status !== 'announced') return false;
+    const deadlineMs = Date.parse(item.deadlineAt);
+    return Number.isFinite(deadlineMs) && deadlineMs > nowMs;
+  }
+
+  function hasLiveUpcomingResets(upcomingResets, nowMs) {
+    if (!upcomingResets || typeof upcomingResets !== 'object') return false;
+    return isLiveUpcomingResetItem(upcomingResets.gpt, nowMs) || isLiveUpcomingResetItem(upcomingResets.agy, nowMs);
+  }
+
+  function getLiveUpcomingReset(provider, nowMs) {
+    const item = quotaData?.upcomingResets?.[provider];
+    return isLiveUpcomingResetItem(item, nowMs) ? item : null;
+  }
+
+  function isSafeTempResetSourceUrl(url) {
+    const value = String(url || '').trim();
+    return (
+      value.startsWith('https://x.com/') ||
+      value.startsWith('https://twitter.com/') ||
+      value.startsWith('https://aihot.news/')
+    );
+  }
+
+  function formatGmt8LiveShortLabel(deadlineAt, nowMs, isZh) {
+    const deadlineMs = Date.parse(deadlineAt);
+    if (!Number.isFinite(deadlineMs)) return '';
+    const HOUR_MS = 3600 * 1000;
+    const DAY_MS = 24 * HOUR_MS;
+    const dIso = new Date(deadlineMs + 8 * HOUR_MS).toISOString();
+    const dKey = dIso.slice(0, 10);
+    const hhmm = dIso.slice(11, 16);
+    const todayKey = new Date(nowMs + 8 * HOUR_MS).toISOString().slice(0, 10);
+    const tmrKey = new Date(nowMs + DAY_MS + 8 * HOUR_MS).toISOString().slice(0, 10);
+    if (dKey === todayKey) return isZh ? `今${hhmm}` : `Today ${hhmm}`;
+    if (dKey === tmrKey) return isZh ? `明${hhmm}` : `Tmr ${hhmm}`;
+    const mmdd = `${dIso.slice(5, 7)}/${dIso.slice(8, 10)}`;
+    return `${mmdd} ${hhmm}`;
+  }
+
+  function formatGmt8StructuredWindow(item, isZh) {
+    const HOUR_MS = 3600 * 1000;
+    const throughMs = Date.parse(item.windowThroughAt || item.deadlineAt);
+    if (!Number.isFinite(throughMs)) return '';
+    const endIso = new Date(throughMs + 8 * HOUR_MS).toISOString();
+    const endKey = endIso.slice(0, 10);
+    const endMmdd = `${endIso.slice(5, 7)}/${endIso.slice(8, 10)}`;
+    const endHhmm = endIso.slice(11, 16);
+    const fromMs = Date.parse(item.windowFromAt);
+    if (Number.isFinite(fromMs) && fromMs < throughMs) {
+      const startIso = new Date(fromMs + 8 * HOUR_MS).toISOString();
+      const startKey = startIso.slice(0, 10);
+      const startMmdd = `${startIso.slice(5, 7)}/${startIso.slice(8, 10)}`;
+      const startHhmm = startIso.slice(11, 16);
+      if (startKey === endKey) {
+        return isZh ? `北京时间 ${startMmdd} ${startHhmm}–${endHhmm}` : `GMT+8 ${startMmdd} ${startHhmm}–${endHhmm}`;
+      }
+      return isZh
+        ? `北京时间 ${startMmdd} ${startHhmm}–${endMmdd} ${endHhmm}`
+        : `GMT+8 ${startMmdd} ${startHhmm}–${endMmdd} ${endHhmm}`;
+    }
+    return isZh ? `北京时间预计 ${endMmdd} ${endHhmm} 前` : `Expected by ${endMmdd} ${endHhmm} GMT+8`;
+  }
+
+  function tempResetShortLabel(item, isZh, nowMs = Date.now()) {
+    const live = formatGmt8LiveShortLabel(item.deadlineAt, nowMs, isZh);
+    if (live) return live;
+    return isZh ? String(item.shortLabelZh || '') : String(item.shortLabelEn || item.shortLabelZh || '');
+  }
+
+  function tempResetTimingText(item, isZh, nowMs = Date.now()) {
+    return String(item.timingText || formatGmt8StructuredWindow(item, isZh) || tempResetShortLabel(item, isZh, nowMs) || '');
+  }
+
+  function tempResetSummaryText(item) {
+    return String(item.summaryZh || item.title || '');
+  }
+
+  function buildTempResetPill(item, isZh, platform, nowMs = Date.now()) {
+    const pill = document.createElement('span');
+    pill.className = 'ag-ext-temp-reset-dot';
+    pill.setAttribute('data-ag-ext-temp-reset', platform);
+    pill.textContent = `⚡${tempResetShortLabel(item, isZh, nowMs)}`;
+    const timing = tempResetTimingText(item, isZh, nowMs);
+    const summary = tempResetSummaryText(item);
+    pill.title = [timing, summary].filter(Boolean).join(' · ');
+    return pill;
+  }
+
+  function buildTempResetCard(item, isZh, titleText, cardAttr, nowMs = Date.now()) {
+    const card = document.createElement('div');
+    card.className = 'ag-ext-pool-card ag-ext-temp-reset-card';
+    card.setAttribute('data-ag-ext-temp-reset-card', cardAttr || item.platform || '');
+
+    const head = document.createElement('div');
+    head.className = 'ag-ext-pool-head ag-ext-temp-reset-head';
+    head.textContent = titleText;
+    card.appendChild(head);
+
+    const timing = tempResetTimingText(item, isZh, nowMs);
+    if (timing) {
+      const el = document.createElement('div');
+      el.className = 'ag-ext-temp-reset-timing';
+      el.textContent = timing;
+      card.appendChild(el);
+    }
+
+    const scopeLabel = String(item.audienceZh || item.scope || '').trim();
+    if (scopeLabel) {
+      const el = document.createElement('div');
+      el.className = 'ag-ext-temp-reset-scope';
+      el.textContent = isZh ? `适用范围：${scopeLabel}` : `Scope: ${scopeLabel}`;
+      card.appendChild(el);
+    }
+
+    const summary = tempResetSummaryText(item);
+    if (summary) {
+      const el = document.createElement('div');
+      el.className = 'ag-ext-temp-reset-summary';
+      el.textContent = summary;
+      card.appendChild(el);
+    }
+
+    const sourceText = String(item.sourceText || '').trim();
+    if (sourceText && sourceText !== summary) {
+      const el = document.createElement('div');
+      el.className = 'ag-ext-temp-reset-source';
+      el.textContent = sourceText;
+      card.appendChild(el);
+    }
+
+    if (isSafeTempResetSourceUrl(item.sourceUrl)) {
+      const link = document.createElement('a');
+      link.className = 'ag-ext-temp-reset-link';
+      link.href = String(item.sourceUrl).trim();
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = isZh ? '查看来源 ↗' : 'View source ↗';
+      card.appendChild(link);
+    }
+
+    return card;
+  }
+
+  function renderAgyTempResetPopoverBody(poolList, isZh, nowMs) {
+    const upcoming = getLiveUpcomingReset('agy', nowMs);
+    if (!upcoming) {
+      const emptyCard = document.createElement('div');
+      emptyCard.className = 'ag-ext-pool-card ag-ext-temp-reset-card';
+      const empty = document.createElement('div');
+      empty.className = 'ag-ext-pool-sub';
+      empty.textContent = isZh ? '暂无 AGY 官方临时重置预告' : 'No upcoming AGY official reset';
+      emptyCard.appendChild(empty);
+      poolList.appendChild(emptyCard);
+      return;
+    }
+    poolList.appendChild(
+      buildTempResetCard(
+        upcoming,
+        isZh,
+        isZh ? 'AGY 官方临时重置预告' : 'AGY Upcoming Official Reset',
+        'agy',
+        nowMs,
+      ),
+    );
+  }
+
+  function syncAgyTempResetPill(isZh, nowMs, stylePref = 'compact') {
+    const agyWrap = document.getElementById(AGY_WRAP_ID);
+    const upcoming = !sidebarCompact ? getLiveUpcomingReset('agy', nowMs) : null;
+    let pill = document.getElementById(AGY_TEMP_RESET_PILL_ID);
+    if (!agyWrap || !upcoming) {
+      pill?.remove();
+      if (agyWrap) {
+        agyWrap.removeAttribute('data-ag-ext-agy-host');
+        agyWrap.removeAttribute('data-ag-ext-agy-style');
+      }
+      if (tooltipOpen && tooltipProvider === 'agy') {
+        closeTooltip();
+      }
+      return;
+    }
+
+    if (!pill) {
+      pill = document.createElement('button');
+      pill.type = 'button';
+      pill.id = AGY_TEMP_RESET_PILL_ID;
+      pill.className = 'ag-ext-temp-reset-dot ag-ext-agy-companion-pill';
+      pill.setAttribute('data-ag-ext-quota-ui', '1');
+      pill.setAttribute('data-ag-ext-temp-reset', 'agy');
+      pill.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+      });
+      pill.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const live = getLiveUpcomingReset('agy', Date.now());
+        if (!live) {
+          syncAgyTempResetPill(isZhLang(), Date.now(), readUpstreamPrefs().style);
+          return;
+        }
+        dismissAgyTooltip();
+        tooltipProvider = 'agy';
+        tooltipAnchorEl = pill;
+        cancelHoverClose();
+        tooltipOpen = true;
+        tooltipPinned = true;
+        renderTooltip();
+        positionTooltip(pill);
+      });
+    }
+    if (pill.parentElement !== agyWrap) {
+      agyWrap.appendChild(pill);
+    }
+    agyWrap.setAttribute('data-ag-ext-agy-host', '1');
+    agyWrap.setAttribute('data-ag-ext-agy-style', stylePref);
+    const label = `⚡${tempResetShortLabel(upcoming, isZh, nowMs)}`;
+    if (pill.textContent !== label) pill.textContent = label;
+    const timing = tempResetTimingText(upcoming, isZh, nowMs);
+    const summary = tempResetSummaryText(upcoming);
+    pill.title = [timing, summary].filter(Boolean).join(' · ');
+  }
+
   function getProviderData(provider) {
     if (provider === 'gpt') {
       const g = quotaData?.gpt || {};
@@ -558,12 +787,14 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       if (json && json.ok) {
-        const hasUsefulData = Boolean(json.gpt?.ok || json.opc?.ok);
-        const freshPrev = sanitizeQuotaCacheAge(quotaData);
-        const hadCachedUseful = Boolean(freshPrev && (freshPrev.gpt?.ok || freshPrev.opc?.ok));
-        if (hasUsefulData || !hadCachedUseful) {
+        const nowMs = Date.now();
+        const hasQuotaData = Boolean(json.gpt?.ok || json.opc?.ok);
+        const hasUpcomingData = hasLiveUpcomingResets(json.upcomingResets, nowMs);
+        const freshPrev = sanitizeQuotaCacheAge(quotaData, nowMs);
+        const hadCachedQuota = Boolean(freshPrev && (freshPrev.gpt?.ok || freshPrev.opc?.ok));
+        if (hasQuotaData || !hadCachedQuota) {
           quotaData = json;
-          if (hasUsefulData) {
+          if (hasQuotaData || hasUpcomingData) {
             writeCachedQuota(json);
           } else {
             try { window.localStorage.removeItem(CACHE_STORAGE_KEY); } catch (e) {}
@@ -572,7 +803,11 @@
           quotaData = {
             ...freshPrev,
             ...(Array.isArray(json.resetCards) ? { resetCards: json.resetCards } : {}),
+            ...(json.upcomingResets && typeof json.upcomingResets === 'object'
+              ? { upcomingResets: json.upcomingResets }
+              : {}),
           };
+          writeCachedQuota(quotaData);
         }
         lastSuccessFetchMs = Date.now();
         consecutiveBridgeFailures = 0;
@@ -1292,6 +1527,8 @@
     else btn.removeAttribute('data-loading');
 
     const rcSummary = data.provider === 'gpt' ? getActiveCardsSummary() : null;
+    const upcomingTempReset =
+      data.provider === 'gpt' ? getLiveUpcomingReset('gpt', nowMs) : null;
     const aria = `${data.code} · 5h ${formatCompactPct(data.rem5h)} · 7d ${formatCompactPct(data.rem7d)}`;
     btn.setAttribute('aria-label', aria);
     if (sidebarCompact) btn.setAttribute('title', aria);
@@ -1352,6 +1589,9 @@
 
       const tag = document.createElement('span');
       tag.className = 'ag-ext-provider-tag';
+      if (upcomingTempReset) {
+        tag.appendChild(buildTempResetPill(upcomingTempReset, isZh, 'gpt', nowMs));
+      }
       if (rcSummary && rcSummary.count > 0) {
         const dot = document.createElement('span');
         dot.className = 'ag-ext-rc-mini-dot';
@@ -1377,6 +1617,9 @@
     const nameEl = document.createElement('span');
     nameEl.textContent = data.code;
     cardHead.appendChild(nameEl);
+    if (upcomingTempReset) {
+      cardHead.appendChild(buildTempResetPill(upcomingTempReset, isZh, 'gpt', nowMs));
+    }
     if (rcSummary && rcSummary.count > 0) {
       const dot = document.createElement('span');
       dot.className = 'ag-ext-rc-mini-dot';
@@ -1489,6 +1732,7 @@
     const nowMs = Date.now();
     renderOneSidebarRow(refs.gpt, getProviderData('gpt'), prefs, isZh, nowMs);
     renderOneSidebarRow(refs.opc, getProviderData('opc'), prefs, isZh, nowMs);
+    syncAgyTempResetPill(isZh, nowMs, prefs.style);
   }
 
   function buildDetailBarRow(label, remPct, resetIso, isZh, nowMs) {
@@ -1555,6 +1799,18 @@
   }
 
   function renderGptPopoverBody(poolList, isZh, nowMs) {
+    const upcomingTempReset = getLiveUpcomingReset('gpt', nowMs);
+    if (upcomingTempReset) {
+      poolList.appendChild(
+        buildTempResetCard(
+          upcomingTempReset,
+          isZh,
+          isZh ? '⚡ 官方临时重置预告' : '⚡ Upcoming Official Reset',
+          'gpt',
+        ),
+      );
+    }
+
     const g = quotaData?.gpt || {};
     const quotaCard = document.createElement('div');
     quotaCard.className = 'ag-ext-pool-card';
@@ -1891,9 +2147,7 @@
     const grid = document.createElement('div');
     grid.className = 'ag-ext-zen-grid';
     [
-      { k: isZh ? '今日请求' : 'Daily Req', v: zen.dailyRequests ?? '—' },
-      { k: isZh ? '本周请求' : 'Weekly Req', v: zen.weeklyRequests ?? '—' },
-      { k: isZh ? '本月请求' : 'Monthly Req', v: zen.monthlyRequests ?? '—' },
+      { k: isZh ? '今日 Steps' : 'Today Steps', v: typeof zen.todaySteps === 'number' ? zen.todaySteps.toLocaleString() : '—' },
       { k: isZh ? '今日 Tokens' : 'Today Tokens', v: typeof zen.todayTokens === 'number' ? zen.todayTokens.toLocaleString() : '—' }
     ].forEach((cell) => {
       const el = document.createElement('div');
@@ -1951,7 +2205,9 @@
     titleEl.textContent =
       tooltipProvider === 'gpt'
         ? isZh ? 'GPT 配额' : 'GPT Quotas'
-        : isZh ? 'OPC 配额' : 'OPC Quotas';
+        : tooltipProvider === 'agy'
+          ? isZh ? 'AGY 配额' : 'AGY Quotas'
+          : isZh ? 'OPC 配额' : 'OPC Quotas';
     titleWrap.appendChild(titleEl);
 
     const badge = document.createElement('span');
@@ -1959,6 +2215,8 @@
     if (tooltipProvider === 'gpt') {
       const plan = String(quotaData?.gpt?.planType || 'Plus');
       badge.textContent = plan.charAt(0).toUpperCase() + plan.slice(1).toLowerCase();
+    } else if (tooltipProvider === 'agy') {
+      badge.textContent = 'AGY';
     } else {
       badge.textContent = 'Go';
     }
@@ -1992,6 +2250,7 @@
     const poolList = document.createElement('div');
     poolList.className = 'ag-ext-pool-list';
     if (tooltipProvider === 'gpt') renderGptPopoverBody(poolList, isZh, nowMs);
+    else if (tooltipProvider === 'agy') renderAgyTempResetPopoverBody(poolList, isZh, nowMs);
     else renderOpcPopoverBody(poolList, isZh, nowMs);
     tt.appendChild(poolList);
 
@@ -2021,7 +2280,15 @@
     const tt = document.getElementById(TOOLTIP_ID);
     const gWrap = document.getElementById(GPT_WRAP_ID);
     const oWrap = document.getElementById(OPC_WRAP_ID);
-    if ((tt && tt.contains(t)) || (gWrap && gWrap.contains(t)) || (oWrap && oWrap.contains(t))) return;
+    const agyPill = document.getElementById(AGY_TEMP_RESET_PILL_ID);
+    if (
+      (tt && tt.contains(t)) ||
+      (gWrap && gWrap.contains(t)) ||
+      (oWrap && oWrap.contains(t)) ||
+      (agyPill && agyPill.contains(t))
+    ) {
+      return;
+    }
     closeTooltip();
   }
 
@@ -2072,6 +2339,9 @@
     document.body?.removeAttribute('data-ag-ext-agy-hover-wait');
     document.getElementById(GHOST_ID)?.remove();
     document.querySelectorAll('[data-ag-ext-dragging-placeholder]').forEach((el) => el.removeAttribute('data-ag-ext-dragging-placeholder'));
+    document.getElementById(AGY_TEMP_RESET_PILL_ID)?.remove();
+    document.getElementById(AGY_WRAP_ID)?.removeAttribute('data-ag-ext-agy-host');
+    document.getElementById(AGY_WRAP_ID)?.removeAttribute('data-ag-ext-agy-style');
     document.getElementById(GPT_WRAP_ID)?.remove();
     document.getElementById(OPC_WRAP_ID)?.remove();
     document.getElementById(TOOLTIP_ID)?.remove();
@@ -2120,7 +2390,12 @@
     const agyTooltipOpen = document.getElementById('ag-quota-tooltip')?.getAttribute('data-open') === '1';
     if (agyTooltipOpen && tooltipOpen) closeTooltip();
 
-    const sig = `${up.style}|${up.click}|${up.reset5h}|${up.upstreamSkin}|${up.cardFade}|${lang}`;
+    const nowMs = Date.now();
+    const isZh = lang === 'zh-CN';
+    const gptUp = getLiveUpcomingReset('gpt', nowMs);
+    const agyUp = getLiveUpcomingReset('agy', nowMs);
+    const upSig = `${gptUp ? `${gptUp.id}:${tempResetShortLabel(gptUp, isZh, nowMs)}` : ''}|${agyUp ? `${agyUp.id}:${tempResetShortLabel(agyUp, isZh, nowMs)}` : ''}`;
+    const sig = `${up.style}|${up.click}|${up.reset5h}|${up.upstreamSkin}|${up.cardFade}|${lang}|${upSig}`;
     if (
       sig !== lastStateSig ||
       !gWrap ||

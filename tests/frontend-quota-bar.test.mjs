@@ -8,11 +8,12 @@ import vm from 'node:vm';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const BAR_JS_PATH = path.join(REPO_ROOT, 'frontend', 'external-quota-bar.js');
+const BAR_CSS_PATH = path.join(REPO_ROOT, 'frontend', 'external-quota-bar.css');
 
 class MockNode {}
 class MockElement extends MockNode {}
 
-function createMockDom() {
+function createMockDom({ withAgyWrap = false } = {}) {
   const byId = new Map();
   const storage = new Map();
   const docListeners = new Map();
@@ -219,6 +220,17 @@ function createMockDom() {
   const settingsBtn = createEl('button');
   settingsBtn.setAttribute('data-testid', 'settings-button');
   sidebarParent.appendChild(settingsBtn);
+  let agyWrap = null;
+  if (withAgyWrap) {
+    agyWrap = createEl('div');
+    agyWrap.id = 'ag-sidebar-quota-wrap';
+    agyWrap.setAttribute('data-ag-ext-test-third-party', '1');
+    const agyInner = createEl('div');
+    agyInner.setAttribute('data-ag-ext-test-third-party', '1');
+    agyInner.textContent = 'AGY 5h 90% 7d 80%';
+    agyWrap.appendChild(agyInner);
+    sidebarParent.insertBefore(agyWrap, settingsBtn);
+  }
   body.appendChild(sidebarParent);
 
   const documentObj = {
@@ -271,12 +283,12 @@ function createMockDom() {
   };
   documentObj.defaultView = windowObj;
 
-  return { documentObj, windowObj, sidebarParent, storage, winListeners };
+  return { documentObj, windowObj, sidebarParent, storage, winListeners, agyWrap };
 }
 
-function bootBar({ cachedQuota = null, fetchImpl = null, nowMs = Date.now() } = {}) {
+function bootBar({ cachedQuota = null, fetchImpl = null, nowMs = Date.now(), withAgyWrap = false } = {}) {
   const src = fs.readFileSync(BAR_JS_PATH, 'utf8');
-  const { documentObj, windowObj, sidebarParent, storage, winListeners } = createMockDom();
+  const { documentObj, windowObj, sidebarParent, storage, winListeners, agyWrap } = createMockDom({ withAgyWrap });
   if (cachedQuota) {
     const stamped =
       cachedQuota.cachedAt !== undefined || cachedQuota.fetchedAt
@@ -346,7 +358,12 @@ function bootBar({ cachedQuota = null, fetchImpl = null, nowMs = Date.now() } = 
     sidebarParent,
     storage,
     intervals,
+    runSyncTick: () => {
+      const syncEntry = intervals.find((e) => e.ms === 450);
+      if (syncEntry) syncEntry.fn();
+    },
     winListeners,
+    agyWrap,
     setNow(ms) {
       nowMs = ms;
     },
@@ -582,4 +599,298 @@ test('frontend bar drops >24h expired localStorage cache and preserves add-card 
   } finally {
     env.teardown();
   }
+});
+
+test('OPC Zen detail card shows only 今日 Steps and 今日 Tokens with literal Steps and full 8-digit tokens', async () => {
+  const NOW = Date.parse('2026-12-16T06:00:00.000Z');
+  const env = bootBar({
+    nowMs: NOW,
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: {
+        ok: true,
+        rem5h: 50,
+        rem7d: 40,
+        go: { ok: false },
+        zen: {
+          ok: true,
+          dailyRequests: 9,
+          weeklyRequests: 11,
+          monthlyRequests: 22,
+          todaySteps: 1234,
+          todayTokens: 18568221,
+        },
+      },
+      resetCards: [],
+    },
+  });
+  try {
+    const opcBtn = env.documentObj.getElementById('ag-ext-quota-opc').querySelector('.ag-ext-btn');
+    opcBtn.dispatch('click');
+    const tt = env.documentObj.getElementById('ag-ext-quota-tooltip');
+    assert.ok(tt);
+    const text = collectText(tt);
+    assert.ok(text.includes('今日 Steps'), 'should show literal 今日 Steps');
+    assert.ok(text.includes('1,234'), 'should format daily steps');
+    assert.ok(text.includes('今日 Tokens'));
+    assert.ok(text.includes('18,568,221'), 'should format full token count');
+    assert.ok(!text.includes('今日请求'));
+    assert.ok(!text.includes('本周请求'));
+    assert.ok(!text.includes('本月请求'));
+    assert.ok(!text.includes('步数'), 'must never translate Steps to 步数');
+    const zenGrid = tt.querySelector('.ag-ext-zen-grid');
+    assert.ok(zenGrid);
+    assert.equal(zenGrid.querySelectorAll('.ag-ext-zen-cell').length, 2);
+  } finally {
+    env.teardown();
+  }
+});
+
+test('CSS lays out Zen detail cells in a single non-wrapping column', () => {
+  const css = fs.readFileSync(BAR_CSS_PATH, 'utf8');
+  assert.match(css, /#ag-ext-quota-tooltip \.ag-ext-zen-grid\s*\{[^}]*display:\s*flex/);
+  assert.match(css, /#ag-ext-quota-tooltip \.ag-ext-zen-grid\s*\{[^}]*flex-direction:\s*column/);
+  assert.match(css, /#ag-ext-quota-tooltip \.ag-ext-zen-cell \.ag-ext-detail-k\s*\{[^}]*white-space:\s*nowrap/);
+  assert.match(css, /#ag-ext-quota-tooltip \.ag-ext-zen-cell \.ag-ext-detail-k\s*\{[^}]*flex-shrink:\s*0/);
+  assert.match(css, /#ag-ext-quota-tooltip \.ag-ext-zen-cell \.ag-ext-detail-v\s*\{[^}]*white-space:\s*nowrap/);
+  assert.match(css, /\.ag-ext-temp-reset-dot\s*\{/);
+  assert.match(css, /\.ag-ext-agy-companion-pill\s*\{/);
+  assert.match(css, /\.ag-ext-temp-reset-card\s*\{/);
+});
+
+test('GPT temporary reset pill and popover card show when active and hide when expired or null', async () => {
+  const NOW = Date.parse('2026-12-16T06:00:00.000Z');
+  const HOUR = 3600 * 1000;
+  const upcomingGpt = (deadlineAt) => ({
+    id: 'gpt-reset-1',
+    platform: 'codex',
+    type: 'direct_reset',
+    status: 'announced',
+    timingText: '今晚 20:00',
+    summaryZh: '官方临时重置预告',
+    sourceText: '今晚将执行一次临时重置。',
+    sourceUrl: 'https://x.com/thsottiaux/status/900',
+    shortLabelZh: '今20:00',
+    shortLabelEn: 'Today 20:00',
+    deadlineAt,
+  });
+  const makeQuota = (gptUpcoming) => ({
+    ok: true,
+    gpt: { ok: true, rem5h: 80, rem7d: 60 },
+    opc: { ok: false },
+    resetCards: [],
+    upcomingResets: { gpt: gptUpcoming, agy: null },
+  });
+
+  const env = bootBar({
+    nowMs: NOW,
+    cachedQuota: makeQuota(upcomingGpt('2026-12-16T12:00:00.000Z')),
+  });
+  try {
+    const gptWrap = env.documentObj.getElementById('ag-ext-quota-gpt');
+    const pill = gptWrap.querySelector('[data-ag-ext-temp-reset="gpt"]');
+    assert.ok(pill, 'active GPT upcoming reset must render a ⚡ pill');
+    assert.ok(pill.className.split(/\s+/).includes('ag-ext-temp-reset-dot'));
+    assert.ok(pill.textContent.includes('⚡今20:00'));
+    assert.ok(String(pill.title).includes('今晚 20:00'));
+    assert.ok(String(pill.title).includes('官方临时重置预告'));
+
+    gptWrap.querySelector('.ag-ext-btn').dispatch('click');
+    const tt = env.documentObj.getElementById('ag-ext-quota-tooltip');
+    const text = collectText(tt);
+    assert.ok(text.includes('官方临时重置预告'));
+    assert.ok(text.includes('今晚 20:00'));
+    assert.ok(text.includes('今晚将执行一次临时重置。'));
+    const card = tt.querySelector('.ag-ext-temp-reset-card');
+    assert.ok(card);
+    const link = tt.querySelector('.ag-ext-temp-reset-link');
+    assert.ok(link);
+    assert.equal(link.target, '_blank');
+    assert.equal(link.rel, 'noopener noreferrer');
+    assert.equal(link.href, 'https://x.com/thsottiaux/status/900');
+  } finally {
+    env.teardown();
+  }
+
+  const expiredEnv = bootBar({
+    nowMs: NOW,
+    cachedQuota: makeQuota(upcomingGpt(new Date(NOW - 1000).toISOString())),
+  });
+  try {
+    const gptWrap = expiredEnv.documentObj.getElementById('ag-ext-quota-gpt');
+    assert.equal(gptWrap.querySelector('[data-ag-ext-temp-reset="gpt"]'), null);
+  } finally {
+    expiredEnv.teardown();
+  }
+
+  const nullEnv = bootBar({ nowMs: NOW, cachedQuota: makeQuota(null) });
+  try {
+    const gptWrap = nullEnv.documentObj.getElementById('ag-ext-quota-gpt');
+    assert.equal(gptWrap.querySelector('[data-ag-ext-temp-reset="gpt"]'), null);
+  } finally {
+    nullEnv.teardown();
+  }
+});
+
+test('AGY companion pill mounts for upcoming direct_reset, opens AGY popover, and cleans up without touching QUOTA_BAR_PRO', async () => {
+  const NOW = Date.parse('2026-12-16T06:00:00.000Z');
+  const HOUR = 3600 * 1000;
+  const upcomingAgy = {
+    id: 'agy-reset-1',
+    platform: 'antigravity',
+    type: 'direct_reset',
+    status: 'announced',
+    timingText: '明天 16:00',
+    summaryZh: 'AGY 官方临时重置预告',
+    sourceText: 'Antigravity 将临时重置额度。',
+    sourceUrl: 'https://x.com/_mohansolo/status/2',
+    shortLabelZh: '明16:00',
+    shortLabelEn: 'Tmr 16:00',
+    deadlineAt: '2026-12-17T08:00:00.000Z',
+  };
+  const env = bootBar({
+    nowMs: NOW,
+    withAgyWrap: true,
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: { ok: false },
+      resetCards: [],
+      upcomingResets: { gpt: null, agy: upcomingAgy },
+    },
+  });
+  try {
+    const agyWrap = env.documentObj.getElementById('ag-sidebar-quota-wrap');
+    assert.ok(agyWrap);
+    const thirdPartyChild = agyWrap.querySelector('[data-ag-ext-test-third-party="1"]');
+    assert.ok(thirdPartyChild);
+    const pill = env.documentObj.getElementById('ag-ext-agy-temp-reset-pill');
+    assert.ok(pill, 'AGY companion pill should mount');
+    assert.equal(pill.parentElement, agyWrap);
+    assert.equal(pill.getAttribute('data-ag-ext-quota-ui'), '1');
+    assert.equal(pill.getAttribute('data-ag-ext-temp-reset'), 'agy');
+    assert.ok(pill.className.split(/\s+/).includes('ag-ext-agy-companion-pill'));
+    assert.ok(pill.textContent.includes('⚡明16:00'));
+    assert.equal(agyWrap.getAttribute('data-ag-ext-agy-host'), '1');
+    assert.ok(String(pill.title).includes('AGY 官方临时重置预告'));
+
+    pill.dispatch('click');
+    const tt = env.documentObj.getElementById('ag-ext-quota-tooltip');
+    assert.ok(tt);
+    assert.equal(tt.getAttribute('data-open'), '1');
+    const text = collectText(tt);
+    assert.ok(text.includes('AGY 官方临时重置预告'));
+    assert.ok(text.includes('明天 16:00'));
+    assert.ok(text.includes('AGY 官方临时重置预告'));
+    assert.ok(text.includes('Antigravity 将临时重置额度。'));
+    assert.ok(tt.querySelector('.ag-ext-temp-reset-link'));
+
+    env.teardown();
+    assert.equal(env.documentObj.getElementById('ag-ext-agy-temp-reset-pill'), null);
+    assert.equal(agyWrap.getAttribute('data-ag-ext-agy-host'), null);
+    assert.equal(agyWrap.querySelector('[data-ag-ext-test-third-party="1"]'), thirdPartyChild);
+    assert.equal(agyWrap.children.length, 1, 'third-party AGY children must remain intact');
+  } finally {
+    env.teardown();
+  }
+
+  const noUpcomingEnv = bootBar({
+    nowMs: NOW,
+    withAgyWrap: true,
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: { ok: false },
+      resetCards: [],
+      upcomingResets: {
+        gpt: null,
+        agy: { ...upcomingAgy, deadlineAt: new Date(NOW - 1000).toISOString() },
+      },
+    },
+  });
+  try {
+    const agyWrap = noUpcomingEnv.documentObj.getElementById('ag-sidebar-quota-wrap');
+    assert.equal(noUpcomingEnv.documentObj.getElementById('ag-ext-agy-temp-reset-pill'), null);
+    assert.equal(agyWrap.getAttribute('data-ag-ext-agy-host'), null);
+  } finally {
+    noUpcomingEnv.teardown();
+  }
+});
+
+test('upcoming reset recomputes GMT+8 relative label across midnight, closes pinned AGY tooltip on expiry, and updates even when quota probes fail', async () => {
+  // 2026-12-19 23:50 GMT+8 -> deadline 2026-12-20 08:00 GMT+8 ("明08:00")
+  let currentNow = Date.parse('2026-12-19T15:50:00.000Z');
+  const deadlineIso = '2026-12-20T00:00:00.000Z';
+  const upcomingAgy = {
+    id: 'agy-midnight',
+    platform: 'antigravity',
+    type: 'direct_reset',
+    status: 'announced',
+    scope: 'Pro',
+    summaryZh: '跨日预告',
+    shortLabelZh: '明08:00',
+    shortLabelEn: 'Tmr 08:00',
+    deadlineAt: deadlineIso,
+    windowFromAt: '2026-12-19T18:00:00.000Z',
+    windowThroughAt: deadlineIso,
+  };
+  let fetchPayload = {
+    ok: true,
+    fetchedAt: new Date(currentNow).toISOString(),
+    gpt: { ok: false, error: 'offline' },
+    opc: { ok: false },
+    resetCards: [],
+    upcomingResets: { gpt: null, agy: upcomingAgy },
+  };
+  const env = bootBar({
+    nowMs: currentNow,
+    withAgyWrap: true,
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => fetchPayload }),
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: { ok: false },
+      resetCards: [],
+      upcomingResets: { gpt: null, agy: null },
+    },
+  });
+  try {
+    // Allow initial fetchQuota to merge upcomingResets even though gpt/opc probes returned ok:false
+    await new Promise((r) => setTimeout(r, 15));
+    const pill = env.documentObj.getElementById('ag-ext-agy-temp-reset-pill');
+    assert.ok(pill, 'upcomingResets should update even when quota probes fail');
+    assert.equal(pill.textContent, '⚡明08:00');
+    const agyWrap = env.documentObj.getElementById('ag-sidebar-quota-wrap');
+    assert.equal(agyWrap.getAttribute('data-ag-ext-agy-style'), 'bar');
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact' }));
+    env.runSyncTick();
+    assert.equal(agyWrap.getAttribute('data-ag-ext-agy-style'), 'compact');
+
+    // Click to pin AGY popover and verify structured GMT+8 window + scope render
+    pill.dispatch('click');
+    const tt = env.documentObj.getElementById('ag-ext-quota-tooltip');
+    assert.equal(tt.getAttribute('data-open'), '1');
+    const ttText = collectText(tt);
+    assert.ok(ttText.includes('北京时间 12/20 02:00–08:00'));
+    assert.ok(ttText.includes('适用范围：Pro'));
+
+    // Advance clock past GMT+8 midnight (2026-12-20 00:05 GMT+8) -> label flips live to 今08:00
+    env.setNow(Date.parse('2026-12-19T16:05:00.000Z'));
+    env.runSyncTick();
+    assert.equal(env.documentObj.getElementById('ag-ext-agy-temp-reset-pill')?.textContent, '⚡今08:00');
+
+    // Advance clock past deadline -> pill removes AND pinned AGY tooltip closes cleanly
+    env.setNow(Date.parse('2026-12-20T00:05:00.000Z'));
+    env.runSyncTick();
+    assert.equal(env.documentObj.getElementById('ag-ext-agy-temp-reset-pill'), null);
+    assert.notEqual(env.documentObj.getElementById('ag-ext-quota-tooltip')?.getAttribute('data-open'), '1');
+  } finally {
+    env.teardown();
+  }
+
+  // Verify CSS reserves clearance for AGY label and disables pointer-events in drag states
+  const css = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'external-quota-bar.css'), 'utf8');
+  assert.match(css, /\.ag-ext-agy-companion-pill[\s\S]*right:\s*34px/);
+  assert.match(css, /#ag-ext-drag-ghost\s+\.ag-ext-agy-companion-pill[\s\S]*pointer-events:\s*none\s*!important/);
 });

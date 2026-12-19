@@ -130,6 +130,7 @@ test('degrades gracefully on non-2xx responses', async () => {
     weeklyRequests: null,
     monthlyRequests: null,
     todayTokens: null,
+    todaySteps: null,
   });
   assert.equal(result.ok, false);
 });
@@ -394,4 +395,140 @@ test('Zen parser recognizes providerId, nested model.providerID, slash prefix, a
   assert.equal(result.zen.todayTokens, 450);
   assert.equal(result.zen.weeklyRequests, 6);
   assert.equal(result.zen.monthlyRequests, 0);
+});
+
+test('Zen model-scoped steps populate todaySteps and ignore opencode-go steps', async () => {
+  const execImpl = makeExec({
+    0: {
+      prompts: 99,
+      tokens: 99999,
+      models: [
+        { providerID: 'opencode', modelID: 'deepseek-v4.1-flash-free', prompts: 4, steps: 10, tokens: { input: 100, output: 20 }, activeTokens: 120 },
+        { providerID: 'opencode-go', modelID: 'deepseek-v4.1-flash', prompts: 50, steps: 999, tokens: 50000 },
+        { providerID: 'anthropic', modelID: 'claude-opus', prompts: 45, steps: 777, tokens: 49599 },
+      ],
+    },
+    7: {
+      prompts: 20,
+      tokens: 2000,
+      models: [
+        { providerID: 'opencode-zen', modelID: 'big-pickle', prompts: 10, steps: 12, tokens: 1000 },
+        { providerID: 'opencode-go', modelID: 'glm-5', prompts: 10, steps: 88, tokens: 1000 },
+      ],
+    },
+    30: {
+      prompts: 30,
+      tokens: 3000,
+      models: [
+        { providerID: 'opencode-go', modelID: 'glm-5', prompts: 30, steps: 300, tokens: 3000 },
+      ],
+    },
+  });
+
+  const result = await probeOpenCode({
+    apiKey: '',
+    fetchImpl: async () => {
+      throw new Error('should not be called');
+    },
+    execImpl,
+  });
+
+  assert.equal(result.zen.ok, true);
+  assert.equal(result.zen.dailyRequests, 4);
+  assert.equal(result.zen.todayTokens, 120);
+  assert.equal(result.zen.todaySteps, 10);
+  assert.equal(result.zen.weeklyRequests, 10);
+  assert.equal(result.zen.monthlyRequests, 0);
+});
+
+test('Zen parser sums model steps without provider scoping', async () => {
+  const execImpl = makeExec({
+    0: { models: [{ steps: 3 }, { steps: 4 }] },
+    7: { models: [{ steps: 8 }] },
+    30: { prompts: 2, tokens: 20, models: [{ steps: 9 }] },
+  });
+
+  const result = await probeOpenCode({
+    apiKey: '',
+    fetchImpl: async () => {
+      throw new Error('should not be called');
+    },
+    execImpl,
+  });
+
+  assert.equal(result.zen.ok, true);
+  assert.equal(result.zen.dailyRequests, null);
+  assert.equal(result.zen.todaySteps, 7);
+  assert.equal(result.zen.todayTokens, null);
+  assert.equal(result.zen.weeklyRequests, null);
+});
+
+test('Zen parser keeps steps-only top-level objects', async () => {
+  const execImpl = makeExec({
+    0: { steps: 7 },
+    7: { prompts: 1, steps: 9, tokens: 10 },
+    30: { prompts: 2, steps: 11, tokens: 20 },
+  });
+
+  const result = await probeOpenCode({
+    apiKey: '',
+    fetchImpl: async () => {
+      throw new Error('should not be called');
+    },
+    execImpl,
+  });
+
+  assert.equal(result.zen.ok, true);
+  assert.equal(result.zen.dailyRequests, null);
+  assert.equal(result.zen.todaySteps, 7);
+  assert.equal(result.zen.todayTokens, null);
+});
+
+test('Zen top-level array entries accumulate steps', async () => {
+  const execImpl = makeExec({
+    0: [
+      { providerId: 'opencode', prompts: 2, steps: 5, tokens: 100 },
+      { providerId: 'opencode-go', prompts: 10, steps: 50, tokens: 900 },
+    ],
+    7: [{ providerId: 'opencode', prompts: 4, steps: 8, tokens: 200 }],
+    30: [{ providerId: 'opencode', prompts: 8, steps: 16, tokens: 400 }],
+  });
+
+  const result = await probeOpenCode({
+    apiKey: '',
+    fetchImpl: async () => {
+      throw new Error('should not be called');
+    },
+    execImpl,
+  });
+
+  assert.equal(result.zen.ok, true);
+  assert.equal(result.zen.dailyRequests, 2);
+  assert.equal(result.zen.todayTokens, 100);
+  assert.equal(result.zen.todaySteps, 5);
+});
+
+test('Zen parser returns todaySteps=null (not fake 0) when Zen model lacks steps field', async () => {
+  const execImpl = makeExec({
+    0: {
+      models: [
+        { providerID: 'opencode', modelID: 'deepseek-free', tokens: 500 },
+        { providerID: 'opencode-go', modelID: 'glm-5', steps: 42, tokens: 900 },
+      ],
+    },
+    7: { models: [{ providerID: 'opencode', modelID: 'deepseek-free', tokens: 500 }] },
+    30: { models: [{ providerID: 'opencode', modelID: 'deepseek-free', tokens: 500 }] },
+  });
+
+  const result = await probeOpenCode({
+    apiKey: '',
+    fetchImpl: async () => {
+      throw new Error('should not be called');
+    },
+    execImpl,
+  });
+
+  assert.equal(result.zen.ok, true);
+  assert.equal(result.zen.todayTokens, 500);
+  assert.equal(result.zen.todaySteps, null);
 });

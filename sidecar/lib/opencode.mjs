@@ -168,7 +168,7 @@ async function probeGo({ apiKey, fetchImpl, timeoutMs, maxRetries = 1, retryDela
  * Parse `opencode stats --json` output into prompt/token counters.
  *
  * @param {unknown} raw
- * @returns {{ prompts: number | null, tokens: number | null, activeTokens: number | null } | null}
+ * @returns {{ prompts: number | null, steps: number | null, tokens: number | null, activeTokens: number | null } | null}
  */
 function parseZenOutput(raw) {
   if (raw && typeof raw === 'object') {
@@ -197,7 +197,8 @@ function parseZenOutput(raw) {
   }
 
   if (Array.isArray(parsed)) {
-    const totals = { prompts: 0, tokens: 0, activeTokens: 0 };
+    const totals = { prompts: 0, steps: 0, tokens: 0, activeTokens: 0 };
+    const seen = { prompts: false, steps: false, tokens: false, activeTokens: false };
     let sawValue = false;
     for (const item of parsed) {
       const normalized = normalizeZenObject(item);
@@ -206,10 +207,19 @@ function parseZenOutput(raw) {
       }
       sawValue = true;
       for (const field of Object.keys(totals)) {
-        totals[field] += normalized[field] ?? 0;
+        if (normalized[field] !== null && normalized[field] !== undefined) {
+          totals[field] += normalized[field];
+          seen[field] = true;
+        }
       }
     }
-    return sawValue ? totals : null;
+    if (!sawValue) return null;
+    return {
+      prompts: seen.prompts ? totals.prompts : null,
+      steps: seen.steps ? totals.steps : null,
+      tokens: seen.tokens ? totals.tokens : null,
+      activeTokens: seen.activeTokens ? totals.activeTokens : null,
+    };
   }
 
   return normalizeZenObject(parsed);
@@ -288,6 +298,7 @@ function normalizeZenObject(value) {
   };
 
   let prompts = numericOrNull(record.prompts) ?? numericOrNull(record.sessions);
+  let steps = numericOrNull(record.steps);
   const tokParsed = parseTokenField(record.tokens);
   let tokens = tokParsed.total ?? numericOrNull(record.totalTokens);
   let activeTokens = numericOrNull(record.activeTokens) ?? tokParsed.active;
@@ -299,29 +310,45 @@ function normalizeZenObject(value) {
   );
   if (hasProviderScopedModels && models) {
     let sumPrompts = 0;
+    let sumSteps = 0;
     let sumTokens = 0;
     let sumActive = 0;
+    let sawZenModel = false;
+    let sawZenSteps = false;
     for (const model of models) {
       if (!model || typeof model !== 'object') continue;
       const item = /** @type {Record<string, unknown>} */ (model);
       const pid = extractOpenCodeCliProvider(item);
       if (!isZenProviderId(pid)) continue;
+      sawZenModel = true;
       const mp = numericOrNull(item.prompts) ?? numericOrNull(item.sessions);
       if (mp !== null) sumPrompts += mp;
+      const ms = numericOrNull(item.steps);
+      if (ms !== null) {
+        sumSteps += ms;
+        sawZenSteps = true;
+      }
       const mt = parseTokenField(item.tokens);
       if (mt.total !== null) {
         sumTokens += mt.total;
         sumActive += numericOrNull(item.activeTokens) ?? mt.active ?? 0;
       }
     }
-    return { prompts: sumPrompts, tokens: sumTokens, activeTokens: sumActive };
+    return {
+      prompts: sumPrompts,
+      steps: sawZenSteps ? sumSteps : sawZenModel ? null : 0,
+      tokens: sumTokens,
+      activeTokens: sumActive,
+    };
   }
 
-  if (models && (prompts === null || tokens === null)) {
+  if (models && (prompts === null || tokens === null || steps === null)) {
     let sumPrompts = 0;
+    let sumSteps = 0;
     let sumTokens = 0;
     let sumActive = 0;
     let sawModelPrompt = false;
+    let sawModelSteps = false;
     let sawModelTok = false;
     for (const model of models) {
       if (!model || typeof model !== 'object') continue;
@@ -331,6 +358,11 @@ function normalizeZenObject(value) {
         sumPrompts += mp;
         sawModelPrompt = true;
       }
+      const ms = numericOrNull(item.steps);
+      if (ms !== null) {
+        sumSteps += ms;
+        sawModelSteps = true;
+      }
       const mt = parseTokenField(item.tokens);
       if (mt.total !== null) {
         sumTokens += mt.total;
@@ -339,17 +371,18 @@ function normalizeZenObject(value) {
       }
     }
     if (prompts === null && sawModelPrompt) prompts = sumPrompts;
+    if (steps === null && sawModelSteps) steps = sumSteps;
     if (tokens === null && sawModelTok) {
       tokens = sumTokens;
       if (activeTokens === null) activeTokens = sumActive;
     }
   }
 
-  if (prompts === null && tokens === null && activeTokens === null) {
+  if (prompts === null && steps === null && tokens === null && activeTokens === null) {
     return null;
   }
 
-  return { prompts, tokens, activeTokens };
+  return { prompts, steps, tokens, activeTokens };
 }
 
 /**
@@ -387,6 +420,7 @@ async function probeZen(runner) {
       weeklyRequests: null,
       monthlyRequests: null,
       todayTokens: null,
+      todaySteps: null,
     };
   }
 
@@ -396,6 +430,7 @@ async function probeZen(runner) {
     weeklyRequests: weekly?.prompts ?? null,
     monthlyRequests: monthly?.prompts ?? null,
     todayTokens: daily?.tokens ?? daily?.activeTokens ?? null,
+    todaySteps: daily?.steps ?? null,
   };
 }
 

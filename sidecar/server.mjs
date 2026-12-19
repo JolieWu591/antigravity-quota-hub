@@ -698,12 +698,24 @@ function createQuotaRuntime(options = {}) {
       core = rolloverCoreSnapshot(await startQuotaProbe(now, apiKey), now, apiKey);
     }
 
+    const postProbeNow = Number(nowFn());
+    let upcomingResets = { gpt: null, agy: null };
+    try {
+      upcomingResets = resetMonitor.getUpcomingDirectResets({
+        nowMs: postProbeNow,
+        planTypes: { gpt: core.gpt?.planType ?? null, agy: null },
+      });
+    } catch {
+      upcomingResets = { gpt: null, agy: null };
+    }
+
     return {
       ok: true,
       fetchedAt: new Date(core.at).toISOString(),
       gpt: core.gpt,
       opc: core.opc,
-      resetCards: decoratedCards(now),
+      resetCards: decoratedCards(postProbeNow),
+      upcomingResets,
       meta: { hasOpenCodeKey: Boolean(apiKey) },
     };
   }
