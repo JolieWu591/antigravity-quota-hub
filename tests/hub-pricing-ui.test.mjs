@@ -566,9 +566,9 @@ function samplePricingPayload() {
     activeModels: [],
     allModels,
     subscriptions: {
-      AGY: { id: 'AGY', name: 'AGY', subtitle: 'Google AI Pro', models: agyModels },
-      GPT: { id: 'GPT', name: 'GPT', subtitle: 'ChatGPT Plus', models: gptModels },
-      OPC: { id: 'OPC', name: 'OPC', subtitle: 'OpenCode Go / Zen', models: opcModels },
+      AGY: { id: 'AGY', name: 'Antigravity', subtitle: 'Google AI Pro', models: agyModels },
+      GPT: { id: 'GPT', name: 'Codex', subtitle: 'ChatGPT Plus', models: gptModels },
+      OPC: { id: 'OPC', name: 'OpenCode', subtitle: 'OpenCode Go / Zen', models: opcModels },
     },
     providers: [
       { id: 'openai', name: 'OpenAI', count: 5 },
@@ -872,7 +872,9 @@ test('hub.js runtime: read-only DeepSeek pill, 3-tab pricing drill-down, favorit
   assert.ok(subCards.includes('data-pricing-platform="GPT"'));
   assert.ok(subCards.includes('data-pricing-platform="OPC"'));
   assert.equal((subCards.match(/data-pricing-platform=/g) || []).length, 3);
-  assert.ok(subCards.includes('AGY'));
+  assert.ok(subCards.includes('>Antigravity<'));
+  assert.ok(subCards.includes('>Codex<'));
+  assert.ok(subCards.includes('>OpenCode<'));
   assert.ok(subCards.includes('Google AI Pro'));
   assert.ok(subCards.includes('ChatGPT Plus'));
   assert.ok(subCards.includes('OpenCode Go / Zen'));
@@ -886,7 +888,7 @@ test('hub.js runtime: read-only DeepSeek pill, 3-tab pricing drill-down, favorit
   assert.equal(tableWrap.hidden, false);
   assert.equal(breadcrumb.hidden, false);
   assert.ok(breadcrumb.innerHTML.includes('← 返回订阅平台'));
-  assert.ok(breadcrumb.innerHTML.includes('OPC'));
+  assert.ok(breadcrumb.innerHTML.includes('OpenCode'));
   assert.ok(breadcrumb.innerHTML.includes('OpenCode Go / Zen'));
   assert.ok(breadcrumb.innerHTML.includes('4 个模型'));
   const opcBody = tbody.innerHTML;

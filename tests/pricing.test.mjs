@@ -1079,9 +1079,11 @@ test('getCatalogSnapshot sorts newest-first, exposes dynamic subscriptions and p
 
   assert.deepEqual(Object.keys(snap.subscriptions), ['AGY', 'GPT', 'OPC']);
   assert.equal(snap.subscriptions.AGY.id, 'AGY');
-  assert.equal(snap.subscriptions.AGY.name, 'AGY');
+  assert.equal(snap.subscriptions.AGY.name, 'Antigravity');
   assert.equal(snap.subscriptions.AGY.subtitle, 'Google AI Pro');
+  assert.equal(snap.subscriptions.GPT.name, 'Codex');
   assert.equal(snap.subscriptions.GPT.subtitle, 'ChatGPT Plus');
+  assert.equal(snap.subscriptions.OPC.name, 'OpenCode');
   assert.equal(snap.subscriptions.OPC.subtitle, 'OpenCode Go / Zen');
 
   const verifySorted = (list, label) => {

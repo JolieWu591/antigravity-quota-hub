@@ -962,9 +962,9 @@ export const BUILTIN_SUBSCRIPTION_MODELS = Object.freeze({
 });
 
 export const SUBSCRIPTION_META = Object.freeze({
-  AGY: Object.freeze({ id: 'AGY', name: 'AGY', subtitle: 'Google AI Pro' }),
-  GPT: Object.freeze({ id: 'GPT', name: 'GPT', subtitle: 'ChatGPT Plus' }),
-  OPC: Object.freeze({ id: 'OPC', name: 'OPC', subtitle: 'OpenCode Go / Zen' }),
+  AGY: Object.freeze({ id: 'AGY', name: 'Antigravity', subtitle: 'Google AI Pro' }),
+  GPT: Object.freeze({ id: 'GPT', name: 'Codex', subtitle: 'ChatGPT Plus' }),
+  OPC: Object.freeze({ id: 'OPC', name: 'OpenCode', subtitle: 'OpenCode Go / Zen' }),
 });
 
 const LEGACY_OPENAI_MODEL_RE =

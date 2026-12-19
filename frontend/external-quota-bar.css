@@ -65,10 +65,10 @@ html body[data-ag-ext-agy-hover-wait="1"] #ag-quota-tooltip[data-open="1"][data-
   pointer-events: none !important;
 }
 
-/* Zero-invasion AGY right-edge label (overrides core/theme.css prism ::before/::after & local-skin reset) */
+/* Zero-invasion AGY right-edge official vendor icon (overrides core/theme.css prism ::before/::after & local-skin reset) */
 html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn[data-style="compact"]::after,
-.ag-ext-drag-ghost[data-ag-ext-ghost-key="agy"] [data-style="compact"]::after {
-  content: 'AGY' !important;
+.ag-ext-drag-ghost[data-ag-ext-ghost-key="agy"]:not([data-compact="1"]) [data-style="compact"]::after {
+  content: '' !important;
   position: static !important;
   inset: auto !important;
   left: auto !important;
@@ -78,11 +78,11 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn[d
   display: inline-block !important;
   margin-left: auto !important;
   flex: 0 0 auto !important;
-  width: 24px !important;
-  min-width: 24px !important;
-  max-width: 24px !important;
-  height: auto !important;
-  background: transparent !important;
+  width: 14px !important;
+  min-width: 14px !important;
+  max-width: 14px !important;
+  height: 14px !important;
+  background: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2040%2040'%3E%3Cpath%20d%3D'M37%2020.034C27.8809%2020.5837%2020.5808%2027.8809%2020.0326%2037H19.966C19.4163%2027.8809%2012.1177%2020.5837%203%2020.034V19.9674C12.1191%2019.4163%2019.4163%2012.1191%2019.966%203H20.0326C20.5822%2012.1191%2027.8809%2019.4163%2037%2019.9674V20.034Z'%20fill%3D'%234285f4'%2F%3E%3C%2Fsvg%3E") center / 14px 14px no-repeat !important;
   transform: none !important;
   animation: none !important;
   z-index: auto !important;
@@ -93,20 +93,23 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn[d
   line-height: 1.25 !important;
   letter-spacing: 0.04em !important;
   color: var(--ag-qb-muted, #6E6A66) !important;
-  opacity: 0.85 !important;
+  opacity: 1 !important;
   white-space: nowrap !important;
   pointer-events: none !important;
 }
 
 html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:not([data-style="compact"])::before,
-.ag-ext-drag-ghost[data-ag-ext-ghost-key="agy"] [data-style]:not([data-style="compact"])::before {
-  content: 'AGY' !important;
+.ag-ext-drag-ghost[data-ag-ext-ghost-key="agy"]:not([data-compact="1"]) [data-style]:not([data-style="compact"])::before {
+  content: 'Antigravity' !important;
   position: static !important;
   inset: auto !important;
-  display: block !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  padding-left: 16px !important;
+  min-height: 14px !important;
   width: auto !important;
   height: auto !important;
-  background: transparent !important;
+  background: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2040%2040'%3E%3Cpath%20d%3D'M37%2020.034C27.8809%2020.5837%2020.5808%2027.8809%2020.0326%2037H19.966C19.4163%2027.8809%2012.1177%2020.5837%203%2020.034V19.9674C12.1191%2019.4163%2019.4163%2012.1191%2019.966%203H20.0326C20.5822%2012.1191%2027.8809%2019.4163%2037%2019.9674V20.034Z'%20fill%3D'%234285f4'%2F%3E%3C%2Fsvg%3E") left center / 12px 12px no-repeat !important;
   transform: none !important;
   animation: none !important;
   z-index: auto !important;
@@ -115,7 +118,7 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
   line-height: 1.2 !important;
   letter-spacing: 0.02em !important;
   color: var(--ag-qb-muted, #6E6A66) !important;
-  opacity: 0.85 !important;
+  opacity: 1 !important;
   pointer-events: none !important;
 }
 
@@ -232,7 +235,7 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
 .ag-ext-wrap:not([data-compact="1"]) .ag-ext-btn[data-style="compact"] {
   flex-direction: row;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-height: 32px;
   padding: 6px 8px;
   border: 0;
@@ -284,12 +287,11 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
 .ag-ext-wrap .ag-ext-compact-text {
   display: inline-flex;
   align-items: baseline;
-  gap: 5px;
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
+  flex: 1 0 auto;
+  min-width: max-content;
+  gap: 4px;
+  overflow: visible;
   white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .ag-ext-wrap .ag-ext-compact-seg {
@@ -342,8 +344,47 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   white-space: nowrap;
+}
+
+.ag-ext-brand-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+
+.ag-ext-card-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ag-ext-card-brand .ag-ext-brand-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.ag-ext-brand-icon[data-brand="agy"] {
+  color: #4285f4;
+}
+
+.ag-ext-brand-icon[data-brand="gpt"] {
+  color: var(--ag-qb-text, #2C2A29);
+}
+
+.ag-ext-brand-icon[data-brand="opc"] {
+  color: var(--primary, var(--ag-qb-ok, #256847));
+}
+
+.ag-ext-brand-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .ag-ext-wrap .ag-ext-code-label {
@@ -986,19 +1027,26 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
   flex-shrink: 0;
 }
 
+.ag-ext-temp-reset-dot[data-compact-pill="1"] {
+  min-width: 16px;
+  max-width: 24px;
+  padding: 0 3.5px;
+}
+
 #ag-sidebar-quota-wrap[data-ag-ext-agy-host="1"] {
   position: relative;
 }
 
-/* Reserve right-edge clearance so AGY companion pill never overlaps the 24px AGY label or quota text */
-#ag-sidebar-quota-wrap[data-ag-ext-agy-host="1"][data-ag-ext-agy-style="compact"] #ag-sidebar-quota-btn[data-style="compact"] .ag-qb-compact-text {
-  padding-right: 60px;
+/* Reserve right-edge clearance so AGY companion pill never overlaps the 14px AGY icon or quota text */
+#ag-sidebar-quota-wrap[data-ag-ext-agy-host="1"][data-ag-ext-agy-style="compact"] #ag-sidebar-quota-btn[data-style="compact"] .ag-qb-compact-text,
+.ag-ext-drag-ghost[data-ag-ext-ghost-key="agy"][data-ag-ext-agy-host="1"][data-ag-ext-agy-style="compact"] [data-style="compact"] .ag-qb-compact-text {
+  padding-right: 26px;
 }
 
 .ag-ext-agy-companion-pill {
   position: absolute;
   top: 50%;
-  right: 34px;
+  right: 26px;
   transform: translateY(-50%);
   z-index: 2;
   border: 0;
@@ -1008,7 +1056,8 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
 }
 
 /* In bar / ring card styles, place AGY pill cleanly in the card top-right header instead of over bars/rings */
-#ag-sidebar-quota-wrap[data-ag-ext-agy-host="1"]:not([data-ag-ext-agy-style="compact"]) .ag-ext-agy-companion-pill {
+#ag-sidebar-quota-wrap[data-ag-ext-agy-host="1"]:not([data-ag-ext-agy-style="compact"]) .ag-ext-agy-companion-pill,
+.ag-ext-drag-ghost[data-ag-ext-ghost-key="agy"][data-ag-ext-agy-host="1"]:not([data-ag-ext-agy-style="compact"]) .ag-ext-agy-companion-pill {
   top: 6px;
   right: 8px;
   transform: none;

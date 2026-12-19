@@ -147,11 +147,12 @@ test('HTTP server serves Quota Hub HTML on /, /global, /pane with 3 primary tabs
       'Token 统计',
       '重置监控',
       '三端总览',
-      'AGY',
-      'GPT',
-      'OPC',
-      'Codex',
       'Antigravity',
+      'Codex',
+      'OpenCode',
+      'qh-subtab-icon qh-logo-agy',
+      'qh-subtab-icon qh-logo-gpt',
+      'qh-subtab-icon qh-logo-opc',
       'data-subtab="agy-diag"',
       'data-subtab="agy-token"',
       '/preload.js',
@@ -160,6 +161,19 @@ test('HTTP server serves Quota Hub HTML on /, /global, /pane with 3 primary tabs
       '/logo.svg',
     ]) {
       assert.ok(html.includes(label), `expected ${route} HTML to include ${label}`);
+    }
+    // Verify each secondary subtab container individually pairs the exact vendor icons and formal labels.
+    const subQuota = html.slice(html.indexOf('id="qh-subtabs-quota"'), html.indexOf('id="qh-subtabs-tokens"'));
+    const subTokens = html.slice(html.indexOf('id="qh-subtabs-tokens"'), html.indexOf('id="qh-subtabs-reset"'));
+    const subReset = html.slice(html.indexOf('id="qh-subtabs-reset"'), html.indexOf('</header>'));
+    for (const [name, chunk, expected] of [
+      ['quota subtabs', subQuota, ['qh-logo-agy', 'Antigravity', 'qh-logo-gpt', 'Codex', 'qh-logo-opc', 'OpenCode']],
+      ['tokens subtabs', subTokens, ['qh-logo-agy', 'Antigravity', 'qh-logo-gpt', 'Codex', 'qh-logo-opc', 'OpenCode']],
+      ['reset subtabs', subReset, ['qh-logo-gpt', 'Codex', 'qh-logo-agy', 'Antigravity']],
+    ]) {
+      for (const token of expected) {
+        assert.ok(chunk.includes(token), `expected ${name} on ${route} to include ${token}`);
+      }
     }
   }
 });

@@ -7,7 +7,7 @@ export const EMBED_TARGETS = {
   diag: {
     id: 'diag',
     pluginName: 'chuanban-diag',
-    displayName: 'AGY 原版诊断',
+    displayName: 'Antigravity 原版诊断',
     relativeEntry: ['sidecars', 'diag_server', 'server.mjs'],
     nodeFlags: ['--disable-warning=ExperimentalWarning'],
     staticAssets: ['/app.css', '/app.js', '/diag-logic.js', '/logo.svg'],
@@ -27,7 +27,7 @@ export const EMBED_TARGETS = {
   token: {
     id: 'token',
     pluginName: 'chuanban-token-analytics',
-    displayName: 'AGY 原版统计',
+    displayName: 'Antigravity 原版统计',
     relativeEntry: ['sidecars', 'token_analytics', 'main.mjs'],
     nodeFlags: [],
     staticAssets: ['/styles.css', '/app.js'],
@@ -476,7 +476,7 @@ export function buildEmbedPreloadScript(targetId) {
     var right = document.createElement('div');
     right.style.cssText = 'display:flex;align-items:center;gap:6px;';
     var otherTarget = TARGET_ID === 'diag' ? 'token' : 'diag';
-    var otherLabel = TARGET_ID === 'diag' ? '切换 AGY 原版统计' : '切换 AGY 原版诊断';
+    var otherLabel = TARGET_ID === 'diag' ? '切换 Antigravity 原版统计' : '切换 Antigravity 原版诊断';
     var switchLink = document.createElement('a');
     switchLink.href = buildShellHref('/embed/' + otherTarget + '/shell');
     switchLink.textContent = otherLabel;

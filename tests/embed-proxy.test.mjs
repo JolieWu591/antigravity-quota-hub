@@ -392,7 +392,7 @@ test('createQuotaServer proxies hosted HTML, assets, APIs, and /api/embed/proxy 
     headers: { Accept: 'text/html' },
   });
   assert.equal(missingPageHtmlRes.status, 503);
-  assert.match(await missingPageHtmlRes.text(), /AGY 原版统计暂不可用/);
+  assert.match(await missingPageHtmlRes.text(), /Antigravity 原版统计暂不可用/);
 });
 
 test('createQuotaServer lazily spawns real --standalone child, auto-restarts after crash, and leaves no orphan on close', async (t) => {

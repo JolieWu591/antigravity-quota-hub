@@ -459,8 +459,8 @@
   };
 
   const EMBED_META = {
-    diag: { title: 'AGY 原版诊断', pluginName: 'chuanban-diag' },
-    token: { title: 'AGY 原版统计', pluginName: 'chuanban-token-analytics' },
+    diag: { title: 'Antigravity 原版诊断', pluginName: 'chuanban-diag' },
+    token: { title: 'Antigravity 原版统计', pluginName: 'chuanban-token-analytics' },
   };
 
   const embedRuntime = {
@@ -829,13 +829,13 @@
     const scope = diagActiveScope();
     const titleMap = {
       all: '额度与请求诊断 · 三端总览',
-      gpt: '额度与请求诊断 · GPT (Codex)',
-      opc: '额度与请求诊断 · OPC (OpenCode)',
+      gpt: '额度与请求诊断 · Codex',
+      opc: '额度与请求诊断 · OpenCode',
     };
     const subMap = {
-      all: '聚合 AGY · GPT · OPC 配额预测、掉缓存检测与本地请求明细',
+      all: '聚合 Antigravity · Codex · OpenCode 配额预测、掉缓存检测与本地请求明细',
       gpt: '只读扫描 Codex 本地会话日志 · 5h/7d 配额预测与掉缓存诊断',
-      opc: '直连 OpenCode Go 实时配额 + OPC · Zen 统计 + 本地 SQLite 请求诊断',
+      opc: '直连 OpenCode Go 实时配额 + OpenCode Zen 统计 + 本地 SQLite 请求诊断',
     };
     const titleEl = document.getElementById('qh-diag-title');
     if (titleEl) titleEl.textContent = titleMap[scope];
@@ -886,19 +886,20 @@
       scope === 'gpt'
         ? { label: 'JSONL', tooltip: '实时配额来源：只读扫描 Codex 本地会话日志（JSONL）' }
         : scope === 'opc'
-          ? { label: 'API+CLI', tooltip: '实时配额来源：OPC Go (Usage API) · OPC Zen (opencode CLI)' }
+          ? { label: 'API+CLI', tooltip: '实时配额来源：OpenCode Go (Usage API) · OpenCode Zen (opencode CLI)' }
           : {
               label: 'CDP · JSONL · API+CLI',
-              tooltip: '实时配额来源：AGY (CDP) · GPT (Codex JSONL) · OPC Go (Usage API) · OPC Zen (opencode CLI)',
+              tooltip: '实时配额来源：Antigravity (CDP) · Codex (JSONL) · OpenCode Go (Usage API) · OpenCode Zen (opencode CLI)',
             };
     const sourceBadge =
       data?.quotaSourceBadge && data.quotaSourceBadge.label ? data.quotaSourceBadge : fallbackSource;
+    const sourceTooltip = formalizeSourceTooltip(sourceBadge.tooltip || '');
 
     const headerHtml =
       `<div class="diag-sec-bar">` +
       `  <div class="diag-sec-left">` +
       `    <h3 class="diag-sec-title">实时模型池额度</h3>` +
-      `    <span class="diag-badge diag-badge-tip" tabindex="0" data-tip="${escapeHtml(sourceBadge.tooltip || '')}" aria-label="${escapeHtml(sourceBadge.tooltip || sourceBadge.label)}">${escapeHtml(sourceBadge.label)}</span>` +
+      `    <span class="diag-badge diag-badge-tip" tabindex="0" data-tip="${escapeHtml(sourceTooltip)}" aria-label="${escapeHtml(sourceTooltip || sourceBadge.label)}">${escapeHtml(sourceBadge.label)}</span>` +
       `    <span class="diag-sec-hint">竖线 = 剩余时间比例（彩条过线即够用）· 点击进度条筛选该周期</span>` +
       `  </div>` +
       `</div>`;
@@ -912,7 +913,12 @@
     const cardsHtml = cards
       .map((card) => {
         const displayTitle =
-          scope === 'all' ? card.title : String(card.title || '').replace(/^(AGY|GPT|OPC)\s*·\s*/, '');
+          scope === 'all' ? formalizePlatformPoolTitle(card.title) : String(card.title || '').replace(/^(AGY|GPT|OPC)\s*·\s*/, '');
+        const cardPlatform = String(card.platform || '').trim().toLowerCase();
+        const cardIconHtml =
+          scope === 'all'
+            ? platformIconHtml(cardPlatform, 'qh-inline-brand-icon')
+            : `<span class="diag-pool-dot" data-pool="${escapeHtml(card.poolKey)}"></span>`;
         const cardTierHtml =
           scope === 'all' && card.tierBadge
             ? `<span class="diag-badge">${escapeHtml(card.tierBadge)}</span>`
@@ -925,7 +931,7 @@
             `<div class="diag-card diag-q-card">` +
             `  <div class="diag-q-head">` +
             `    <div class="diag-q-title-wrap">` +
-            `      <span class="diag-pool-dot" data-pool="OPC · Zen"></span>` +
+            `      ${cardIconHtml}` +
             `      <span class="diag-q-name">${escapeHtml(displayTitle)}</span>` +
             cardTierHtml +
             `    </div>` +
@@ -989,7 +995,7 @@
             const fillWidth = b.locked || pct === null || pct <= 0 ? 0 : Math.min(100, Math.max(2, pct));
             const showMarker = !b.locked && b.markerPct !== null && b.markerPct !== undefined && pct > 0;
             const clickAttrs = clickable
-              ? `role="button" tabindex="0" aria-pressed="${isPinned ? 'true' : 'false'}" data-pin-pool="${escapeHtml(b.poolKey)}" data-pin-since="${b.sinceSec}" data-pin-key="${escapeHtml(b.pinKey)}" data-pin-lbl="${escapeHtml(`${card.title} · ${b.label}`)}"`
+              ? `role="button" tabindex="0" aria-pressed="${isPinned ? 'true' : 'false'}" data-pin-pool="${escapeHtml(b.poolKey)}" data-pin-since="${b.sinceSec}" data-pin-key="${escapeHtml(b.pinKey)}" data-pin-lbl="${escapeHtml(`${formalizePlatformPoolTitle(card.title)} · ${b.label}`)}"`
               : '';
             const pinChip = clickable
               ? `<span class="diag-q-pin-chip">${isPinned ? '筛选中 ×' : '筛选此周期'}</span>`
@@ -1021,7 +1027,7 @@
           `<div class="diag-card diag-q-card">` +
           `  <div class="diag-q-head">` +
           `    <div class="diag-q-title-wrap">` +
-          `      <span class="diag-pool-dot" data-pool="${escapeHtml(card.poolKey)}"></span>` +
+          `      ${cardIconHtml}` +
           `      <span class="diag-q-name">${escapeHtml(displayTitle)}</span>` +
           cardTierHtml +
           `    </div>` +
@@ -1101,9 +1107,9 @@
         platSel.hidden = false;
         const opts = [
           ['all', '全部端'],
-          ['agy', 'AGY'],
-          ['gpt', 'GPT'],
-          ['opc', 'OPC'],
+          ['agy', 'Antigravity'],
+          ['gpt', 'Codex'],
+          ['opc', 'OpenCode'],
         ];
         platSel.innerHTML = opts
           .map(([v, l]) => `<option value="${v}"${diagState.platform === v ? ' selected' : ''}>${escapeHtml(l)}</option>`)
@@ -1224,7 +1230,7 @@
                   ? `<span class="diag-tag diag-tag--drop">掉缓存</span>`
                   : '';
           const platBadge = scope === 'all' && it.platform
-            ? `<span class="diag-src-tag">${escapeHtml(String(it.platform).toUpperCase())}</span>`
+            ? `<span class="diag-src-tag">${platformIconHtml(it.platform, 'qh-inline-brand-icon qh-inline-brand-icon--sm')}<span>${escapeHtml(platformDisplayName(it.platform))}</span></span>`
             : '';
           const rateStr = it.cacheRate !== null && it.cacheRate !== undefined ? `${(it.cacheRate * 100).toFixed(1)}%` : '--';
           const deltaStr = it.deltaSec !== null && it.deltaSec !== undefined ? `${rateStr} · ${fmtDurSec(it.deltaSec)}` : rateStr;
@@ -1546,8 +1552,8 @@
         scope === 'all'
           ? 'Token 统计 · 三端总览'
           : scope === 'gpt'
-            ? 'Token 统计 · GPT (Codex)'
-            : 'Token 统计 · OPC (OpenCode)';
+            ? 'Token 统计 · Codex'
+            : 'Token 统计 · OpenCode';
     }
 
     const tierGroup = document.getElementById('qh-ta-tier-group');
@@ -1586,7 +1592,7 @@
       const label = sortedDates.length > 2 ? `日期：${sortedDates[0]} 等 ${sortedDates.length} 天` : `日期：${sortedDates.join('、')}`;
       chips.push({ kind: 'date', label });
     }
-    if (taState.pool) chips.push({ kind: 'pool', label: `配额池：${taState.pool}` });
+    if (taState.pool) chips.push({ kind: 'pool', label: `配额池：${formalizePlatformPoolTitle(taState.pool)}` });
     if (taState.model) chips.push({ kind: 'model', label: `模型：${taState.model}` });
     if (taState.project) chips.push({ kind: 'project', label: `项目：${taState.projectName || taState.project}` });
     if (chips.length === 0) {
@@ -1819,7 +1825,7 @@
         ? `<div class="ta-pool-pills">${pools
             .map((p) => {
               const active = taState.pool === p.pool ? ' active' : '';
-              return `<button type="button" class="ta-pool-pill${active}" data-filter-pool="${escapeHtml(p.pool)}"><span>${escapeHtml(p.pool)}</span><strong class="qh-num">${escapeHtml(taFmtMetric(taMetricVal(p)))}</strong><span class="ta-pool-cost qh-num">≈${escapeHtml(fmtMoney(p.costUsd))}</span></button>`;
+              return `<button type="button" class="ta-pool-pill${active}" data-filter-pool="${escapeHtml(p.pool)}"><span>${escapeHtml(formalizePlatformPoolTitle(p.pool))}</span><strong class="qh-num">${escapeHtml(taFmtMetric(taMetricVal(p)))}</strong><span class="ta-pool-cost qh-num">≈${escapeHtml(fmtMoney(p.costUsd))}</span></button>`;
             })
             .join('')}</div>`
         : '';
@@ -1840,11 +1846,11 @@
         rows
           .map((r) => {
             const isPool = taState.modelGroup === 'pools';
-            const name = isPool ? r.pool : r.model;
+            const name = isPool ? formalizePlatformPoolTitle(r.pool) : r.model;
             const val = taMetricVal(r);
             const hit = taCacheRate(r);
             const isSel = isPool ? taState.pool === r.pool : taState.model === r.model;
-            const poolBadge = !isPool && r.pool ? `<span class="ta-pool-tag">${escapeHtml(r.pool)}</span>` : '';
+            const poolBadge = !isPool && r.pool ? `<span class="ta-pool-tag">${escapeHtml(formalizePlatformPoolTitle(r.pool))}</span>` : '';
             const rateTag = !isPool && r.rateSummary ? buildRateSummaryTag(r.rateSummary) : '';
             const rateTagHtml = rateTag
               ? `<span class="ta-rate-tag qh-num" title="官方 API 单价（每百万 Token，随币种切换）">${rateTag}</span>`
@@ -2006,7 +2012,7 @@
             `  <div class="ta-bar-head">` +
             `    <div class="ta-bar-name-wrap">` +
             `      <span class="ta-bar-name" title="${escapeHtml(c.title)}">${escapeHtml(c.title)}</span>` +
-            (c.pool ? `<span class="ta-pool-tag">${escapeHtml(c.pool)}</span>` : '') +
+            (c.pool ? `<span class="ta-pool-tag">${escapeHtml(formalizePlatformPoolTitle(c.pool))}</span>` : '') +
             (subs.length > 0 ? `<button type="button" class="ta-sub-toggle qh-num" data-toggle-conv="${escapeHtml(c.id)}">${expanded ? '收起' : `+${subs.length} 子Agent`}</button>` : '') +
             `    </div>` +
             `    <div class="ta-bar-stats qh-num"><strong>${escapeHtml(taFmtMetric(val))}</strong><span class="ta-cost-val">≈${escapeHtml(fmtMoney(c.costWithSubagents ?? c.costUsd))}</span></div>` +
@@ -2043,7 +2049,7 @@
     if (noticeEl) {
       if (scope === 'all' && payload?.sources?.agy && !payload.sources.agy.available) {
         noticeEl.hidden = false;
-        noticeEl.textContent = 'AGY 托管统计当前未启动，暂展示本地 GPT + OPC 统计；切换「AGY」子页或启动 AGY 后刷新即可合入。';
+        noticeEl.textContent = 'Antigravity 托管统计当前未启动，暂展示本地 Codex + OpenCode 统计；切换「Antigravity」子页或启动 Antigravity 后刷新即可合入。';
       } else {
         noticeEl.hidden = true;
       }
@@ -2763,9 +2769,9 @@
   });
   const PRICING_SUBSCRIPTION_ORDER = ['AGY', 'GPT', 'OPC'];
   const PRICING_SUBSCRIPTION_META = {
-    AGY: { id: 'AGY', name: 'AGY', subtitle: 'Google AI Pro' },
-    GPT: { id: 'GPT', name: 'GPT', subtitle: 'ChatGPT Plus' },
-    OPC: { id: 'OPC', name: 'OPC', subtitle: 'OpenCode Go / Zen' },
+    AGY: { id: 'AGY', name: 'Antigravity', subtitle: 'Google AI Pro' },
+    GPT: { id: 'GPT', name: 'Codex', subtitle: 'ChatGPT Plus' },
+    OPC: { id: 'OPC', name: 'OpenCode', subtitle: 'OpenCode Go / Zen' },
   };
   const PRICING_PROVIDER_ORDER = [
     'openai',
@@ -3272,6 +3278,43 @@
     return '<svg class="qh-pricing-logo-svg qh-brand-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M12 3 20.5 8v8L12 21 3.5 16V8L12 3Z"/></svg>';
   }
 
+  function platformDisplayName(id) {
+    const key = String(id || '').trim().toLowerCase();
+    if (key === 'agy') return 'Antigravity';
+    if (key === 'gpt') return 'Codex';
+    if (key === 'opc') return 'OpenCode';
+    if (key === 'opc-go') return 'OpenCode · Go';
+    if (key === 'opc-zen') return 'OpenCode · Zen';
+    return String(id || '');
+  }
+
+  function platformIconHtml(id, sizeClass = 'qh-inline-brand-icon') {
+    const raw = String(id || '').trim().toLowerCase();
+    const key = raw === 'opc-go' || raw === 'opc-zen' ? 'opc' : raw;
+    if (!PRICING_LOGOS[key]) return '';
+    return `<span class="${escapeHtml(sizeClass)} qh-logo-${key}" aria-hidden="true">${PRICING_LOGOS[key]}</span>`;
+  }
+
+  function formalizePlatformPoolTitle(title) {
+    const raw = String(title || '').trim();
+    if (!raw) return '';
+    if (/^GPT\s*·\s*Codex$/i.test(raw)) return 'Codex';
+    return raw
+      .replace(/^AGY\b/, 'Antigravity')
+      .replace(/^GPT\b/, 'Codex')
+      .replace(/^OPC\b/, 'OpenCode');
+  }
+
+  function formalizeSourceTooltip(text) {
+    const raw = String(text || '').trim();
+    if (!raw) return '';
+    return raw
+      .replace(/\bAGY\b/g, 'Antigravity')
+      .replace(/\bGPT\s*\(Codex JSONL\)/g, 'Codex (JSONL)')
+      .replace(/\bGPT\b/g, 'Codex')
+      .replace(/\bOPC\b/g, 'OpenCode');
+  }
+
   function pricingSubscriptions(data, allModels) {
     const out = {};
     const provided = data?.subscriptions && typeof data.subscriptions === 'object' ? data.subscriptions : {};
@@ -3447,7 +3490,7 @@
       badgeList.push(String(opts.platformBadge));
     }
     const platformBadge = badgeList
-      .map((badge) => `<span class="qh-pricing-badge qh-pricing-badge-platform">${escapeHtml(badge)}</span>`)
+      .map((badge) => `<span class="qh-pricing-badge qh-pricing-badge-platform">${escapeHtml(platformDisplayName(badge))}</span>`)
       .join('');
     const badges =
       platformBadge +
@@ -4324,8 +4367,9 @@
     if (!data) return;
     const s = data.summary || {};
     const hit = s.avgCacheRate !== null && s.avgCacheRate !== undefined ? `${(s.avgCacheRate * 100).toFixed(1)}%` : '--';
+    const scopeLabel = diagActiveScope() === 'all' ? '三端总览' : platformDisplayName(diagActiveScope());
     const lines = [
-      `## 额度与请求诊断报告（${diagActiveScope().toUpperCase()}）`,
+      `## 额度与请求诊断报告（${scopeLabel}）`,
       `- 范围：${diagState.pinnedWindowLabel || diagState.rangePreset}`,
       `- 调用汇总：${s.totalCalls || 0} 次（压缩 ${s.compactionCalls || 0} 次，掉缓存 ${s.cacheDropCalls || 0} 次）`,
       `- 估算费用：${diagFmtCost(s.totalCostUsd, { mode: 'exact' })} ｜ 掉缓存多花：${diagFmtCost(s.cacheDropWasteUsd, { mode: 'exact' })} ｜ 缓存命中率：${hit}`,

@@ -784,7 +784,7 @@ test('UI and CSS contract: neutral .diag-badge, pool dot colors, and scope-aware
   assert.ok(hubJs.includes("'JSONL'"), 'hub.js should include GPT JSONL channel fallback');
   assert.ok(hubJs.includes("'API+CLI'"), 'hub.js should include OPC API+CLI channel fallback');
   assert.ok(hubJs.includes('diag-badge-tip'), 'hub.js should apply diag-badge-tip class on source badge');
-  assert.ok(hubJs.includes('data-tip="${escapeHtml(sourceBadge.tooltip'), 'hub.js should render data-tip on source badge');
+  assert.ok(hubJs.includes('data-tip="${escapeHtml(sourceTooltip'), 'hub.js should render formalized data-tip on source badge');
   assert.ok(hubCss.includes('.diag-badge-tip::after'), 'hub.css should define custom CSS tooltip pseudo-element');
   assert.ok(hubCss.includes('content: attr(data-tip)'), 'hub.css tooltip should read attr(data-tip)');
   assert.ok(hubJs.includes('AbortController'), 'hub.js should abort superseded diag requests');
