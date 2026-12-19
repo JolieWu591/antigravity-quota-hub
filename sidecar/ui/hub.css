@@ -111,6 +111,10 @@
   background: color-mix(in srgb, var(--qh-fg) 18%, transparent);
 }
 
+html {
+  scrollbar-gutter: stable;
+}
+
 html,
 body {
   margin: 0;
@@ -259,12 +263,14 @@ body {
 .qh-subtab.active {
   background: var(--qh-card);
   color: var(--qh-fg);
-  font-weight: 600;
+  font-weight: 500;
+  text-shadow: 0 0 0.01px currentColor;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
 .qh-subbar {
   display: flex;
+  min-height: 34px;
   align-items: center;
   justify-content: flex-start;
   min-width: 0;
@@ -1014,7 +1020,9 @@ html.is-pane .qh-embed-frame {
   color: var(--diag-warn);
 }
 
+.diag-q-pct[data-lvl='crit'],
 .diag-q-pct[data-lvl='err'],
+.diag-q-ftext[data-lvl='crit'],
 .diag-q-ftext[data-lvl='err'] {
   color: var(--diag-err);
 }
@@ -1052,10 +1060,13 @@ html.is-pane .qh-embed-frame {
   background: var(--diag-warn);
 }
 
+.diag-q-fill[data-lvl='crit'],
 .diag-q-fill[data-lvl='err'] {
   background: var(--diag-err);
 }
 
+.diag-q-fill[data-lvl='locked'],
+.diag-q-fill[data-lvl='muted'],
 .diag-q-fill[data-lvl='neutral'] {
   background: var(--diag-muted);
 }
@@ -1104,6 +1115,7 @@ html.is-pane .qh-embed-frame {
   border-color: color-mix(in srgb, var(--diag-warn) 34%, transparent);
 }
 
+.diag-q-fbadge[data-lvl='crit'],
 .diag-q-fbadge[data-lvl='err'] {
   background: color-mix(in srgb, var(--diag-err) 14%, transparent);
   color: var(--diag-err);
@@ -3354,6 +3366,13 @@ html.is-pane .qh-rm-handbar .qh-embed-btn {
   border-color: color-mix(in srgb, var(--qh-warn) 38%, var(--qh-border));
 }
 
+.qh-ds-tip::after {
+  left: auto;
+  right: 0;
+  max-width: min(360px, calc(100vw - 32px));
+  text-align: left;
+}
+
 .qh-pricing-open-btn {
   font-weight: 600;
 }
@@ -4050,13 +4069,15 @@ html.is-pane .qh-rm-handbar .qh-embed-btn {
   border-radius: 10px;
 }
 
-.qh-pricing-logo-svg {
+.qh-pricing-logo-svg,
+.qh-brand-svg {
   display: block;
   width: 18px;
   height: 18px;
 }
 
-.qh-pricing-logo--lg .qh-pricing-logo-svg {
+.qh-pricing-logo--lg .qh-pricing-logo-svg,
+.qh-pricing-logo--lg .qh-brand-svg {
   width: 23px;
   height: 23px;
 }

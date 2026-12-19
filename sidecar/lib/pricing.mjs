@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 /* ------------------------------------------------------------------ */
@@ -9,7 +11,9 @@ import path from 'node:path';
 const DAY_MS = 24 * 3600 * 1000;
 const BJ_OFFSET_MS = 8 * 3600 * 1000;
 const HOUR_MS = 3600 * 1000;
-const MODELS_CACHE_TTL_MS = 24 * HOUR_MS;
+const MODELS_CACHE_TTL_MS = 6 * HOUR_MS;
+const LIVE_SUBS_CACHE_TTL_MS = 6 * HOUR_MS;
+const DEFAULT_LIVE_SUB_TIMEOUT_MS = 6000;
 const HOLIDAY_CACHE_TTL_MS = 7 * DAY_MS;
 const HOLIDAY_FAIL_BACKOFF_MS = 15 * 60 * 1000;
 const DEFAULT_FETCH_TIMEOUT_MS = 8000;
@@ -221,6 +225,14 @@ export const BUILTIN_PRICING_BASELINE = Object.freeze({
   ),
 
   /* Google */
+  'gemini-helium': {
+    in: 1.5,
+    cache: 0.075,
+    out: 7.5,
+    provider: 'google',
+    displayName: 'Gemini Helium',
+    releaseDate: '2026-12-18',
+  },
   'gemini-4-carbon': { in: 4, cache: 0.2, out: 20, provider: 'google', releaseDate: '2026-11-12' },
   'gemini-4-argon': { in: 4, cache: 0.2, out: 20, provider: 'google', releaseDate: '2026-11-12' },
   'gemini-4-neon': { in: 3, cache: 0.15, out: 15, provider: 'google', releaseDate: '2026-12-01' },
@@ -452,6 +464,14 @@ export function compareModelsNewestFirst(a, b) {
 /* ------------------------------------------------------------------ */
 
 const FRIENDLY_MODEL_ALIASES = Object.freeze({
+  'gemini helium': 'gemini-helium',
+  'gemini helium (high)': 'gemini-helium',
+  'gemini neon': 'gemini-4-neon',
+  'gemini neon (high)': 'gemini-4-neon',
+  'gemini carbon': 'gemini-4-carbon',
+  'gemini carbon (high)': 'gemini-4-carbon',
+  'gemini hydrogen': 'gemini-4-hydrogen',
+  'gemini hydrogen (high)': 'gemini-4-hydrogen',
   'gemini 4 neon': 'gemini-4-neon',
   'gemini 4 neon (high)': 'gemini-4-neon',
   'gemini 4 carbon': 'gemini-4-carbon',
@@ -904,6 +924,7 @@ function computeEffective(
 /** Built-in fallback subscription model lists (canonical IDs). */
 export const BUILTIN_SUBSCRIPTION_MODELS = Object.freeze({
   AGY: Object.freeze([
+    'gemini-helium',
     'gemini-4-neon',
     'gemini-4-carbon',
     'gemini-4-argon',
@@ -984,10 +1005,10 @@ function extractSubscriptionsFromModelsDev(data, compacted) {
   const opc = [...BUILTIN_SUBSCRIPTION_MODELS.OPC];
 
   // AGY dynamically discovers newly published next-gen flagship models from
-  // models.dev while keeping the curated baseline above. Restrict to Gemini 4
+  // models.dev while keeping the curated baseline above. Restrict to Gemini 4/5/Helium
   // and Claude Opus/Sonnet 5 families so legacy 1.5/2.0/3.x models never leak in.
   for (const [providerId, pattern] of [
-    ['google', /^gemini-4-/],
+    ['google', /^gemini-(?:4-|5-|helium\b)/],
     ['anthropic', /^claude-(?:opus|sonnet)-5/],
   ]) {
     const models = data?.[providerId]?.models;
@@ -1348,6 +1369,114 @@ function normalizeHolidayDays(days) {
 }
 
 /* ------------------------------------------------------------------ */
+/* First-party real-time subscription discovery helpers                */
+/* ------------------------------------------------------------------ */
+
+const EFFORT_SUFFIX_RE = /-(?:none|minimal|low|medium|high|xhigh|max)$/i;
+
+/**
+ * Parse `agy models` CLI stdout into canonical AGY model IDs.
+ *
+ * @param {string} stdout
+ * @returns {string[]}
+ */
+export function parseAgyModelsOutput(stdout) {
+  const text = String(stdout ?? '');
+  if (!text.trim()) return [];
+  const out = [];
+  const seen = new Set();
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^fetching\b/i.test(line)) continue;
+    const firstCol = line.split(/\s+/)[0]?.trim() || '';
+    if (!firstCol || !/^[a-z0-9][a-z0-9._-]*$/i.test(firstCol)) continue;
+    if (/orchestrator/i.test(firstCol)) continue;
+    const stripped = firstCol.replace(EFFORT_SUFFIX_RE, '');
+    const canonical = normalizePricingModelId(stripped);
+    if (!canonical || seen.has(canonical)) continue;
+    seen.add(canonical);
+    out.push(canonical);
+  }
+  return out;
+}
+
+/**
+ * Read visible Codex models from `~/.codex/models_cache.json`.
+ *
+ * @param {string | null | undefined} codexDir
+ * @returns {string[]}
+ */
+export function readCodexLiveModels(codexDir) {
+  if (!codexDir || typeof codexDir !== 'string') return [];
+  const cacheFile = path.join(codexDir, 'models_cache.json');
+  const parsed = loadJsonFile(cacheFile);
+  const models = Array.isArray(parsed?.models) ? parsed.models : [];
+  if (models.length === 0) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of models) {
+    if (!item || typeof item !== 'object') continue;
+    if (String(item.visibility || '').toLowerCase() === 'hide') continue;
+    const rawId = String(item.slug || item.id || '').trim();
+    if (!rawId) continue;
+    const canonical = normalizePricingModelId(rawId);
+    if (!canonical || seen.has(canonical)) continue;
+    seen.add(canonical);
+    out.push(canonical);
+  }
+  return out;
+}
+
+/**
+ * Parse `opencode models` CLI stdout into canonical OPC (Go + Zen) model IDs.
+ *
+ * @param {string} stdout
+ * @returns {string[]}
+ */
+export function parseOpenCodeModelsOutput(stdout) {
+  const text = String(stdout ?? '');
+  if (!text.trim()) return [];
+  const out = [];
+  const seen = new Set();
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const firstCol = line.split(/\s+/)[0]?.trim() || '';
+    if (!/^(?:opencode-go|opencode|opencode-zen)\//i.test(firstCol)) continue;
+    let canonical = normalizePricingModelId(firstCol);
+    if (!canonical) continue;
+    if (/(?:-ultra-fast|-fast)$/i.test(canonical)) {
+      const base = canonical.replace(/(?:-ultra-fast|-fast)$/i, '');
+      if (base) canonical = base;
+    }
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
+    out.push(canonical);
+  }
+  return out;
+}
+
+function defaultExecCommand(cmd, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const isWin = process.platform === 'win32';
+    const file = isWin ? 'cmd.exe' : cmd;
+    const fileArgs = isWin ? ['/d', '/s', '/c', `${cmd} ${args.join(' ')}`] : args;
+    execFile(
+      file,
+      fileArgs,
+      { timeout: timeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (err && !String(stdout || '').trim()) {
+          reject(err);
+          return;
+        }
+        resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+      },
+    );
+  });
+}
+
+/* ------------------------------------------------------------------ */
 /* Registry                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -1383,6 +1512,28 @@ export function createPricingRegistry(options = {}) {
   const modelsCachePath = opts.modelsCachePath || (dataDir ? path.join(dataDir, 'pricing-registry-cache.json') : null);
   const holidaysCachePath =
     opts.holidaysCachePath || (dataDir ? path.join(dataDir, 'cn-holidays-cache.json') : null);
+  const liveSubsCachePath =
+    opts.liveSubsCachePath || (dataDir ? path.join(dataDir, 'subscription-models-cache.json') : null);
+  const codexDir =
+    typeof opts.codexDir === 'string' && opts.codexDir.trim()
+      ? opts.codexDir.trim()
+      : disableAutoSync
+        ? null
+        : path.join(os.homedir(), '.codex');
+  const liveSubExec =
+    opts.liveSubExec === null
+      ? null
+      : typeof opts.liveSubExec === 'function'
+        ? opts.liveSubExec
+        : typeof opts.execImpl === 'function'
+          ? opts.execImpl
+          : disableAutoSync
+            ? null
+            : defaultExecCommand;
+  const liveSubTimeoutMs =
+    Number.isFinite(opts.liveSubTimeoutMs) && opts.liveSubTimeoutMs > 0
+      ? opts.liveSubTimeoutMs
+      : DEFAULT_LIVE_SUB_TIMEOUT_MS;
   const fetchTimeoutMs =
     Number.isFinite(opts.fetchTimeoutMs) && opts.fetchTimeoutMs > 0
       ? opts.fetchTimeoutMs
@@ -1393,6 +1544,9 @@ export function createPricingRegistry(options = {}) {
   let modelsSubscriptions = normalizeSubscriptionLists(null);
   let modelsSyncedAtMs = null;
   let modelsSource = 'baseline';
+  let liveSubscriptions = { AGY: null, GPT: null, OPC: null };
+  let liveSubSources = { AGY: null, GPT: null, OPC: null };
+  let liveSubsSyncedAtMs = null;
   let overridesEntries = new Map();
   let overridesSignature = null;
   let lastOverrideCheckAt = 0;
@@ -1515,6 +1669,27 @@ export function createPricingRegistry(options = {}) {
           }
           holidayYearMeta = meta;
         }
+      }
+    }
+    if (liveSubsCachePath) {
+      const cached = loadJsonFile(liveSubsCachePath);
+      if (cached && typeof cached === 'object' && cached.subscriptions && typeof cached.subscriptions === 'object') {
+        for (const key of ['AGY', 'GPT', 'OPC']) {
+          const list = cached.subscriptions[key];
+          if (Array.isArray(list) && list.length > 0) {
+            liveSubscriptions[key] = dedupeCanonicalIds(list);
+            liveSubSources[key] = typeof cached.sources?.[key] === 'string' ? cached.sources[key] : 'cache';
+          }
+        }
+        const synced = Date.parse(String(cached.syncedAt || ''));
+        liveSubsSyncedAtMs = Number.isFinite(synced) ? synced : null;
+      }
+    }
+    if (codexDir) {
+      const codexModels = readCodexLiveModels(codexDir);
+      if (codexModels.length > 0) {
+        liveSubscriptions.GPT = codexModels;
+        liveSubSources.GPT = 'codex_cache';
       }
     }
     loadOverridesFromDisk();
@@ -1811,14 +1986,90 @@ export function createPricingRegistry(options = {}) {
     return now - modelsSyncedAtMs > MODELS_CACHE_TTL_MS;
   }
 
+  function liveSubsNeedFetch(now, force) {
+    if (force) return true;
+    if (!liveSubExec && !codexDir) return false;
+    if (!liveSubsSyncedAtMs) return true;
+    return now - liveSubsSyncedAtMs > LIVE_SUBS_CACHE_TTL_MS;
+  }
+
+  async function runLiveCli(cmd, args) {
+    if (!liveSubExec) return '';
+    try {
+      const out = await liveSubExec(cmd, args, liveSubTimeoutMs);
+      if (typeof out === 'string') return out;
+      if (out && typeof out.stdout === 'string') return out.stdout;
+      return '';
+    } catch {
+      return '';
+    }
+  }
+
+  async function refreshLiveSubscriptions(now) {
+    let anyUpdated = false;
+    const tasks = [];
+
+    if (codexDir) {
+      const codexModels = readCodexLiveModels(codexDir);
+      if (codexModels.length > 0) {
+        liveSubscriptions.GPT = codexModels;
+        liveSubSources.GPT = 'codex_cache';
+        anyUpdated = true;
+      }
+    }
+
+    if (liveSubExec) {
+      tasks.push(
+        runLiveCli('agy', ['models']).then((stdout) => {
+          const agyModels = parseAgyModelsOutput(stdout);
+          if (agyModels.length > 0) {
+            liveSubscriptions.AGY = agyModels;
+            liveSubSources.AGY = 'cli';
+            anyUpdated = true;
+          }
+        }),
+      );
+      tasks.push(
+        runLiveCli('opencode', ['models']).then((stdout) => {
+          const opcModels = parseOpenCodeModelsOutput(stdout);
+          if (opcModels.length > 0) {
+            liveSubscriptions.OPC = opcModels;
+            liveSubSources.OPC = 'cli';
+            anyUpdated = true;
+          }
+        }),
+      );
+    }
+
+    if (tasks.length > 0) {
+      await Promise.all(tasks.map((p) => Promise.resolve(p).catch(() => {})));
+    }
+
+    if (anyUpdated) {
+      liveSubsSyncedAtMs = now;
+      bumpPricingVersion();
+      if (liveSubsCachePath) {
+        writeJsonAtomic(liveSubsCachePath, {
+          version: 1,
+          syncedAt: new Date(now).toISOString(),
+          subscriptions: liveSubscriptions,
+          sources: liveSubSources,
+        });
+      }
+    }
+    return anyUpdated;
+  }
+
   async function refresh({ force = false, nowMs } = {}) {
     const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : nowFn();
     const result = {
       ok: true,
       modelsUpdated: false,
       holidaysUpdated: false,
+      subscriptionsUpdated: false,
       syncedAt: modelsSyncedAtMs ? new Date(modelsSyncedAtMs).toISOString() : null,
       holidaySyncedAt: holidaySyncedAtMs ? new Date(holidaySyncedAtMs).toISOString() : null,
+      subscriptionsSyncedAt: liveSubsSyncedAtMs ? new Date(liveSubsSyncedAtMs).toISOString() : null,
     };
     if (inflightRefresh && !force) return inflightRefresh;
     const run = (async () => {
@@ -1837,10 +2088,18 @@ export function createPricingRegistry(options = {}) {
           }),
         );
       }
+      if (liveSubsNeedFetch(now, force)) {
+        tasks.push(
+          refreshLiveSubscriptions(now).then((updated) => {
+            result.subscriptionsUpdated = updated;
+          }),
+        );
+      }
       await Promise.all(tasks.map((p) => Promise.resolve(p).catch(() => false)));
       loadOverridesFromDisk();
       result.syncedAt = modelsSyncedAtMs ? new Date(modelsSyncedAtMs).toISOString() : null;
       result.holidaySyncedAt = holidaySyncedAtMs ? new Date(holidaySyncedAtMs).toISOString() : null;
+      result.subscriptionsSyncedAt = liveSubsSyncedAtMs ? new Date(liveSubsSyncedAtMs).toISOString() : null;
       return result;
     })();
     inflightRefresh = run;
@@ -1854,9 +2113,12 @@ export function createPricingRegistry(options = {}) {
   }
 
   async function ensureFresh({ nowMs } = {}) {
-    if (disableAutoSync || !fetchFn) return null;
+    if (disableAutoSync && !fetchFn && !liveSubExec) return null;
     const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : nowFn();
-    if (!modelsNeedFetch(now, false) && !needsHolidayFetch(now, false)) return null;
+    const needModels = Boolean(fetchFn) && modelsNeedFetch(now, false);
+    const needHolidays = Boolean(fetchFn) && needsHolidayFetch(now, false);
+    const needSubs = !disableAutoSync && liveSubsNeedFetch(now, false);
+    if (!needModels && !needHolidays && !needSubs) return null;
     try {
       return await refresh({ force: false, nowMs: now });
     } catch {
@@ -1952,27 +2214,49 @@ export function createPricingRegistry(options = {}) {
       else if (/opc|zen|open/.test(plat)) observed.OPC.push(entry.canonicalId);
     }
 
+    // Refresh fast local Codex models_cache.json on demand whenever present.
+    if (codexDir) {
+      const liveCodex = readCodexLiveModels(codexDir);
+      if (liveCodex.length > 0) {
+        liveSubscriptions.GPT = liveCodex;
+        liveSubSources.GPT = 'codex_cache';
+      }
+    }
+
     const buildSubscription = (key) => {
       const meta = SUBSCRIPTION_META[key];
-      const ids = dedupeCanonicalIds([
-        ...modelsSubscriptions[key],
-        ...BUILTIN_SUBSCRIPTION_MODELS[key],
-        ...observed[key],
-      ]);
+      const liveList = Array.isArray(liveSubscriptions[key]) && liveSubscriptions[key].length > 0
+        ? liveSubscriptions[key]
+        : null;
+      const source = liveList
+        ? liveSubSources[key] || 'cli'
+        : modelsSource === 'models.dev'
+          ? 'models.dev'
+          : 'baseline';
+      const ids = liveList
+        ? dedupeCanonicalIds(liveList)
+        : dedupeCanonicalIds([
+            ...modelsSubscriptions[key],
+            ...BUILTIN_SUBSCRIPTION_MODELS[key],
+            ...observed[key],
+          ]);
       const selected = [];
       for (const canonicalId of ids) {
-        const entry = lookupByCanonical.get(canonicalId);
-        if (!entry) continue;
-        if (entry.source === 'fallback' || entry.approx) continue;
-        if (!(Number(entry.in) > 0 || Number(entry.out) > 0)) continue;
-        // Keep allModels / providers as a strict superset of subscriptions:
-        // locally observed prefix-fallback models must appear in 全部模型 too.
-        if (!allModelCanonicals.has(canonicalId)) {
+        let entry = lookupByCanonical.get(canonicalId);
+        if (!entry) {
           const resolved = resolveModelPricing(canonicalId, { timestampMs: now });
-          const catalogEntry = buildCatalogEntry(canonicalId, canonicalId, resolved, null);
-          allModels.push(catalogEntry);
+          entry = buildCatalogEntry(canonicalId, canonicalId, resolved, null);
+        }
+        // For first-party live AGY/GPT lists, include every real model even if day-0 (approx).
+        // For OPC or fallback lists, require a real upstream official price (excludes anonymous $0 test slugs).
+        const allowApproxLive = Boolean(liveList && (key === 'AGY' || key === 'GPT'));
+        if (!allowApproxLive && (entry.source === 'fallback' || entry.approx)) continue;
+        if (!(Number(entry.in) > 0 || Number(entry.out) > 0)) continue;
+        // Keep allModels / providers as a strict superset of subscriptions.
+        if (!allModelCanonicals.has(canonicalId)) {
+          allModels.push(entry);
           allModelCanonicals.add(canonicalId);
-          lookupByCanonical.set(canonicalId, catalogEntry);
+          lookupByCanonical.set(canonicalId, entry);
         }
         selected.push({ ...lookupByCanonical.get(canonicalId), platform: key });
       }
@@ -1981,6 +2265,7 @@ export function createPricingRegistry(options = {}) {
         id: meta.id,
         name: meta.name,
         subtitle: meta.subtitle,
+        source,
         models: selected,
       };
     };
@@ -2024,6 +2309,7 @@ export function createPricingRegistry(options = {}) {
       pricingVersion,
       holidaySyncedAt: holidaySyncedAtMs ? new Date(holidaySyncedAtMs).toISOString() : null,
       holidayYears: getHolidayYears(),
+      subscriptionsSyncedAt: liveSubsSyncedAtMs ? new Date(liveSubsSyncedAtMs).toISOString() : null,
       deepseekStatus: getDeepSeekStatus(now),
       activeModels: activeEntries,
       allModels,

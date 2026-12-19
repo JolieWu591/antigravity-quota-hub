@@ -733,8 +733,12 @@ test('hub.js runtime: read-only DeepSeek pill, 3-tab pricing drill-down, favorit
   const diagDsPill = env.elementsById.get('qh-diag-ds-pill');
   assert.equal(diagDsPill.textContent, 'DeepSeek 闲时 5 折');
   assert.ok(diagDsPill.className.includes('is-offpeak'));
-  assert.ok(String(diagDsPill.title).includes('忙时：工作日 09-12 / 14-18（北京时间，含法定调休补班）'));
-  assert.ok(String(diagDsPill.title).includes('原因：非忙时时段'));
+  assert.ok(diagDsPill.className.includes('diag-badge-tip'));
+  assert.ok(diagDsPill.className.includes('qh-ds-tip'));
+  assert.equal(diagDsPill.getAttribute('title'), null, 'DeepSeek pill must use themed data-tip popover instead of native title');
+  const dsTip = diagDsPill.getAttribute('data-tip') || '';
+  assert.ok(dsTip.includes('忙时：工作日 09-12 / 14-18（北京时间，含法定调休补班）'));
+  assert.ok(dsTip.includes('原因：非忙时时段'));
 
   // Clicking the status pill must NOT open the pricing drawer.
   diagDsPill.dispatch('click');
@@ -782,13 +786,13 @@ test('hub.js runtime: read-only DeepSeek pill, 3-tab pricing drill-down, favorit
   assert.equal(tableWrap.hidden, false);
   assert.equal(breadcrumb.hidden, true);
   const favBody = tbody.innerHTML;
-  assert.ok(favBody.includes('data-fav-id="gemini-4-neon"'));
-  assert.ok(favBody.includes('data-fav-id="gpt-6.3-astra"'));
-  assert.ok(favBody.includes('data-fav-id="deepseek-v4.1-flash"'));
+  assert.ok(favBody.includes('data-fav-id="AGY:gemini-4-neon"'));
+  assert.ok(favBody.includes('data-fav-id="GPT:gpt-6.3-astra"'));
+  assert.ok(favBody.includes('data-fav-id="OPC:deepseek-v4.1-flash"'));
   assert.ok(favBody.includes('★'), 'favorited rows show a filled star');
-  const neonIdx = favBody.indexOf('data-fav-id="gemini-4-neon"');
-  const dsIdx = favBody.indexOf('data-fav-id="deepseek-v4.1-flash"');
-  const astraIdx = favBody.indexOf('data-fav-id="gpt-6.3-astra"');
+  const neonIdx = favBody.indexOf('data-fav-id="AGY:gemini-4-neon"');
+  const dsIdx = favBody.indexOf('data-fav-id="OPC:deepseek-v4.1-flash"');
+  const astraIdx = favBody.indexOf('data-fav-id="GPT:gpt-6.3-astra"');
   assert.ok(neonIdx < dsIdx && dsIdx < astraIdx, 'favorites must be sorted newest-to-oldest (2026-12-01 > 2026-11-25 > 2026-11-18)');
   assert.ok(favBody.includes('gemini-4-neon · Google'));
   assert.ok(favBody.includes('2026-12-01'));
@@ -805,16 +809,16 @@ test('hub.js runtime: read-only DeepSeek pill, 3-tab pricing drill-down, favorit
   assert.ok(favBody.includes('入 $16.00 / 缓 $0.80 / 出 $60.00'));
   assert.equal(env.elementsById.get('qh-pricing-foot').textContent.includes('共 3 个常用模型'), true);
 
-  // Toggle favorite in 常用模型 -> persists canonical key and removes row immediately.
-  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'gemini-4-neon' });
+  // Toggle favorite in 常用模型 -> persists channel-scoped key and removes row immediately.
+  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'AGY:gemini-4-neon' });
   assert.deepEqual(JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')), [
-    'gpt-6.3-astra',
-    'deepseek-v4.1-flash',
+    'GPT:gpt-6.3-astra',
+    'OPC:deepseek-v4.1-flash',
   ]);
   assert.equal(tbody.innerHTML.includes('gemini-4-neon'), false);
   assert.equal(env.elementsById.get('qh-pricing-foot').textContent.includes('共 2 个常用模型'), true);
   // Restore default favorite.
-  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'gemini-4-neon' });
+  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'AGY:gemini-4-neon' });
   assert.equal(JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')).length, 3);
 
   // 我的订阅 tab without platform selected: exactly 3 platform cards, ZERO model rows.
@@ -855,20 +859,20 @@ test('hub.js runtime: read-only DeepSeek pill, 3-tab pricing drill-down, favorit
     assert.ok(dscOrder[i - 1] < dscOrder[i], 'OPC models must sort newest-to-oldest');
   }
   assert.ok(
-    /data-pricing-fav-toggle="deepseek-v4\.1-flash"[^>]*>★</.test(opcBody),
+    /data-pricing-fav-toggle="OPC:deepseek-v4\.1-flash"[^>]*>★</.test(opcBody),
     'already-starred model must show filled star in place',
   );
-  assert.ok(/data-pricing-fav-toggle="minimax-m3"[^>]*>☆</.test(opcBody));
+  assert.ok(/data-pricing-fav-toggle="OPC:minimax-m3"[^>]*>☆</.test(opcBody));
   // Toggle an OPC favorite right inside the subscription drill-down.
-  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'deepseek-v4.1-flash' });
+  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'OPC:deepseek-v4.1-flash' });
   assert.deepEqual(JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')).sort(), [
-    'gemini-4-neon',
-    'gpt-6.3-astra',
+    'AGY:gemini-4-neon',
+    'GPT:gpt-6.3-astra',
   ]);
-  assert.ok(tbody.innerHTML.includes('data-pricing-fav-toggle="deepseek-v4.1-flash"'));
-  assert.ok(/data-pricing-fav-toggle="deepseek-v4\.1-flash"[^>]*>☆</.test(tbody.innerHTML));
-  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'deepseek-v4.1-flash' });
-  assert.equal(JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')).includes('deepseek-v4.1-flash'), true);
+  assert.ok(tbody.innerHTML.includes('data-pricing-fav-toggle="OPC:deepseek-v4.1-flash"'));
+  assert.ok(/data-pricing-fav-toggle="OPC:deepseek-v4\.1-flash"[^>]*>☆</.test(tbody.innerHTML));
+  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'OPC:deepseek-v4.1-flash' });
+  assert.equal(JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')).includes('OPC:deepseek-v4.1-flash'), true);
 
   // Back to platform cards.
   clickDataset(env, 'qh-pricing-breadcrumb', { pricingBack: 'subscriptions' });
@@ -1028,13 +1032,13 @@ test('pricing drawer restores persisted favorites, shows empty state when none, 
   env.elementsById.get('qh-diag-pricing-btn').dispatch('click');
   await new Promise((r) => setTimeout(r, 20));
   const tbody = env.elementsById.get('qh-pricing-tbody');
-  // Persisted legacy PLATFORM:canonicalId favorites migrate transparently on read, sorted newest-first.
+  // Persisted PLATFORM:canonicalId favorites are kept intact, sorted newest-first.
   assert.deepEqual(JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')), [
-    'deepseek-v4.1-flash',
-    'gpt-6.3-astra',
+    'OPC:deepseek-v4.1-flash',
+    'GPT:gpt-6.3-astra',
   ]);
-  assert.ok(tbody.innerHTML.includes('data-fav-id="deepseek-v4.1-flash"'));
-  assert.ok(tbody.innerHTML.includes('data-fav-id="gpt-6.3-astra"'));
+  assert.ok(tbody.innerHTML.includes('data-fav-id="OPC:deepseek-v4.1-flash"'));
+  assert.ok(tbody.innerHTML.includes('data-fav-id="GPT:gpt-6.3-astra"'));
   assert.equal(tbody.innerHTML.includes('gemini-4-neon'), false);
   assert.ok(tbody.innerHTML.indexOf('2026-11-25') < tbody.innerHTML.indexOf('2026-11-18'));
   const statusHtml = env.elementsById.get('qh-pricing-status').innerHTML;
@@ -1042,8 +1046,8 @@ test('pricing drawer restores persisted favorites, shows empty state when none, 
   assert.ok(statusHtml.includes('忙时时段'));
 
   // Unstar all favorites -> friendly empty state with jump button to 我的订阅.
-  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'deepseek-v4.1-flash' });
-  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'gpt-6.3-astra' });
+  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'OPC:deepseek-v4.1-flash' });
+  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'GPT:gpt-6.3-astra' });
   assert.deepEqual(JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')), []);
   assert.ok(tbody.innerHTML.includes('data-pricing-goto="subscriptions"'));
   assert.equal(tbody.innerHTML.includes('gemini-4-neon'), false);
@@ -1144,72 +1148,68 @@ function makeFocusProbe(env, name) {
   return el;
 }
 
-test('pricing favorites are canonical across tabs, dedupe in 常用模型, and show subscription/provider badges', async () => {
+test('pricing favorites are isolated per subscription channel, 全部模型 hides stars, and re-entry resets drill-down', async () => {
   const { html, js } = readUi();
   const payload = samplePricingPayload();
   const luna = payload.subscriptions.OPC.models.find((m) => m.canonicalId === 'gpt-6-luna');
   assert.ok(luna, 'sample payload should contain gpt-6-luna in OPC');
   payload.subscriptions.GPT.models.push({ ...luna, platform: 'GPT' });
   payload.allModels.push({ ...luna, platform: 'OPC' });
-  const kimi = {
-    ...payload.subscriptions.OPC.models[0],
-    id: 'kimi-k3',
-    canonicalId: 'kimi-k3',
-    displayName: 'Kimi K3',
-    provider: 'moonshotai',
-    platform: 'moonshotai',
-    releaseDate: '2026-10-01',
-  };
-  payload.allModels.push(kimi);
 
   const env = makeFakeHubEnv({
     html,
     pricingPayload: payload,
     diagPayload: sampleDiagPayload(),
     tokensPayload: sampleTokensPayload(),
+    initialStorage: {
+      // Bare legacy entries migrate transparently to SUBSCRIPTION:canonicalId.
+      'qh-pricing-favorites-v1': JSON.stringify(['gemini-4-neon', 'gpt-6.3-astra', 'deepseek-v4.1-flash']),
+    },
   });
   vm.runInNewContext(js, env.context);
   await waitMs(40);
   env.elementsById.get('qh-diag-pricing-btn').dispatch('click');
   await waitMs(30);
   const tbody = env.elementsById.get('qh-pricing-tbody');
+  const cards = env.elementsById.get('qh-pricing-cards');
 
-  // Star gpt-6-luna from the OPC drill-down: persisted key is canonical only.
+  // Legacy bare keys migrated to scoped channel keys.
+  assert.deepEqual(JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')), [
+    'AGY:gemini-4-neon',
+    'GPT:gpt-6.3-astra',
+    'OPC:deepseek-v4.1-flash',
+  ]);
+
+  // Star gpt-6-luna in OPC -> ONLY OPC:gpt-6-luna is starred, GPT:gpt-6-luna remains unstarred!
   clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'subscriptions' });
   clickDataset(env, 'qh-pricing-cards', { pricingPlatform: 'OPC' });
-  assert.ok(/data-fav-id="gpt-6-luna"[^>]*aria-pressed="false"/.test(tbody.innerHTML));
-  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'gpt-6-luna' });
-  const stored = JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1'));
-  assert.ok(stored.includes('gpt-6-luna'));
-  assert.equal(stored.some((k) => k.includes(':')), false, 'favorites must be stored as canonical IDs only');
-  assert.ok(/data-fav-id="gpt-6-luna"[^>]*aria-pressed="true"/.test(tbody.innerHTML));
-  assert.ok(/data-pricing-fav-toggle="gpt-6-luna"[^>]*>★</.test(tbody.innerHTML));
+  assert.ok(/data-fav-id="OPC:gpt-6-luna"[^>]*aria-pressed="false"/.test(tbody.innerHTML));
+  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'OPC:gpt-6-luna' });
+  assert.ok(JSON.parse(env.localStorageMap.get('qh-pricing-favorites-v1')).includes('OPC:gpt-6-luna'));
+  assert.ok(/data-fav-id="OPC:gpt-6-luna"[^>]*aria-pressed="true"/.test(tbody.innerHTML));
 
-  // 常用模型 keeps exactly one row for the model, with both subscription badges.
-  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'favorites' });
-  const favHtml = tbody.innerHTML;
-  assert.equal((favHtml.match(/data-fav-id="gpt-6-luna"/g) || []).length, 1);
-  assert.ok(favHtml.includes('qh-pricing-badge-platform">GPT<'));
-  assert.ok(favHtml.includes('qh-pricing-badge-platform">OPC<'));
-
-  // Same star state appears in the GPT subscription drill-down and 全部模型 search.
-  clickDataset(env, 'qh-pricing-breadcrumb', { pricingBack: 'subscriptions' });
+  // Clicking 我的订阅 tab again resets directly to the 3-platform card grid!
   clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'subscriptions' });
-  clickDataset(env, 'qh-pricing-cards', { pricingPlatform: 'GPT' });
-  assert.ok(/data-fav-id="gpt-6-luna"[^>]*aria-pressed="true"/.test(tbody.innerHTML));
-  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'all' });
-  setSearch(env, 'gpt-6-luna');
-  assert.ok(/data-fav-id="gpt-6-luna"[^>]*aria-pressed="true"/.test(tbody.innerHTML));
-  env.elementsById.get('qh-pricing-search-clear').dispatch('click');
+  assert.equal(cards.hidden, false, 're-clicking 我的订阅 must reset to platform card grid');
+  assert.equal(tbody.innerHTML, '');
 
-  // Starring a non-subscribed provider model shows its provider badge in 常用模型.
-  setSearch(env, 'kimi-k3');
-  assert.ok(/data-fav-id="kimi-k3"[^>]*aria-pressed="false"/.test(tbody.innerHTML));
-  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'kimi-k3' });
-  env.elementsById.get('qh-pricing-search-clear').dispatch('click');
+  // Drill into GPT: gpt-6-luna must NOT show a filled star because only OPC:gpt-6-luna was starred!
+  clickDataset(env, 'qh-pricing-cards', { pricingPlatform: 'GPT' });
+  assert.ok(/data-fav-id="GPT:gpt-6-luna"[^>]*aria-pressed="false"/.test(tbody.innerHTML));
+
+  // Close & reopen drawer -> drill-down state resets cleanly to card grid when entering 我的订阅 / 全部模型.
+  env.elementsById.get('qh-pricing-close').dispatch('click');
+  env.elementsById.get('qh-diag-pricing-btn').dispatch('click');
+  await waitMs(20);
+  assert.equal(cards.hidden, false, 'reopening drawer while on 我的订阅 must start at platform card grid');
+
+  // 全部模型 (pure provider catalog) renders NO subscription star buttons, and re-entry resets to provider cards.
+  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'all' });
+  clickDataset(env, 'qh-pricing-cards', { pricingProvider: 'openai' });
+  assert.equal(tbody.innerHTML.includes('data-pricing-fav-toggle'), false, '全部模型 must not show channel-ambiguous stars');
   clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'favorites' });
-  assert.equal((tbody.innerHTML.match(/data-fav-id="kimi-k3"/g) || []).length, 1);
-  assert.ok(tbody.innerHTML.includes('qh-pricing-badge-platform">Moonshot / Kimi<'));
+  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'all' });
+  assert.equal(cards.hidden, false, 're-entering 全部模型 must always start at provider card grid');
 });
 
 test('multi-tab favorites/currency storage sync and latest-read toggles prevent clobbering', async () => {
@@ -1230,24 +1230,24 @@ test('multi-tab favorites/currency storage sync and latest-read toggles prevent 
   // Another tab writes favorites -> storage event updates the open drawer immediately.
   const favStorageId = 'qh-pricing-favorites-v1';
   const curStorageId = 'qh-diag-currency-v1';
-  const remoteFavs = ['gpt-6.3-astra', 'gemini-4-argon'];
+  const remoteFavs = ['GPT:gpt-6.3-astra', 'AGY:gemini-4-argon'];
   env.localStorageMap.set(favStorageId, JSON.stringify(remoteFavs));
   for (const fn of env.windowListeners.get('storage') || []) {
     fn({ key: favStorageId, newValue: JSON.stringify(remoteFavs) });
   }
-  assert.ok(tbody.innerHTML.includes('data-fav-id="gemini-4-argon"'));
-  assert.equal(tbody.innerHTML.includes('data-fav-id="gemini-4-neon"'), false);
+  assert.ok(tbody.innerHTML.includes('data-fav-id="AGY:gemini-4-argon"'));
+  assert.equal(tbody.innerHTML.includes('data-fav-id="AGY:gemini-4-neon"'), false);
   assert.equal(env.elementsById.get('qh-pricing-foot').textContent.includes('共 2 个常用模型'), true);
 
   // External edit without a storage event: toggle must re-read latest before writing.
-  env.localStorageMap.set(favStorageId, JSON.stringify(['gemini-4-neon']));
-  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'gpt-6.3-astra' });
+  env.localStorageMap.set(favStorageId, JSON.stringify(['AGY:gemini-4-neon']));
+  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'GPT:gpt-6.3-astra' });
   assert.deepEqual(JSON.parse(env.localStorageMap.get(favStorageId)), [
-    'gemini-4-neon',
-    'gpt-6.3-astra',
+    'AGY:gemini-4-neon',
+    'GPT:gpt-6.3-astra',
   ]);
-  assert.ok(tbody.innerHTML.includes('data-fav-id="gemini-4-neon"'));
-  assert.ok(tbody.innerHTML.includes('data-fav-id="gpt-6.3-astra"'));
+  assert.ok(tbody.innerHTML.includes('data-fav-id="AGY:gemini-4-neon"'));
+  assert.ok(tbody.innerHTML.includes('data-fav-id="GPT:gpt-6.3-astra"'));
 
   // Currency change in another tab syncs the drawer and shared controls.
   env.localStorageMap.set(curStorageId, 'CNY');
@@ -1300,19 +1300,19 @@ test('pricing drawer preserves keyboard focus across drill-down, back, and star 
   // Star toggle inside subscription drill-down keeps focus on the same model star.
   clickDataset(env, 'qh-pricing-cards', { pricingPlatform: 'OPC' });
   const starProbe = makeFocusProbe(env, 'star');
-  tbody.querySelector = (sel) => (sel === '[data-fav-id="deepseek-v4.1-flash"]' ? starProbe : null);
-  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'deepseek-v4.1-flash' });
+  tbody.querySelector = (sel) => (sel === '[data-fav-id="OPC:deepseek-v4.1-flash"]' ? starProbe : null);
+  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'OPC:deepseek-v4.1-flash' });
   assert.equal(env.documentObj.activeElement, starProbe, 'star toggle keeps focus on same model star');
 
   // Unstarring from 常用模型 removes the row: fallback to the next focusable row star.
   clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'favorites' });
   const fallbackProbe = makeFocusProbe(env, 'fallback-star');
   tbody.querySelector = (sel) => {
-    if (sel === '[data-fav-id="gemini-4-neon"]') return null;
+    if (sel === '[data-fav-id="AGY:gemini-4-neon"]') return null;
     if (sel === '[data-fav-id]') return fallbackProbe;
     return null;
   };
-  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'gemini-4-neon' });
+  clickDataset(env, 'qh-pricing-tbody', { pricingFavToggle: 'AGY:gemini-4-neon' });
   assert.equal(env.documentObj.activeElement, fallbackProbe, 'removed favorite row falls back to next star');
 });
 
@@ -1384,7 +1384,7 @@ test('provider display-name search matches consistently across all three pricing
     diagPayload: sampleDiagPayload(),
     tokensPayload: sampleTokensPayload(),
     initialStorage: {
-      'qh-pricing-favorites-v1': JSON.stringify(['kimi-k3', 'qwen-4-max', 'glm-5', 'mimo-2']),
+      'qh-pricing-favorites-v1': JSON.stringify(['OPC:kimi-k3', 'OPC:qwen-4-max', 'OPC:glm-5', 'OPC:mimo-2']),
     },
   });
   vm.runInNewContext(js, env.context);
@@ -1405,8 +1405,8 @@ test('provider display-name search matches consistently across all three pricing
   for (const { id, other, queries } of cases) {
     for (const query of queries) {
       setSearch(env, query);
-      assert.ok(tbody.innerHTML.includes(`data-fav-id="${id}"`), `常用模型 search "${query}" should match ${id}`);
-      assert.equal(tbody.innerHTML.includes(`data-fav-id="${other}"`), false, `常用模型 search "${query}" should not match ${other}`);
+      assert.ok(tbody.innerHTML.includes(`data-fav-id="OPC:${id}"`), `常用模型 search "${query}" should match ${id}`);
+      assert.equal(tbody.innerHTML.includes(`data-fav-id="OPC:${other}"`), false, `常用模型 search "${query}" should not match ${other}`);
     }
   }
   clearSearch();
@@ -1416,20 +1416,34 @@ test('provider display-name search matches consistently across all three pricing
   for (const { id, other, queries } of cases) {
     for (const query of queries) {
       setSearch(env, query);
-      assert.ok(tbody.innerHTML.includes(`data-fav-id="${id}"`), `我的订阅 search "${query}" should match ${id}`);
-      assert.equal(tbody.innerHTML.includes(`data-fav-id="${other}"`), false, `我的订阅 search "${query}" should not match ${other}`);
+      assert.ok(tbody.innerHTML.includes(`data-fav-id="OPC:${id}"`), `我的订阅 search "${query}" should match ${id}`);
+      assert.equal(tbody.innerHTML.includes(`data-fav-id="OPC:${other}"`), false, `我的订阅 search "${query}" should not match ${other}`);
     }
   }
   clearSearch();
 
-  // 全部模型 tab
+  // 全部模型 tab (no stars, verify canonical IDs directly)
   clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'all' });
   for (const { id, other, queries } of cases) {
     for (const query of queries) {
       setSearch(env, query);
-      assert.ok(tbody.innerHTML.includes(`data-fav-id="${id}"`), `全部模型 search "${query}" should match ${id}`);
-      assert.equal(tbody.innerHTML.includes(`data-fav-id="${other}"`), false, `全部模型 search "${query}" should not match ${other}`);
+      assert.ok(tbody.innerHTML.includes(id), `全部模型 search "${query}" should match ${id}`);
+      assert.equal(tbody.innerHTML.includes(other), false, `全部模型 search "${query}" should not match ${other}`);
     }
   }
   clearSearch();
+});
+
+test('CSS fixes: low-quota [data-lvl=crit] red styling, scrollbar-gutter stability, themed DS tooltip and official models.dev SVGs', () => {
+  const { html, css, js } = readUi();
+  assert.ok(css.includes(".diag-q-fill[data-lvl='crit']"), 'low quota <=10% fill bar must style data-lvl=crit in red');
+  assert.ok(css.includes(".diag-q-pct[data-lvl='crit']"), 'low quota <=10% percentage must style data-lvl=crit in red');
+  assert.ok(css.includes(".diag-q-fbadge[data-lvl='crit']"), 'critical forecast badge must style data-lvl=crit in red');
+  assert.ok(css.includes('scrollbar-gutter: stable'), 'html must reserve scrollbar gutter to stop tab-switch horizontal jitter');
+  assert.ok(css.includes('.qh-ds-tip::after'), 'DeepSeek status pill must use right-aligned themed popover');
+  assert.ok(html.includes('id="qh-diag-ds-pill" class="qh-ds-pill diag-badge-tip qh-ds-tip"'));
+  assert.ok(html.includes('id="qh-ta-ds-pill" class="qh-ds-pill diag-badge-tip qh-ds-tip"'));
+  assert.ok(js.includes('M32.8377 17.282'), 'OpenAI logo must use authentic official models.dev vector SVG path');
+  assert.ok(js.includes('M35.6638 9.91965'), 'DeepSeek logo must use authentic official models.dev vector SVG path');
+  assert.ok(js.includes('M26.9568 9.88184'), 'Anthropic logo must use authentic official models.dev vector SVG path');
 });

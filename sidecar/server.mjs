@@ -279,12 +279,20 @@ function createQuotaRuntime(options = {}) {
         : typeof fetch === 'function'
           ? fetch
           : null;
+  const pricingLiveSubExec =
+    typeof options.liveSubExec === 'function'
+      ? options.liveSubExec
+      : disablePricingSync || typeof options.fetchImpl === 'function' || typeof options.pricingFetchImpl === 'function'
+        ? null
+        : undefined;
   const pricingRegistry =
     options.pricingRegistry ||
     createPricingRegistry({
       dataDir,
       nowFn,
       fetchFn: pricingFetchFn,
+      codexDir,
+      liveSubExec: pricingLiveSubExec,
       disableAutoSync: disablePricingSync || !pricingFetchFn,
     });
   const observedPricingModels = new Map();

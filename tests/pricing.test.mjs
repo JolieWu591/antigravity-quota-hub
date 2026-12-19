@@ -16,6 +16,9 @@ import {
   getDefaultPricingRegistry,
   isDeepSeekOffPeak,
   normalizePricingModelId,
+  parseAgyModelsOutput,
+  parseOpenCodeModelsOutput,
+  readCodexLiveModels,
   resolveModelPricing,
 } from '../sidecar/lib/pricing.mjs';
 
@@ -1093,8 +1096,8 @@ test('getCatalogSnapshot sorts newest-first, exposes dynamic subscriptions and p
 
   assert.ok(snap.allModels.every((m) => m.id === m.canonicalId && typeof m.releaseDate === 'string'));
   assert.ok(snap.activeModels.every((m) => m.id === m.canonicalId && typeof m.releaseDate === 'string'));
-  assert.equal(snap.allModels[0].releaseDate, '2026-12-09');
-  assert.equal(snap.allModels[0].canonicalId, 'gpt-6.3-astra');
+  assert.equal(snap.allModels[0].releaseDate, '2026-12-18');
+  assert.equal(snap.allModels[0].canonicalId, 'gemini-helium');
   assert.equal(snap.allModels[snap.allModels.length - 1].releaseDate, '2025-03-24');
 
   const gptIds = snap.subscriptions.GPT.models.map((m) => m.canonicalId);
@@ -1292,4 +1295,100 @@ test('subscriptions stay a subset of allModels and providers counts for offline 
       assert.ok(allIds.includes(model.canonicalId), `${key} model ${model.canonicalId} missing from allModels`);
     }
   }
+});
+
+test('first-party live subscription parsers parse agy models, codex models_cache.json, and opencode models', (t) => {
+  const agyParsed = parseAgyModelsOutput(`
+Fetching available models...
+gemini-4-neon-high\tGemini Neon (High)
+gemini-4-neon-low\tGemini Neon (Low)
+gemini-helium-high\tGemini Helium (High)
+gemini-helium-xhigh\tGemini Helium (XHigh)
+gemini-pro-orchestrator-neon\tOrchestrator (Neon)
+claude-opus-5-5-high\tClaude Opus 5.5 (High)
+`);
+  assert.deepEqual(agyParsed, ['gemini-4-neon', 'gemini-helium', 'claude-opus-5-5']);
+
+  const codexDir = makeTempDir(t);
+  fs.writeFileSync(
+    path.join(codexDir, 'models_cache.json'),
+    JSON.stringify({
+      models: [
+        { slug: 'gpt-6.3-astra', visibility: 'list' },
+        { slug: 'gpt-6.2-sol', visibility: 'list' },
+        { slug: 'gpt-reserve', visibility: 'hide' },
+      ],
+    }),
+    'utf8',
+  );
+  assert.deepEqual(readCodexLiveModels(codexDir), ['gpt-6.3-astra', 'gpt-6.2-sol']);
+
+  const opcParsed = parseOpenCodeModelsOutput(`
+opencode-go/deepseek-v4.1-flash
+opencode-go/deepseek-v4.1-flash-fast
+opencode-go/minimax-m4
+opencode/deepseek-v4.1-flash-free
+opencode/big-pickle
+anthropic/claude-opus-5-5
+`);
+  assert.deepEqual(opcParsed, ['deepseek-v4.1-flash', 'minimax-m4', 'big-pickle']);
+});
+
+test('createPricingRegistry refreshes real-time AGY/GPT/OPC subscriptions, persists cache, and excludes gateway-only models from OPC', async (t) => {
+  const dataDir = makeTempDir(t);
+  const codexDir = makeTempDir(t);
+  fs.writeFileSync(
+    path.join(codexDir, 'models_cache.json'),
+    JSON.stringify({
+      models: [
+        { slug: 'gpt-6.3-astra', visibility: 'list' },
+        { slug: 'gpt-6.2-sol', visibility: 'list' },
+        { slug: 'gpt-reserve', visibility: 'hide' },
+      ],
+    }),
+    'utf8',
+  );
+  const liveSubExec = async (cmd) => {
+    if (cmd === 'agy') {
+      return {
+        stdout: 'gemini-helium-high\tGemini Helium (High)\ngemini-4-neon-high\tGemini Neon (High)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n',
+      };
+    }
+    if (cmd === 'opencode') {
+      return {
+        stdout: 'opencode-go/deepseek-v4.1-flash\nopencode/deepseek-v4.1-flash-free\nopencode/big-pickle\n',
+      };
+    }
+    return { stdout: '' };
+  };
+
+  const registry = createPricingRegistry({
+    dataDir,
+    codexDir,
+    liveSubExec,
+    nowFn: () => NOW,
+    fetchFn: async () => jsonResponse({}, 404),
+    disableAutoSync: true,
+  });
+  await registry.refresh({ force: true, nowMs: NOW });
+  const snap = registry.getCatalogSnapshot({ nowMs: NOW });
+
+  assert.equal(snap.subscriptions.AGY.source, 'cli');
+  assert.deepEqual(
+    snap.subscriptions.AGY.models.map((m) => m.canonicalId),
+    ['gemini-helium', 'gemini-4-neon', 'claude-opus-5-5'],
+  );
+  assert.equal(snap.subscriptions.GPT.source, 'codex_cache');
+  assert.deepEqual(
+    snap.subscriptions.GPT.models.map((m) => m.canonicalId),
+    ['gpt-6.3-astra', 'gpt-6.2-sol'],
+  );
+  assert.equal(snap.subscriptions.OPC.source, 'cli');
+  assert.deepEqual(
+    snap.subscriptions.OPC.models.map((m) => m.canonicalId),
+    ['deepseek-v4.1-flash'],
+    'OPC live list must keep priced Go/Zen models and drop unpriced placeholders & gateway-only Astra',
+  );
+  assert.ok(snap.subscriptionsSyncedAt);
+  assert.ok(fs.existsSync(path.join(dataDir, 'subscription-models-cache.json')));
 });
