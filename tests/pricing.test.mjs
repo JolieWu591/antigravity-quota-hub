@@ -5,10 +5,19 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import {
+  BUILTIN_BRAND_LOGOS,
   BUILTIN_PRICING_BASELINE,
+  BUILTIN_SUBSCRIPTION_MODELS,
+  BRAND_LOGOS_CACHE_SCHEMA_VERSION,
   CACHE_SCHEMA_VERSION,
   CN_HOLIDAY_URLS,
+  KNOWN_PLACEHOLDER_SVG_SHA256,
+  LIVE_SUBS_CACHE_SCHEMA_VERSION,
   MODELS_DEV_API_URL,
+  MODELS_DEV_PLACEHOLDER_PROBE_URL,
+  PLATFORM_LOGO_URLS,
+  PROVIDER_DISPLAY_NAMES,
+  PROVIDER_LOGO_URL,
   __internals,
   compareModelsNewestFirst,
   createPricingRegistry,
@@ -16,6 +25,7 @@ import {
   formatModelDisplayName,
   getDefaultPricingRegistry,
   isDeepSeekOffPeak,
+  isMulticolorBrandSvg,
   normalizePricingModelId,
   parseAgyModelsDetailed,
   parseAgyModelsOutput,
@@ -23,6 +33,7 @@ import {
   readCodexLiveModels,
   readCodexLiveModelsDetailed,
   resolveModelPricing,
+  sanitizeBrandSvg,
 } from '../sidecar/lib/pricing.mjs';
 
 function makeTempDir(t) {
@@ -41,6 +52,15 @@ function jsonResponse(payload, status = 200) {
     status,
     json: async () => payload,
     text: async () => JSON.stringify(payload),
+  };
+}
+
+function textResponse(body, status = 200) {
+  const text = String(body ?? '');
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => text,
   };
 }
 
@@ -895,7 +915,7 @@ test('baseline carries releaseDate metadata and compareModelsNewestFirst sorts n
   assert.equal(BUILTIN_PRICING_BASELINE['gemini-4-neon'].releaseDate, '2026-12-01');
   assert.equal(BUILTIN_PRICING_BASELINE['claude-opus-5-5'].releaseDate, '2026-11-05');
   assert.equal(BUILTIN_PRICING_BASELINE['minimax-m3'].releaseDate, '2026-07-15');
-  assert.equal(CACHE_SCHEMA_VERSION, 2);
+  assert.equal(CACHE_SCHEMA_VERSION, 3);
 
   const sorted = [
     { canonicalId: 'deepseek-v3', releaseDate: '2025-03-24' },
@@ -1022,7 +1042,7 @@ test('schema v1 pricing cache without releaseDate is discarded so a fresh models
   assert.equal(updated.in, 9);
   assert.equal(updated.releaseDate, '2026-12-10');
   const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
-  assert.equal(cached.version, 2);
+  assert.equal(cached.version, 3);
   assert.equal(cached.models['gpt-6.3-astra'].releaseDate, '2026-12-10');
   assert.ok(cached.subscriptions && Array.isArray(cached.subscriptions.opc));
 });
@@ -1479,7 +1499,7 @@ test('createPricingRegistry surfaces live official AGY/Codex display names while
 
   const cachePath = path.join(dataDir, 'subscription-models-cache.json');
   const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
-  assert.equal(cached.version, 2);
+  assert.equal(cached.version, 3);
   assert.equal(cached.displayNames['gemini-4-neon'], 'Gemini Neon');
   assert.equal(cached.displayNames['gpt-6.3-astra'], 'GPT-6.3 Astra Live');
 
@@ -2117,4 +2137,652 @@ test('Codex review regressions: verbatim dotted models.dev keys, no prefix-fallb
   assert.ok(activeNeon);
   assert.equal(activeNeon.canonicalId, 'gemini-neon');
   assert.equal(activeNeon.in, 2.5);
+});
+
+/* ------------------------------------------------------------------ */
+/* Slice A: pure-data builtin snapshot, cache v3, provider names/logos */
+/* ------------------------------------------------------------------ */
+
+test('builtin-snapshot.json is the deterministic pure-data SSOT for baseline, subscriptions, providers and logos', () => {
+  const snapshotPath = new URL('../sidecar/lib/builtin-snapshot.json', import.meta.url);
+  const raw = fs.readFileSync(snapshotPath, 'utf8');
+  const snapshot = JSON.parse(raw);
+  assert.equal(snapshot.schemaVersion, 1);
+  assert.deepEqual(Object.keys(snapshot).sort(), [
+    'logos',
+    'models',
+    'providerNames',
+    'schemaVersion',
+    'subscriptionModels',
+  ]);
+
+  assert.deepEqual(
+    Object.keys(snapshot),
+    ['schemaVersion', 'providerNames', 'models', 'subscriptionModels', 'logos'],
+  );
+  const assertSortedKeys = (value, p = 'root') => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    const keys = Object.keys(value);
+    assert.deepEqual(keys, [...keys].sort(), `${p} keys must be deterministic sorted`);
+    for (const key of keys) assertSortedKeys(value[key], `${p}.${key}`);
+  };
+  for (const section of ['providerNames', 'models', 'subscriptionModels', 'logos']) {
+    assertSortedKeys(snapshot[section], section);
+  }
+
+  assert.deepEqual(snapshot.models, JSON.parse(JSON.stringify(BUILTIN_PRICING_BASELINE)));
+  assert.deepEqual(
+    snapshot.subscriptionModels,
+    JSON.parse(JSON.stringify(BUILTIN_SUBSCRIPTION_MODELS)),
+  );
+  assert.deepEqual(PROVIDER_DISPLAY_NAMES, snapshot.providerNames);
+  assert.equal(PROVIDER_DISPLAY_NAMES.openai, 'OpenAI');
+  assert.equal(PROVIDER_DISPLAY_NAMES.alibaba, 'Alibaba');
+  assert.equal(PROVIDER_DISPLAY_NAMES.xai, 'SpaceXSI');
+  for (const name of Object.values(PROVIDER_DISPLAY_NAMES)) {
+    assert.equal(name.includes(' / '), false, `provider name must not be slash-concatenated: ${name}`);
+  }
+  assert.ok(Object.isFrozen(PROVIDER_DISPLAY_NAMES));
+  assert.ok(Object.isFrozen(BUILTIN_BRAND_LOGOS));
+  assert.ok(Object.isFrozen(BUILTIN_BRAND_LOGOS.platforms));
+  assert.ok(Object.isFrozen(BUILTIN_BRAND_LOGOS.platforms.agy));
+  assert.ok(Object.isFrozen(BUILTIN_BRAND_LOGOS.providers));
+  assert.ok(Object.isFrozen(BUILTIN_BRAND_LOGOS.providers.openai));
+  assert.deepEqual(snapshot.logos, JSON.parse(JSON.stringify(BUILTIN_BRAND_LOGOS)));
+  for (const key of ['agy', 'gpt', 'opc']) {
+    const svg = BUILTIN_BRAND_LOGOS.platforms[key];
+    assert.equal(typeof svg, 'string', `builtin platform logo ${key}`);
+    assert.equal(sanitizeBrandSvg(svg), svg, `builtin platform logo ${key} must already be sanitized`);
+    assert.equal(/<title/i.test(svg), false);
+  }
+  for (const id of [
+    'openai',
+    'anthropic',
+    'google',
+    'deepseek',
+    'minimax',
+    'xai',
+    'alibaba',
+    'moonshotai',
+    'zhipuai',
+    'xiaomi',
+  ]) {
+    const svg = BUILTIN_BRAND_LOGOS.providers[id];
+    assert.equal(typeof svg, 'string', `builtin provider logo ${id}`);
+    assert.equal(sanitizeBrandSvg(svg), svg, `builtin provider logo ${id} must already be sanitized`);
+  }
+  assert.equal(BUILTIN_PRICING_BASELINE['gpt-6.3-astra'].in, 8);
+  assert.equal(BUILTIN_PRICING_BASELINE['deepseek-v4.1-flash'].supportsOffPeak, true);
+  assert.equal(BUILTIN_PRICING_BASELINE['deepseek-v4.1-flash'].peak.in, 0.3);
+  assert.equal(BUILTIN_PRICING_BASELINE['deepseek-v4.1-flash'].offPeak.in, 0.15);
+  assert.equal(BUILTIN_PRICING_BASELINE['gpt-6.3-astra'].longContextThreshold, 272000);
+  assert.equal(BUILTIN_PRICING_BASELINE['gpt-6.3-astra'].longContext.in, 16);
+});
+
+test('sanitizeBrandSvg normalizes legitimate SVGs and rejects unsafe or malformed payloads', () => {
+  const raw = `<?xml version="1.0"?><!-- comment --><!DOCTYPE svg><svg width="24" height="24" style="flex:none;line-height:1" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>Brand</title><desc>Desc</desc><defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/></linearGradient><radialGradient id="r"><stop offset="0" stop-color="rgb(1,2,3)"/></radialGradient></defs><mask id="m"><path d="M0 0h24v24z" fill="#fff"/></mask><g mask="url(#m)" filter="url(#f)" onclick="evil()"><path d="M0 0h24v24z" fill="url(#g)"/></g></svg>`;
+  const clean = sanitizeBrandSvg(raw);
+  assert.ok(clean);
+  assert.match(clean, /^<svg[^>]*xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.match(clean, /aria-hidden="true"/);
+  assert.match(clean, /viewBox="0 0 24 24"/);
+  assert.equal(
+    /\swidth=|\sheight=|\sstyle=|onclick|<title|<desc|<!--|<\?xml|<!DOCTYPE/i.test(clean),
+    false,
+  );
+  assert.match(clean, /<linearGradient/);
+  assert.match(clean, /<radialGradient/);
+  assert.match(clean, /<mask/);
+  assert.match(clean, /<stop/);
+  assert.match(clean, /url\(#g\)/);
+  assert.equal(sanitizeBrandSvg(clean), clean);
+
+  const stripped = sanitizeBrandSvg(
+    '<svg viewBox="0 0 24 24" onload="alert(1)"><path d="M0 0" onmouseover="x()"/></svg>',
+  );
+  assert.ok(stripped);
+  assert.equal(/onload|onmouseover/i.test(stripped), false);
+
+  const localHref = sanitizeBrandSvg(
+    '<svg viewBox="0 0 24 24" xmlns:xlink="http://www.w3.org/1999/xlink"><path d="M0 0" href="#local"/></svg>',
+  );
+  assert.ok(localHref);
+  assert.match(localHref, /href="#local"/);
+
+  const rejects = [
+    'not svg',
+    '<svg viewBox="0 0 24 24"></svg>extra<script>alert(1)</script>',
+    '<svg viewBox="0 0 24 24"><script>alert(1)</script></svg>',
+    '<svg viewBox="0 0 24 24"><foreignObject><div/></foreignObject></svg>',
+    '<svg viewBox="0 0 24 24"><iframe/></svg>',
+    '<svg viewBox="0 0 24 24"><object/></svg>',
+    '<svg viewBox="0 0 24 24"><embed/></svg>',
+    '<svg viewBox="0 0 24 24"><image href="https://evil.example/x.png"/></svg>',
+    '<svg viewBox="0 0 24 24"><audio/></svg>',
+    '<svg viewBox="0 0 24 24"><video/></svg>',
+    '<svg viewBox="0 0 24 24"><use href="#x"/></svg>',
+    '<svg viewBox="0 0 24 24"><a href="#x"><path d="M0 0"/></a></svg>',
+    '<svg viewBox="0 0 24 24"><animate attributeName="x"/></svg>',
+    '<svg viewBox="0 0 24 24"><set attributeName="x"/></svg>',
+    '<svg viewBox="0 0 24 24"><path d="M0 0" fill="javascript:alert(1)"/></svg>',
+    '<svg viewBox="0 0 24 24"><path d="M0 0" fill="vbscript:msgbox"/></svg>',
+    '<svg viewBox="0 0 24 24"><path d="M0 0" fill="data:image/png;base64,abc"/></svg>',
+    '<svg viewBox="0 0 24 24"><path d="M0 0" style="fill:@import url(x)"/></svg>',
+    '<svg viewBox="0 0 24 24"><path d="M0 0" style="width:expression(alert(1))"/></svg>',
+    '<svg viewBox="0 0 24 24"><path d="M0 0" fill="url(https://evil.example/x)"/></svg>',
+    '<svg viewBox="0 0 24 24"><path d="M0 0" fill="url(//evil.example/x)"/></svg>',
+    '<svg viewBox="0 0 24 24"><path d="M0 0" href="https://evil.example/x"/></svg>',
+    '<svg viewBox="0 0 24 24"><blink/></svg>',
+    '<svg xmlns="http://evil.example/x" viewBox="0 0 24 24"><path d="M0 0"/></svg>',
+    '<svg><path d="M0 0"/></svg>',
+    '<svg viewBox="0 0 foo"></svg>',
+    '<svg viewBox="0 0 24 24">' + '<path d="M0 0"/>'.repeat(2200) + '</svg>',
+    null,
+    123,
+    '',
+  ];
+  for (const bad of rejects) {
+    assert.equal(sanitizeBrandSvg(bad), null, `must reject: ${String(bad).slice(0, 80)}`);
+  }
+});
+
+test('isMulticolorBrandSvg distinguishes gradient/color-literal logos from currentColor monochrome ones', () => {
+  assert.equal(
+    isMulticolorBrandSvg('<svg viewBox="0 0 24 24"><defs><linearGradient id="g"/></defs></svg>'),
+    true,
+  );
+  assert.equal(
+    isMulticolorBrandSvg('<svg viewBox="0 0 24 24"><defs><radialGradient id="g"/></defs></svg>'),
+    true,
+  );
+  assert.equal(isMulticolorBrandSvg('<svg viewBox="0 0 24 24"><path fill="#ff0000"/></svg>'), true);
+  assert.equal(isMulticolorBrandSvg('<svg viewBox="0 0 24 24"><path fill="rgb(1,2,3)"/></svg>'), true);
+  assert.equal(isMulticolorBrandSvg('<svg viewBox="0 0 24 24"><path fill="hsl(10,20%,30%)"/></svg>'), true);
+  assert.equal(
+    isMulticolorBrandSvg('<svg viewBox="0 0 24 24"><path fill="currentColor"/></svg>'),
+    false,
+  );
+  assert.equal(isMulticolorBrandSvg(''), false);
+  assert.equal(isMulticolorBrandSvg(null), false);
+});
+
+test('compactModelsDev extracts upstream provider names non-enumerably; fetchModels persists them for catalog providers', async (t) => {
+  const compacted = __internals.compactModelsDev({
+    openai: {
+      name: ' OpenAI Live ',
+      models: {
+        'gpt-6.3-astra': { name: 'Astra', cost: { input: 9, output: 45 } },
+      },
+    },
+    alibaba: {
+      name: 'Alibaba',
+      models: {
+        'qwen-unit': { name: 'Qwen', cost: { input: 1, output: 2 } },
+      },
+    },
+    anthropic: {
+      name: '   ',
+      models: {
+        'claude-opus-5-5': { name: 'Claude', cost: { input: 4, output: 20 } },
+      },
+    },
+  });
+  assert.equal(compacted.providerNames.openai, 'OpenAI Live');
+  assert.equal(compacted.providerNames.alibaba, 'Alibaba');
+  assert.equal('anthropic' in compacted.providerNames, false);
+  assert.equal(Object.keys(compacted).includes('providerNames'), false);
+  assert.equal(Object.keys(compacted).includes('subscriptions'), false);
+
+  const dir = makeTempDir(t);
+  const fetchFn = async (url) => {
+    if (String(url) === MODELS_DEV_API_URL) {
+      return jsonResponse({
+        openai: {
+          name: 'OpenAI Live',
+          models: {
+            'gpt-6.3-astra': {
+              name: 'Astra Live',
+              release_date: '2026-12-01',
+              cost: { input: 9, output: 45 },
+            },
+          },
+        },
+        xai: {
+          name: 'SpaceXSI',
+          models: {
+            'grok-unit': {
+              name: 'Grok',
+              release_date: '2026-01-01',
+              cost: { input: 3, output: 15 },
+            },
+          },
+        },
+      });
+    }
+    return jsonResponse({}, 404);
+  };
+  const registry = createPricingRegistry({
+    dataDir: dir,
+    nowFn: () => NOW,
+    fetchFn,
+    disableAutoSync: true,
+  });
+  await registry.refresh({ force: true, nowMs: NOW });
+  const cachePath = path.join(dir, 'pricing-registry-cache.json');
+  const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+  assert.equal(cached.version, 3);
+  assert.equal(cached.providerNames.openai, 'OpenAI Live');
+  assert.equal(cached.providerNames.xai, 'SpaceXSI');
+
+  const snap = registry.getCatalogSnapshot({ nowMs: NOW });
+  const byId = new Map(snap.providers.map((p) => [p.id, p]));
+  assert.equal(byId.get('openai').name, 'OpenAI Live');
+  assert.equal(byId.get('xai').name, 'SpaceXSI');
+  assert.equal(byId.get('alibaba').name, 'Alibaba');
+
+  // Offline reload uses cached providerNames and includes newly discovered upstream providers.
+  const dir2 = makeTempDir(t);
+  fs.writeFileSync(
+    path.join(dir2, 'pricing-registry-cache.json'),
+    JSON.stringify({
+      version: 3,
+      syncedAt: new Date(NOW).toISOString(),
+      source: 'models.dev',
+      providerNames: { openai: 'OpenAI Cached', newvendor: 'NewVendor Live' },
+      models: {
+        'gpt-6.3-astra': {
+          in: 9,
+          cache: 0.45,
+          out: 45,
+          provider: 'openai',
+          displayName: 'Astra Cached',
+          releaseDate: '2026-12-01',
+          source: 'models.dev',
+          approx: false,
+        },
+      },
+      subscriptions: { agy: [], gpt: [], opc: [] },
+    }),
+  );
+  const cachedRegistry = createPricingRegistry({
+    dataDir: dir2,
+    nowFn: () => NOW,
+    fetchFn: null,
+    disableAutoSync: true,
+  });
+  const cachedSnap = cachedRegistry.getCatalogSnapshot({ nowMs: NOW });
+  const cachedById = new Map(cachedSnap.providers.map((p) => [p.id, p]));
+  assert.equal(cachedById.get('openai').name, 'OpenAI Cached');
+  assert.equal(cachedById.get('newvendor').name, 'NewVendor Live');
+  assert.equal(cachedById.get('newvendor').count, 0);
+});
+
+test('pricing cache v2 without providerNames loads cold-start but refreshes models immediately', async (t) => {
+  const dir = makeTempDir(t);
+  const cachePath = path.join(dir, 'pricing-registry-cache.json');
+  fs.writeFileSync(
+    cachePath,
+    JSON.stringify({
+      version: 2,
+      syncedAt: new Date(NOW).toISOString(),
+      source: 'models.dev',
+      models: {
+        'gpt-6.3-astra': {
+          in: 11,
+          cache: 0.5,
+          out: 55,
+          provider: 'openai',
+          displayName: 'Astra Stale',
+          releaseDate: '2026-11-18',
+          source: 'models.dev',
+          approx: false,
+        },
+      },
+      subscriptions: { agy: [], gpt: ['gpt-6.3-astra'], opc: [] },
+    }),
+  );
+  let fetched = 0;
+  const registry = createPricingRegistry({
+    dataDir: dir,
+    nowFn: () => NOW,
+    disableAutoSync: true,
+    fetchFn: async (url) => {
+      if (String(url) === MODELS_DEV_API_URL) {
+        fetched += 1;
+        return jsonResponse({
+          openai: {
+            name: 'OpenAI Live',
+            models: {
+              'gpt-6.3-astra': {
+                name: 'Astra Live',
+                release_date: '2026-12-01',
+                cost: { input: 9, output: 45 },
+              },
+            },
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    },
+  });
+
+  // Cold-start keeps cached pricing and subscriptions, but marks models stale.
+  const cold = registry.resolveModelPricing('gpt-6.3-astra', { timestampMs: NOW });
+  assert.equal(cold.in, 11);
+  assert.equal(cold.source, 'models.dev');
+  const snap0 = registry.getCatalogSnapshot({ nowMs: NOW });
+  assert.equal(snap0.stale, true);
+  assert.equal(snap0.syncedAt, null);
+
+  const res = await registry.refresh({ force: false, nowMs: NOW });
+  assert.equal(res.modelsUpdated, true);
+  assert.equal(fetched, 1);
+  const updated = registry.resolveModelPricing('gpt-6.3-astra', { timestampMs: NOW });
+  assert.equal(updated.in, 9);
+  const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+  assert.equal(cached.version, 3);
+  assert.equal(cached.providerNames.openai, 'OpenAI Live');
+});
+
+test('subscription cache v2 is a cold-start fallback but never locks out instant live CLI refresh; v3 TTL honored', async (t) => {
+  const dir = makeTempDir(t);
+  const cachePath = path.join(dir, 'subscription-models-cache.json');
+  fs.writeFileSync(
+    cachePath,
+    JSON.stringify({
+      version: 2,
+      syncedAt: new Date(NOW).toISOString(),
+      subscriptions: {
+        AGY: ['gemini-4-neon'],
+        GPT: null,
+        OPC: ['deepseek-v4.1-flash'],
+      },
+      sources: { AGY: 'cli', OPC: 'cli' },
+      displayNames: { 'gemini-4-neon': 'Gemini Neon Cached' },
+      displayNamesByPlatform: {
+        AGY: { 'gemini-4-neon': 'Gemini Neon Cached' },
+        GPT: {},
+        OPC: {},
+      },
+      meta: {
+        AGY: { syncedAt: new Date(NOW).toISOString() },
+        GPT: { syncedAt: new Date(NOW).toISOString() },
+        OPC: { syncedAt: new Date(NOW).toISOString() },
+      },
+    }),
+  );
+  const calls = [];
+  const liveSubExec = async (cmd) => {
+    calls.push(cmd);
+    if (cmd === 'agy') return { stdout: 'gemini-helium-high\tGemini Helium (High)\n' };
+    if (cmd === 'opencode') return { stdout: 'opencode-go/deepseek-v4.1-flash\n' };
+    return { stdout: '' };
+  };
+  const registry = createPricingRegistry({
+    dataDir: dir,
+    codexDir: null,
+    liveSubExec,
+    nowFn: () => NOW,
+    fetchFn: null,
+    disableAutoSync: true,
+  });
+
+  // Cold-start fallback list + cached display name available before refresh.
+  const coldSnap = registry.getCatalogSnapshot({ nowMs: NOW });
+  assert.ok(coldSnap.subscriptions.AGY.models.some((m) => m.canonicalId === 'gemini-4-neon'));
+  const coldNeon = coldSnap.subscriptions.AGY.models.find((m) => m.canonicalId === 'gemini-4-neon');
+  assert.equal(coldNeon.displayName, 'Gemini Neon Cached');
+
+  const res = await registry.refresh({ force: false, nowMs: NOW });
+  assert.equal(res.subscriptionsUpdated, true, 'v2 cache must not lock out live refresh within 6h TTL');
+  assert.ok(calls.includes('agy'));
+  assert.ok(calls.includes('opencode'));
+  const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+  assert.equal(cached.version, 3);
+  assert.equal(cached.version, LIVE_SUBS_CACHE_SCHEMA_VERSION);
+
+  // Fresh v3 cache restores syncedAt so a new registry within 6h TTL skips CLI.
+  const calls2 = [];
+  const restored = createPricingRegistry({
+    dataDir: dir,
+    codexDir: null,
+    liveSubExec: async (cmd) => {
+      calls2.push(cmd);
+      return { stdout: '' };
+    },
+    nowFn: () => NOW + 1000,
+    fetchFn: null,
+    disableAutoSync: true,
+  });
+  const res2 = await restored.refresh({ force: false, nowMs: NOW + 1000 });
+  assert.equal(res2.subscriptionsUpdated, false);
+  assert.deepEqual(calls2, []);
+
+  // v3 cache missing displayNamesByPlatform also forces immediate CLI refresh.
+  const dir2 = makeTempDir(t);
+  fs.writeFileSync(
+    path.join(dir2, 'subscription-models-cache.json'),
+    JSON.stringify({
+      version: 3,
+      syncedAt: new Date(NOW).toISOString(),
+      subscriptions: { AGY: ['gemini-4-neon'], GPT: null, OPC: [] },
+      sources: { AGY: 'cli', OPC: 'cli' },
+      meta: { AGY: { syncedAt: new Date(NOW).toISOString() } },
+    }),
+  );
+  const calls3 = [];
+  const broken = createPricingRegistry({
+    dataDir: dir2,
+    codexDir: null,
+    liveSubExec: async (cmd) => {
+      calls3.push(cmd);
+      if (cmd === 'agy') return { stdout: 'gemini-helium-high\tGemini Helium (High)\n' };
+      return { stdout: '' };
+    },
+    nowFn: () => NOW,
+    fetchFn: null,
+    disableAutoSync: true,
+  });
+  const res3 = await broken.refresh({ force: false, nowMs: NOW });
+  assert.equal(res3.subscriptionsUpdated, true);
+  assert.ok(calls3.includes('agy'));
+});
+
+test('fetchBrandLogos caches real-time SVGs, rejects placeholders/dangerous payloads, and falls back to builtin', async (t) => {
+  const dir = makeTempDir(t);
+  const fetchedUrls = [];
+  const PLACEHOLDER =
+    '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><rect width="24" height="24" fill="#e5e7eb"/></svg>';
+  const GOOD_AGY =
+    '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g"><stop stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs><path d="M0 0h24v24z" fill="url(#g)"/></svg>';
+  const GOOD_OPENAI =
+    '<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><circle cx="20" cy="20" r="10" fill="currentColor"/></svg>';
+  const EVIL = '<svg viewBox="0 0 24 24"><script>alert(1)</script></svg>';
+  const fetchFn = async (url) => {
+    const u = String(url);
+    fetchedUrls.push(u);
+    if (u === MODELS_DEV_PLACEHOLDER_PROBE_URL) return textResponse(PLACEHOLDER);
+    if (u === MODELS_DEV_API_URL) return jsonResponse({});
+    if (u === PLATFORM_LOGO_URLS.agy[0]) return textResponse(GOOD_AGY);
+    if (u === PLATFORM_LOGO_URLS.gpt[0]) return textResponse('', 500);
+    if (u === PLATFORM_LOGO_URLS.gpt[1]) return textResponse(EVIL);
+    if (PLATFORM_LOGO_URLS.opc.includes(u)) return textResponse(PLACEHOLDER);
+    if (u === PROVIDER_LOGO_URL('openai')) return textResponse(GOOD_OPENAI);
+    return textResponse('', 404);
+  };
+  const registry = createPricingRegistry({
+    dataDir: dir,
+    codexDir: null,
+    liveSubExec: null,
+    nowFn: () => NOW,
+    fetchFn,
+    disableAutoSync: true,
+  });
+
+  assert.equal(
+    await registry.fetchBrandLogos(NOW, false),
+    false,
+    'disableAutoSync blocks non-forced logo fetch',
+  );
+  assert.equal(fetchedUrls.length, 0);
+
+  const refreshed = await registry.refresh({ force: true, nowMs: NOW });
+  assert.equal(refreshed.brandLogosUpdated, true);
+  assert.ok(fetchedUrls.includes(MODELS_DEV_PLACEHOLDER_PROBE_URL));
+  assert.ok(fetchedUrls.includes(PLATFORM_LOGO_URLS.gpt[1]), 'must try second mirror after first fails');
+  assert.ok(fetchedUrls.includes(PROVIDER_LOGO_URL('openai')));
+
+  const logos = registry.getBrandLogos();
+  assert.equal(logos.source, 'upstream');
+  assert.equal(logos.syncedAt, new Date(NOW).toISOString());
+  assert.equal(logos.platforms.agy.svg, sanitizeBrandSvg(GOOD_AGY));
+  assert.equal(logos.platforms.agy.multicolor, true);
+  assert.equal(logos.platforms.gpt.svg, BUILTIN_BRAND_LOGOS.platforms.gpt);
+  assert.equal(logos.platforms.gpt.multicolor, true);
+  assert.equal(logos.platforms.opc.svg, BUILTIN_BRAND_LOGOS.platforms.opc);
+  assert.equal(logos.platforms.opc.multicolor, false);
+  assert.equal(logos.providers.openai.svg, sanitizeBrandSvg(GOOD_OPENAI));
+  assert.equal(logos.providers.openai.multicolor, false);
+  assert.equal(logos.providers.anthropic.svg, BUILTIN_BRAND_LOGOS.providers.anthropic);
+  assert.equal(logos.providers.anthropic.multicolor, false);
+
+  const snap = registry.getCatalogSnapshot({ nowMs: NOW });
+  assert.deepEqual(snap.brandLogos, logos);
+
+  const cachePath = path.join(dir, 'brand-logos-cache.json');
+  assert.ok(fs.existsSync(cachePath));
+  const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+  assert.equal(cached.version, BRAND_LOGOS_CACHE_SCHEMA_VERSION);
+  assert.equal(cached.version, 1);
+  assert.equal(cached.platforms.agy, sanitizeBrandSvg(GOOD_AGY));
+  assert.equal(cached.platforms.gpt, undefined, 'invalid/evil platform may not be cached as upstream');
+  assert.equal(cached.providers.openai, sanitizeBrandSvg(GOOD_OPENAI));
+  assert.equal(JSON.stringify(cached).includes('<script'), false);
+  assert.equal(JSON.stringify(cached).includes('e5e7eb'), false, 'placeholder SVG must not be cached');
+
+  // Reload offline: valid cached logos restored, tampered unsafe SVG re-validated & rejected.
+  const tampered = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+  tampered.platforms.gpt = EVIL;
+  tampered.platforms.opc = '<svg viewBox="0 0 24 24"><use href="#x"/></svg>';
+  tampered.providers.evil = 'not svg';
+  fs.writeFileSync(cachePath, JSON.stringify(tampered));
+  const restored = createPricingRegistry({
+    dataDir: dir,
+    nowFn: () => NOW,
+    fetchFn: null,
+    disableAutoSync: true,
+  });
+  const restoredLogos = restored.getBrandLogos();
+  assert.equal(restoredLogos.source, 'upstream');
+  assert.equal(restoredLogos.syncedAt, new Date(NOW).toISOString());
+  assert.equal(restoredLogos.platforms.agy.svg, sanitizeBrandSvg(GOOD_AGY));
+  assert.equal(restoredLogos.platforms.gpt.svg, BUILTIN_BRAND_LOGOS.platforms.gpt);
+  assert.equal(restoredLogos.platforms.opc.svg, BUILTIN_BRAND_LOGOS.platforms.opc);
+  assert.equal(restoredLogos.providers.openai.svg, sanitizeBrandSvg(GOOD_OPENAI));
+  assert.equal(restoredLogos.providers.evil, undefined);
+});
+
+test('fetchBrandLogos honors 24h TTL, 15m failure backoff, placeholder hash fallback and exports official URL constants', async (t) => {
+  assert.deepEqual(PLATFORM_LOGO_URLS.agy, [
+    'https://raw.githubusercontent.com/lobehub/lobe-icons/refs/heads/master/packages/static-svg/icons/antigravity-color.svg',
+    'https://cdn.jsdelivr.net/gh/lobehub/lobe-icons@master/packages/static-svg/icons/antigravity-color.svg',
+  ]);
+  assert.deepEqual(PLATFORM_LOGO_URLS.gpt, [
+    'https://raw.githubusercontent.com/lobehub/lobe-icons/refs/heads/master/packages/static-svg/icons/codex-color.svg',
+    'https://cdn.jsdelivr.net/gh/lobehub/lobe-icons@master/packages/static-svg/icons/codex-color.svg',
+  ]);
+  assert.equal(PLATFORM_LOGO_URLS.opc[0], 'https://models.dev/logos/opencode.svg');
+  assert.equal(PLATFORM_LOGO_URLS.opc.length, 3);
+  assert.equal(PROVIDER_LOGO_URL('openai'), 'https://models.dev/logos/openai.svg');
+  assert.equal(
+    MODELS_DEV_PLACEHOLDER_PROBE_URL,
+    'https://models.dev/logos/__nonexistent_placeholder__.svg',
+  );
+  assert.equal(
+    KNOWN_PLACEHOLDER_SVG_SHA256,
+    'bd3913bde63608bd82ea5ef4223732d6776d1dfe6bb3366e1587a864ca7f95d1',
+  );
+
+  const dir = makeTempDir(t);
+  const GOOD = '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M0 0h24v24z" fill="#123456"/></svg>';
+  let calls = 0;
+  const fetchFn = async (url) => {
+    calls += 1;
+    const u = String(url);
+    if (u === MODELS_DEV_PLACEHOLDER_PROBE_URL) return textResponse('', 500);
+    if (u === MODELS_DEV_API_URL) return jsonResponse({});
+    if (u.startsWith('https://raw.githubusercontent.com/') || u.startsWith('https://cdn.jsdelivr.net/')) {
+      return textResponse(GOOD);
+    }
+    if (u.startsWith('https://models.dev/logos/')) return textResponse(GOOD);
+    return textResponse('', 404);
+  };
+  const registry = createPricingRegistry({
+    dataDir: dir,
+    codexDir: null,
+    liveSubExec: null,
+    nowFn: () => NOW,
+    fetchFn,
+    disableAutoSync: false,
+  });
+  assert.equal(await registry.fetchBrandLogos(NOW, false), true);
+  const callsAfterFirst = calls;
+  assert.equal(await registry.fetchBrandLogos(NOW + 1000, false), false);
+  assert.equal(calls, callsAfterFirst, 'fresh cache within 24h TTL must skip network');
+  assert.equal(await registry.fetchBrandLogos(NOW + 24 * 3600 * 1000 + 1, false), true);
+  assert.ok(calls > callsAfterFirst);
+
+  // Failure backoff: when all logo fetches fail, retry only after 15 minutes.
+  const failDir = makeTempDir(t);
+  let failCalls = 0;
+  const failingRegistry = createPricingRegistry({
+    dataDir: failDir,
+    codexDir: null,
+    liveSubExec: null,
+    nowFn: () => NOW,
+    fetchFn: async () => {
+      failCalls += 1;
+      return textResponse('', 500);
+    },
+    disableAutoSync: false,
+  });
+  const failCallsStart = failCalls;
+  assert.equal(await failingRegistry.fetchBrandLogos(NOW, false), false);
+  const afterFail = failCalls;
+  assert.ok(afterFail > failCallsStart);
+  assert.equal(await failingRegistry.fetchBrandLogos(NOW + 1000, false), false);
+  assert.equal(failCalls, afterFail, 'failure backoff must suppress immediate retries');
+  assert.equal(
+    await failingRegistry.fetchBrandLogos(NOW + 15 * 60 * 1000 + 1, false),
+    false,
+  );
+  assert.ok(failCalls > afterFail, 'retry allowed after backoff elapsed');
+});
+
+test('getCatalogSnapshot applies live planSubtitles overrides and falls back to default subtitles', (t) => {
+  const registry = createPricingRegistry({
+    dataDir: makeTempDir(t),
+    nowFn: () => NOW,
+    fetchFn: null,
+    disableAutoSync: true,
+  });
+  const snap1 = registry.getCatalogSnapshot({
+    nowMs: NOW,
+    planSubtitles: {
+      GPT: 'ChatGPT Pro',
+      AGY: 'Google AI Ultra',
+      OPC: 'OpenCode Zen',
+    },
+  });
+  assert.equal(snap1.subscriptions.GPT.subtitle, 'ChatGPT Pro');
+  assert.equal(snap1.subscriptions.AGY.subtitle, 'Google AI Ultra');
+  assert.equal(snap1.subscriptions.OPC.subtitle, 'OpenCode Zen');
+
+  const snap2 = registry.getCatalogSnapshot({
+    nowMs: NOW,
+    planSubtitles: { GPT: '   ', AGY: null, OPC: '' },
+  });
+  assert.equal(snap2.subscriptions.GPT.subtitle, 'ChatGPT Plus');
+  assert.equal(snap2.subscriptions.AGY.subtitle, 'Google AI Pro');
+  assert.equal(snap2.subscriptions.OPC.subtitle, 'OpenCode Go / Zen');
 });

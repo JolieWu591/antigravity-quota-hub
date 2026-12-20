@@ -78,11 +78,11 @@ const ALL_PLATFORM_KEYS = ['agy', 'gpt', 'opc', 'opc-go', 'opc-zen'];
 const EXT_PLATFORM_KEYS = ['gpt', 'opc', 'opc-go', 'opc-zen'];
 
 const PLATFORM_LABELS = {
-  agy: 'AGY',
-  gpt: 'GPT',
-  opc: 'OPC',
-  'opc-go': 'OPC · Go',
-  'opc-zen': 'OPC · Zen',
+  agy: 'Antigravity',
+  gpt: 'Codex',
+  opc: 'OpenCode',
+  'opc-go': 'OpenCode · Go',
+  'opc-zen': 'OpenCode · Zen',
 };
 
 function num(value) {
@@ -271,10 +271,10 @@ export function classifyOpenCodeProvider(providerId) {
   const raw = String(providerId ?? '').trim().toLowerCase();
   if (!raw) return null;
   if (raw === 'opencode-go') {
-    return { platform: 'opc', tier: 'opc-go', label: 'OPC · Go' };
+    return { platform: 'opc', tier: 'opc-go', label: 'OpenCode · Go' };
   }
   if (raw === 'opencode' || raw === 'opencode-zen') {
-    return { platform: 'opc', tier: 'opc-zen', label: 'OPC · Zen' };
+    return { platform: 'opc', tier: 'opc-zen', label: 'OpenCode · Zen' };
   }
   return null;
 }
@@ -1406,7 +1406,7 @@ function buildOpenCodeRecord({ d, row, sessionModel, cls, ts, pricingOptions = {
     ts,
     platform: 'opc',
     tier: cls.tier,
-    pool: cls.label,
+    pool: cls.tier === 'opc-go' ? 'OPC · Go' : cls.tier === 'opc-zen' ? 'OPC · Zen' : cls.label,
     providerID: String(d.providerID ?? d.model?.providerID ?? d.providerID ?? '').trim().toLowerCase(),
     model: modelID,
     projectKey,
@@ -1794,7 +1794,7 @@ export async function collectOpenCodeTokenAnalytics({
         available: false,
         source: 'unavailable',
         reason: 'cli_provider_missing',
-        message: 'OpenCode CLI 输出缺少 providerID，无法安全归类 OPC · Go / OPC · Zen。',
+        message: 'OpenCode CLI 输出缺少 providerID，无法安全归类 OpenCode Go / OpenCode Zen。',
         records: [],
       };
     }
@@ -1842,7 +1842,7 @@ function buildAgyUnavailable(reason, ctx) {
     available: false,
     source: 'unavailable',
     reason: sanitizeErrorReason(reason, 'unavailable'),
-    message: 'AGY 托管统计暂不可用，当前展示 GPT 与 OPC 数据。',
+    message: 'Antigravity 托管统计暂不可用，当前展示 Codex 与 OpenCode 数据。',
     ...emptyAgyAnalytics(ctx),
   };
 }
@@ -2040,7 +2040,7 @@ function mapAgyPools(rawPools) {
       pool: `AGY · ${String(item.pool).trim()}`,
       rawPool: String(item.pool).trim(),
       platform: 'agy',
-      label: `AGY · ${String(item.pool).trim()}`,
+      label: `Antigravity · ${String(item.pool).trim()}`,
       ...normalizeAgyKpi(item),
     }));
 }
@@ -2071,7 +2071,7 @@ function mapAgyConversations(rawConversations, activeRegistry) {
       const costWithSubagents = roundCost(nonNeg(c.costWithSubagents) || kpi.costUsd + subs.reduce((s, x) => s + x.costUsd, 0));
       return {
         id: sanitizeId(c.id) || 'agy-conv',
-        title: redactTitleCredentials(String(c.title || 'AGY 会话')).slice(0, 80),
+        title: redactTitleCredentials(String(c.title || 'Antigravity 会话')).slice(0, 80),
         project: safeProjectName(c.project),
         projectKey: String(c.projectKey || makeProjectKey('', safeProjectName(c.project))),
         platform: 'agy',
@@ -3063,6 +3063,16 @@ function recordPoolLabel(record) {
   return PLATFORM_LABELS[record.tier] || PLATFORM_LABELS[record.platform] || String(record.platform || '');
 }
 
+function canonicalPoolDisplayLabel(pool) {
+  const raw = String(pool || '');
+  if (raw === 'AGY') return PLATFORM_LABELS.agy;
+  if (raw === 'GPT') return PLATFORM_LABELS.gpt;
+  if (raw === 'OPC') return PLATFORM_LABELS.opc;
+  if (raw.startsWith('AGY · ')) return `${PLATFORM_LABELS.agy} · ${raw.slice(6)}`;
+  if (raw.startsWith('OPC · ')) return `${PLATFORM_LABELS.opc} · ${raw.slice(6)}`;
+  return raw;
+}
+
 function buildViewScenarios(records, extraScenarios = []) {
   const map = new Map();
   const ensure = (scenario) => {
@@ -3089,10 +3099,10 @@ function buildViewScenarios(records, extraScenarios = []) {
 
 function buildViewPools(records, extraPools = []) {
   const map = new Map();
-  const ensure = (pool, platform) => {
+  const ensure = (pool, platform, label = canonicalPoolDisplayLabel(pool)) => {
     let item = map.get(pool);
     if (!item) {
-      item = { pool, platform, label: pool, acc: createKpiAccum() };
+      item = { pool, platform, label, acc: createKpiAccum() };
       map.set(pool, item);
     }
     return item.acc;
@@ -3103,8 +3113,10 @@ function buildViewPools(records, extraPools = []) {
   }
   for (const entry of extraPools) {
     if (!entry || typeof entry !== 'object' || !entry.pool) continue;
+    const poolKey = String(entry.pool);
+    const displayLabel = canonicalPoolDisplayLabel(entry.label || poolKey);
     addKpiToAccum(
-      ensure(String(entry.pool), String(entry.platform || 'agy')),
+      ensure(poolKey, String(entry.platform || 'agy'), displayLabel),
       normalizeAgyKpi(entry),
     );
   }

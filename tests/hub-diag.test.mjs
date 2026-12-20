@@ -647,7 +647,7 @@ test('queryHubDiagnostics collects GPT Codex + OPC SQLite (zero MiniMax), builds
   });
   assert.equal(gptDiag.scope, 'gpt');
   assert.equal(gptDiag.quotaCards.length, 1);
-  assert.equal(gptDiag.quotaCards[0].title, 'GPT · Codex');
+  assert.equal(gptDiag.quotaCards[0].title, 'Codex');
   assert.equal(gptDiag.quotaCards[0].tierBadge, 'ChatGPT Plus');
   assert.equal(gptDiag.quotaCards[0].resetCardBadge, '1 张重置卡');
   assert.equal(gptDiag.quotaCards[0].bars.length, 2);
@@ -665,10 +665,10 @@ test('queryHubDiagnostics collects GPT Codex + OPC SQLite (zero MiniMax), builds
   });
   assert.equal(opcDiag.scope, 'opc');
   assert.equal(opcDiag.quotaCards.length, 2);
-  assert.equal(opcDiag.quotaCards[0].title, 'OPC · Go');
+  assert.equal(opcDiag.quotaCards[0].title, 'OpenCode · Go');
   assert.equal(opcDiag.quotaCards[0].tierBadge, 'OpenCode Go');
   assert.equal(opcDiag.quotaCards[0].bars.length, 3);
-  assert.equal(opcDiag.quotaCards[1].title, 'OPC · Zen');
+  assert.equal(opcDiag.quotaCards[1].title, 'OpenCode · Zen');
   assert.equal(opcDiag.quotaCards[1].tierBadge, 'OpenCode Zen');
   assert.equal(opcDiag.quotaCards[1].zenSummary.dailyRequests, 4);
   assert.equal(opcDiag.summary.totalCalls, 3);
@@ -676,7 +676,7 @@ test('queryHubDiagnostics collects GPT Codex + OPC SQLite (zero MiniMax), builds
   assert.equal(JSON.stringify(opcDiag).toLowerCase().includes('minimax'), false);
   assert.deepEqual(opcDiag.quotaSourceBadge, {
     label: 'API+CLI',
-    tooltip: '实时配额来源：OPC Go (Usage API) · OPC Zen (opencode CLI)',
+    tooltip: '实时配额来源：OpenCode Go (Usage API) · OpenCode Zen (opencode CLI)',
   });
 
   const allDiag = await queryHubDiagnostics({
@@ -695,19 +695,35 @@ test('queryHubDiagnostics collects GPT Codex + OPC SQLite (zero MiniMax), builds
   ]);
   assert.deepEqual(allDiag.quotaSourceBadge, {
     label: 'CDP · JSONL · API+CLI',
-    tooltip: '实时配额来源：AGY (CDP) · GPT (Codex JSONL) · OPC Go (Usage API) · OPC Zen (opencode CLI)',
+    tooltip: '实时配额来源：Antigravity (CDP) · Codex (JSONL) · OpenCode Go (Usage API) · OpenCode Zen (opencode CLI)',
   });
   assert.deepEqual(
     allDiag.quotaCards.map((c) => [c.title, c.tierBadge]),
     [
-      ['AGY · Gemini', 'Google AI Pro'],
-      ['AGY · Claude & GPT', 'Google AI Pro'],
-      ['GPT · Codex', 'ChatGPT Plus'],
-      ['OPC · Go', 'OpenCode Go'],
-      ['OPC · Zen', 'OpenCode Zen'],
+      ['Antigravity · Gemini', 'Google AI Pro'],
+      ['Antigravity · Claude & GPT', 'Google AI Pro'],
+      ['Codex', 'ChatGPT Plus'],
+      ['OpenCode · Go', 'OpenCode Go'],
+      ['OpenCode · Zen', 'OpenCode Zen'],
     ],
   );
   assert.equal(allDiag.summary.totalCalls, 6);
+  assert.deepEqual(
+    allDiag.quotaCards.map((c) => c.poolKey),
+    ['Gemini', 'Claude', 'GPT', 'OPC · Go', 'OPC · Zen'],
+    'internal poolKey filter keys must stay backward-compatible',
+  );
+  const agyDiagItem = allDiag.items.find((it) => it.cid === 'agy-1');
+  assert.equal(agyDiagItem.poolLabel, 'Antigravity · Gemini');
+  assert.equal(agyDiagItem.sourceLabel, 'Antigravity 桌面');
+  const opcDiagItems = allDiag.items.filter(
+    (it) => it.sourceLabel === 'OpenCode · Go' || it.sourceLabel === 'OpenCode · Zen',
+  );
+  assert.deepEqual(
+    [...new Set(opcDiagItems.map((it) => it.sourceLabel))].sort(),
+    ['OpenCode · Go', 'OpenCode · Zen'],
+  );
+  assert.equal(opcDiagItems.every((it) => it.pool === 'OPC · Go' || it.pool === 'OPC · Zen'), true);
   const rawJson = JSON.stringify(allDiag);
   assert.equal(rawJson.includes('codex-secret-path'), false);
   assert.equal(rawJson.includes('secret-work'), false);
@@ -829,28 +845,28 @@ test('buildAgyPoolWindows and buildQuotaSourceBadge handle all channels and fall
     buildQuotaSourceBadge({ scope: 'all', agyOverview: { available: true, upstreamSource: 'cdp' } }),
     {
       label: 'CDP · JSONL · API+CLI',
-      tooltip: '实时配额来源：AGY (CDP) · GPT (Codex JSONL) · OPC Go (Usage API) · OPC Zen (opencode CLI)',
+      tooltip: '实时配额来源：Antigravity (CDP) · Codex (JSONL) · OpenCode Go (Usage API) · OpenCode Zen (opencode CLI)',
     },
   );
   assert.deepEqual(
     buildQuotaSourceBadge({ scope: 'all', agyOverview: { available: true, upstreamSource: 'agy-cli' } }),
     {
       label: 'agy CLI · JSONL · API+CLI',
-      tooltip: '实时配额来源：AGY (agy CLI) · GPT (Codex JSONL) · OPC Go (Usage API) · OPC Zen (opencode CLI)',
+      tooltip: '实时配额来源：Antigravity (agy CLI) · Codex (JSONL) · OpenCode Go (Usage API) · OpenCode Zen (opencode CLI)',
     },
   );
   assert.deepEqual(
     buildQuotaSourceBadge({ scope: 'all', agyOverview: { available: true, source: 'local_cache', upstreamSource: 'cache' } }),
     {
       label: 'Cache · JSONL · API+CLI',
-      tooltip: '实时配额来源：AGY (Cache) · GPT (Codex JSONL) · OPC Go (Usage API) · OPC Zen (opencode CLI)',
+      tooltip: '实时配额来源：Antigravity (Cache) · Codex (JSONL) · OpenCode Go (Usage API) · OpenCode Zen (opencode CLI)',
     },
   );
   assert.deepEqual(
     buildQuotaSourceBadge({ scope: 'all', agyOverview: { available: false } }),
     {
-      label: 'AGY · JSONL · API+CLI',
-      tooltip: '实时配额来源：AGY (AGY) · GPT (Codex JSONL) · OPC Go (Usage API) · OPC Zen (opencode CLI)',
+      label: 'Antigravity · JSONL · API+CLI',
+      tooltip: '实时配额来源：Antigravity (Antigravity) · Codex (JSONL) · OpenCode Go (Usage API) · OpenCode Zen (opencode CLI)',
     },
   );
   assert.deepEqual(buildQuotaSourceBadge({ scope: 'gpt' }), {
@@ -859,7 +875,7 @@ test('buildAgyPoolWindows and buildQuotaSourceBadge handle all channels and fall
   });
   assert.deepEqual(buildQuotaSourceBadge({ scope: 'opc' }), {
     label: 'API+CLI',
-    tooltip: '实时配额来源：OPC Go (Usage API) · OPC Zen (opencode CLI)',
+    tooltip: '实时配额来源：OpenCode Go (Usage API) · OpenCode Zen (opencode CLI)',
   });
 });
 
@@ -2053,4 +2069,215 @@ test('Codex review regressions: multi-alias diag keeps poolWindowStats single-co
     nowMs: NOW,
   });
   assert.equal(degradedRes.degradedSources.includes('agy'), true);
+});
+
+const LEGACY_USER_VISIBLE_RE = /\b(AGY|OPC)\b|GPT · Codex|GPT \(Codex/;
+const USER_VISIBLE_FIELD_KEYS = new Set([
+  'title',
+  'label',
+  'tooltip',
+  'message',
+  'sourceLabel',
+  'poolLabel',
+]);
+
+function collectUserVisibleFields(value, path = '$', out = []) {
+  if (value === null || value === undefined || typeof value !== 'object') return out;
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => collectUserVisibleFields(item, `${path}[${index}]`, out));
+    return out;
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (USER_VISIBLE_FIELD_KEYS.has(key) && typeof child === 'string') {
+      out.push([`${path}.${key}`, child]);
+    }
+    collectUserVisibleFields(child, `${path}.${key}`, out);
+  }
+  return out;
+}
+
+test('regression guard: hub diagnostics user-visible fields never leak legacy abbreviations', async (t) => {
+  const root = makeTmpRoot(t);
+  const codexDir = path.join(root, 'codex');
+  const dataDir = path.join(root, 'data');
+  const dbPath = path.join(root, 'opencode.db');
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  const codexFile = path.join(codexDir, 'sessions', '2026', '12', 'clean.jsonl');
+  fs.mkdirSync(path.dirname(codexFile), { recursive: true });
+  fs.writeFileSync(
+    codexFile,
+    jsonl([
+      {
+        timestamp: new Date((NOW_SEC - 600) * 1000).toISOString(),
+        type: 'session_meta',
+        payload: { id: 'clean-codex', cwd: 'C:\\work\\clean-codex' },
+      },
+      {
+        timestamp: new Date((NOW_SEC - 500) * 1000).toISOString(),
+        type: 'token_usage_record',
+        payload: { model: 'gpt-6.3-astra', usage: { input_tokens: 1000, output_tokens: 100 } },
+      },
+    ]),
+    'utf8',
+  );
+
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, title TEXT, parent_id TEXT);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+      CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT, parent_id TEXT);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?)').run('clean-go', 'C:\\work\\clean-go', '', null);
+    db.prepare('INSERT INTO session VALUES (?, ?, ?, ?)').run('clean-zen', 'C:\\work\\clean-zen', '', null);
+    db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)').run(
+      'm-go',
+      'clean-go',
+      'assistant',
+      (NOW_SEC - 400) * 1000,
+      JSON.stringify({
+        model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash' },
+        tokens: { input: 500, cache: { read: 500, write: 0 }, output: 50 },
+        cost: 0.01,
+      }),
+    );
+    db.prepare('INSERT INTO message VALUES (?, ?, ?, ?)').run(
+      'm-zen',
+      'clean-zen',
+      (NOW_SEC - 300) * 1000,
+      JSON.stringify({
+        role: 'assistant',
+        providerID: 'opencode',
+        modelID: 'deepseek-v4.1-flash-free',
+        tokens: { input: 200, cache: { read: 100, write: 0 }, output: 20 },
+        cost: 0,
+      }),
+    );
+  } finally {
+    db.close();
+  }
+
+  const agyItemBase = {
+    title: '',
+    projectName: 'clean-project',
+    projectKey: 'clean-project',
+    ts: NOW_SEC - 200,
+    stepIdx: 1,
+    inTok: 1000,
+    cacheRead: 4000,
+    outTok: 100,
+    thinkTok: 0,
+    respTok: 100,
+    ctxTok: 5000,
+    totalTok: 5100,
+    cacheRate: 0.8,
+    deltaSec: 10,
+    diagStatus: 'normal',
+    costUsd: 0.01,
+  };
+  const agyEmbed = {
+    getStatus: () => ({ diag: { installed: true } }),
+    proxyApi: async (_target, apiPath) => {
+      if (apiPath === '/api/fx') {
+        return { status: 200, body: JSON.stringify({ fx: { rate: 7.1, mode: 'auto', stale: false } }) };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({
+          summary: {
+            totalCalls: 2,
+            totalCostUsd: 0.02,
+            inTok: 2000,
+            cacheRead: 8000,
+            cacheWrite: 0,
+            outTok: 200,
+            thinkTok: 0,
+            forkedDuplicatesFolded: 0,
+            bySource: { cli: 1, wsl: 1 },
+          },
+          items: [
+            { ...agyItemBase, cid: 'clean-agy-gemini', source: 'cli', model: 'Gemini Neon', pool: 'Gemini' },
+            {
+              ...agyItemBase,
+              cid: 'clean-agy-claude',
+              source: 'wsl',
+              model: 'Claude Sonnet 5.5',
+              pool: 'Claude',
+              ts: NOW_SEC - 190,
+            },
+          ],
+          facets: { models: ['Gemini Neon', 'Claude Sonnet 5.5'], pools: ['Gemini', 'Claude'], projects: [] },
+          pagination: { page: 1, pageSize: 200, totalItems: 2, totalPages: 1 },
+          poolWindowStats: {},
+        }),
+      };
+    },
+  };
+  const resetAt = new Date((NOW_SEC + 4 * 86400) * 1000).toISOString();
+  const result = await queryHubDiagnostics({
+    scope: 'all',
+    rangePreset: '1h',
+    codexDir,
+    dataDir,
+    openCodeDbPath: dbPath,
+    embedManager: agyEmbed,
+    gptSnapshot: { ok: true, planType: 'plus', rem5h: 50, reset5hAt: resetAt, rem7d: 60, reset7dAt: resetAt },
+    opcSnapshot: {
+      go: {
+        ok: true,
+        rolling: { remPct: 70, resetsAt: resetAt },
+        weekly: { remPct: 70, resetsAt: resetAt },
+        monthly: { remPct: 70, resetsAt: resetAt },
+      },
+      zen: { ok: true },
+    },
+    agyOverview: {
+      available: true,
+      upstreamSource: 'cdp',
+      tier: 'Google AI Pro',
+      pools: {
+        gemini: {
+          windows: {
+            '5h': { available: true, remPct: 80, resetAt },
+            '7d': { available: true, remPct: 80, resetAt },
+          },
+        },
+        claude: {
+          windows: {
+            '5h': { available: true, remPct: 90, resetAt },
+            '7d': { available: true, remPct: 90, resetAt },
+          },
+        },
+      },
+    },
+    nowMs: NOW_SEC * 1000,
+  });
+
+  assert.equal(result.items.some((it) => it.platform === 'agy'), true);
+  assert.equal(result.items.some((it) => it.sourceLabel === 'OpenCode · Go'), true);
+  assert.equal(result.items.some((it) => it.sourceLabel === 'OpenCode · Zen'), true);
+  assert.equal(result.items.some((it) => it.sourceLabel === 'Antigravity CLI'), true);
+  assert.equal(result.items.some((it) => it.sourceLabel === 'Antigravity WSL2'), true);
+  assert.equal(result.items.some((it) => it.poolLabel === 'Antigravity · Claude & GPT'), true);
+
+  const visible = [
+    ...collectUserVisibleFields(result),
+    ...collectUserVisibleFields(buildQuotaSourceBadge({ scope: 'all', agyOverview: null })),
+    ...collectUserVisibleFields(buildQuotaSourceBadge({ scope: 'all', agyOverview: { available: true, upstreamSource: 'cdp' } })),
+    ...collectUserVisibleFields(buildQuotaSourceBadge({ scope: 'gpt' })),
+    ...collectUserVisibleFields(buildQuotaSourceBadge({ scope: 'opc' })),
+  ];
+  const leaks = visible.filter(([, text]) => LEGACY_USER_VISIBLE_RE.test(text));
+  assert.deepEqual(leaks, [], `legacy abbreviations leaked in visible fields: ${JSON.stringify(leaks)}`);
+  assert.equal(
+    visible.some(([, text]) => /GPT · Codex|GPT \(Codex/.test(text)),
+    false,
+  );
+  // Internal compatibility keys stay unchanged
+  assert.deepEqual(
+    result.quotaCards.map((c) => c.poolKey),
+    ['Gemini', 'Claude', 'GPT', 'OPC · Go', 'OPC · Zen'],
+  );
 });

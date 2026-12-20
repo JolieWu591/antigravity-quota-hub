@@ -406,7 +406,7 @@ export async function probeAgyOverview({
     stale: false,
     fallbackReason: safeReason,
     reason: safeReason,
-    message: 'AGY 托管代理与本地缓存均暂不可用，其余平台正常展示。',
+    message: 'Antigravity 托管代理与本地缓存均暂不可用，其余平台正常展示。',
     tier: null,
     updatedAt: null,
     paceTier: 'unknown',
@@ -517,30 +517,30 @@ export function buildHubOverview({
     '5h': goOk
       ? computeWindowPace({
           key: '5h',
-          label: 'OPC · Go 5 小时',
+          label: 'OpenCode Go 5 小时',
           remPct: opc.go.rolling?.remPct,
           resetAt: opc.go.rolling?.resetsAt,
           nowMs: now,
         })
-      : computeWindowPace({ key: '5h', label: 'OPC · Go 5 小时', nowMs: now }),
+      : computeWindowPace({ key: '5h', label: 'OpenCode Go 5 小时', nowMs: now }),
     '7d': goOk
       ? computeWindowPace({
           key: '7d',
-          label: 'OPC · Go 周度',
+          label: 'OpenCode Go 周度',
           remPct: opc.go.weekly?.remPct,
           resetAt: opc.go.weekly?.resetsAt,
           nowMs: now,
         })
-      : computeWindowPace({ key: '7d', label: 'OPC · Go 周度', nowMs: now }),
+      : computeWindowPace({ key: '7d', label: 'OpenCode Go 周度', nowMs: now }),
     monthly: goOk
       ? computeWindowPace({
           key: 'monthly',
-          label: 'OPC · Go 月度',
+          label: 'OpenCode Go 月度',
           remPct: opc.go.monthly?.remPct,
           resetAt: opc.go.monthly?.resetsAt,
           nowMs: now,
         })
-      : computeWindowPace({ key: 'monthly', label: 'OPC · Go 月度', nowMs: now }),
+      : computeWindowPace({ key: 'monthly', label: 'OpenCode Go 月度', nowMs: now }),
   };
 
   const opcPaceTier = goOk
@@ -565,8 +565,8 @@ export function buildHubOverview({
       goOk || zenOk
         ? goOk
           ? null
-          : 'OPC · Go 暂不可用（当前由 OPC · Zen 提供用量统计）。'
-        : 'OPC · Go 与 OPC · Zen 均暂不可用，其余平台正常展示。',
+          : 'OpenCode Go 暂不可用（当前由 OpenCode Zen 提供用量统计）。'
+        : 'OpenCode Go 与 OpenCode Zen 均暂不可用，其余平台正常展示。',
     paceTier: opcPaceTier,
     paceLabel: PACE_TIERS[opcPaceTier],
     windows: opcWindows,

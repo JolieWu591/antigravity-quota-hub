@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { createQuotaServer, startQuotaSidecar } from '../sidecar/server.mjs';
+import { buildHubOverview, probeAgyOverview } from '../sidecar/lib/hub-overview.mjs';
 
 const HOUR = 3600 * 1000;
 const DAY = 24 * HOUR;
@@ -595,4 +596,120 @@ test('review regressions: error sanitization, corrupt AGY timestamps, and AGY ca
   assert.equal(consistency.platforms.agy.pools.claude.paceTier, 'overload');
   assert.equal(consistency.platforms.agy.paceTier, 'comfortable');
   assert.equal(consistency.recommendation.recommendedPlatform, 'AGY');
+});
+
+const LEGACY_USER_VISIBLE_RE = /\b(AGY|OPC)\b|GPT · Codex|GPT \(Codex/;
+const USER_VISIBLE_FIELD_KEYS = new Set([
+  'title',
+  'label',
+  'tooltip',
+  'message',
+  'sourceLabel',
+  'poolLabel',
+]);
+
+function collectUserVisibleFields(value, path = '$', out = []) {
+  if (value === null || value === undefined || typeof value !== 'object') return out;
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => collectUserVisibleFields(item, `${path}[${index}]`, out));
+    return out;
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (USER_VISIBLE_FIELD_KEYS.has(key) && typeof child === 'string') {
+      out.push([`${path}.${key}`, child]);
+    }
+    collectUserVisibleFields(child, `${path}.${key}`, out);
+  }
+  return out;
+}
+
+test('regression guard: hub overview emits canonical platform labels/messages and never leaks legacy abbreviations', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eqb-hub-canon-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const agyUnavailable = await probeAgyOverview({
+    agyQuotaCachePath: path.join(root, 'missing-cache.json'),
+    embedManager: null,
+    nowMs: NOW,
+  });
+  assert.equal(
+    agyUnavailable.message,
+    'Antigravity 托管代理与本地缓存均暂不可用，其余平台正常展示。',
+  );
+
+  const resetAt = iso(NOW + 4 * 3600 * 1000);
+  const gptOk = {
+    ok: true,
+    planType: 'plus',
+    rem5h: 60,
+    reset5hAt: resetAt,
+    rem7d: 70,
+    reset7dAt: iso(NOW + 4 * DAY),
+    rateLimitReached: false,
+  };
+  const goOk = {
+    ok: true,
+    rolling: { remPct: 70, resetsAt: resetAt },
+    weekly: { remPct: 70, resetsAt: resetAt },
+    monthly: { remPct: 70, resetsAt: resetAt },
+  };
+
+  const healthy = buildHubOverview({
+    agy: agyUnavailable,
+    gpt: gptOk,
+    opc: { ok: true, go: goOk, zen: { ok: true } },
+    nowMs: NOW,
+  });
+  assert.equal(healthy.platforms.agy.available, false);
+  assert.equal(healthy.platforms.opc.message, null);
+  assert.equal(healthy.platforms.opc.windows['5h'].label, 'OpenCode Go 5 小时');
+  assert.equal(healthy.platforms.opc.windows['7d'].label, 'OpenCode Go 周度');
+  assert.equal(healthy.platforms.opc.windows.monthly.label, 'OpenCode Go 月度');
+
+  const zenOnly = buildHubOverview({
+    agy: agyUnavailable,
+    gpt: gptOk,
+    opc: { ok: true, go: { ok: false, error: 'missing_api_key' }, zen: { ok: true } },
+    nowMs: NOW,
+  });
+  assert.equal(
+    zenOnly.platforms.opc.message,
+    'OpenCode Go 暂不可用（当前由 OpenCode Zen 提供用量统计）。',
+  );
+  assert.equal(zenOnly.platforms.opc.windows['5h'].label, 'OpenCode Go 5 小时');
+  assert.equal(zenOnly.platforms.gpt.message, null);
+  assert.equal(zenOnly.platforms.gpt.windows['5h'].label, '5 小时窗口');
+
+  const bothFailed = buildHubOverview({
+    agy: agyUnavailable,
+    gpt: { ok: false, error: 'no_rate_limits' },
+    opc: {
+      ok: false,
+      go: { ok: false, error: 'missing_api_key' },
+      zen: { ok: false, error: 'offline' },
+    },
+    nowMs: NOW,
+  });
+  assert.equal(
+    bothFailed.platforms.opc.message,
+    'OpenCode Go 与 OpenCode Zen 均暂不可用，其余平台正常展示。',
+  );
+  assert.equal(
+    bothFailed.platforms.gpt.message,
+    '未读取到 Codex 本地会话配额记录，其余平台正常展示。',
+  );
+
+  const visible = [healthy, zenOnly, bothFailed, agyUnavailable].flatMap((payload) =>
+    collectUserVisibleFields(payload),
+  );
+  assert.ok(visible.length > 0);
+  const leaks = visible.filter(([, text]) => LEGACY_USER_VISIBLE_RE.test(text));
+  assert.deepEqual(leaks, [], `legacy abbreviations leaked in visible fields: ${JSON.stringify(leaks)}`);
+  assert.equal(visible.some(([, text]) => /GPT · Codex|GPT \(Codex/.test(text)), false);
+
+  // Internal API keys stay backward-compatible.
+  assert.equal(healthy.platforms.opc.goAvailable, true);
+  assert.equal(healthy.platforms.opc.zenAvailable, true);
+  assert.equal(healthy.platforms.gpt.windows['5h'].key, '5h');
+  assert.equal(healthy.platforms.opc.windows['monthly'].key, 'monthly');
 });

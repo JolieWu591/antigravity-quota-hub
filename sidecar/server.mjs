@@ -108,6 +108,55 @@ function httpError(statusCode, message) {
   return error;
 }
 
+const GPT_PLAN_SUBTITLES = Object.freeze({
+  plus: 'ChatGPT Plus',
+  pro: 'ChatGPT Pro',
+  team: 'ChatGPT Team',
+  enterprise: 'ChatGPT Enterprise',
+  free: 'ChatGPT Free',
+  edu: 'ChatGPT Edu',
+  go: 'ChatGPT Go',
+});
+
+function capitalizePlanLabel(text) {
+  const value = String(text ?? '').trim();
+  if (!value) return '';
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+/**
+ * Format the live official subscription plan label for a platform.
+ *
+ * @param {string} platformKey
+ * @param {unknown} rawPlanType
+ * @param {{ hasOpenCodeKey?: boolean }} [options]
+ * @returns {string | null}
+ */
+export function formatOfficialPlanSubtitle(platformKey, rawPlanType, { hasOpenCodeKey } = {}) {
+  const key = String(platformKey ?? '').trim().toUpperCase();
+  if (key === 'GPT') {
+    const raw = String(rawPlanType ?? '').trim().toLowerCase();
+    if (!raw) return null;
+    if (Object.prototype.hasOwnProperty.call(GPT_PLAN_SUBTITLES, raw)) {
+      return GPT_PLAN_SUBTITLES[raw];
+    }
+    return capitalizePlanLabel(raw);
+  }
+  if (key === 'AGY') {
+    const raw = String(rawPlanType ?? '').trim().toLowerCase();
+    if (!raw) return null;
+    if (raw.startsWith('google ai ')) {
+      const rest = raw.slice('google ai '.length).trim();
+      return rest ? `Google AI ${capitalizePlanLabel(rest)}` : null;
+    }
+    return `Google AI ${capitalizePlanLabel(raw)}`;
+  }
+  if (key === 'OPC') {
+    return hasOpenCodeKey === false ? 'OpenCode Zen' : 'OpenCode Go / Zen';
+  }
+  return null;
+}
+
 /**
  * Write an HTTP response with shared CORS and no-store headers.
  *
@@ -714,6 +763,7 @@ function createQuotaRuntime(options = {}) {
       fetchedAt: new Date(core.at).toISOString(),
       gpt: core.gpt,
       opc: core.opc,
+      brandLogos: pricingRegistry.getBrandLogos().platforms,
       resetCards: decoratedCards(postProbeNow),
       upcomingResets,
       meta: { hasOpenCodeKey: Boolean(apiKey) },
@@ -1040,9 +1090,15 @@ function createQuotaRuntime(options = {}) {
       }
     }
 
+    const planSubtitles = {
+      GPT: formatOfficialPlanSubtitle('GPT', cache?.gpt?.planType ?? null),
+      AGY: formatOfficialPlanSubtitle('AGY', cache?.agy?.planType ?? null),
+      OPC: formatOfficialPlanSubtitle('OPC', null, { hasOpenCodeKey: Boolean(readApiKey()) }),
+    };
     const snapshot = pricingRegistry.getCatalogSnapshot({
       activeModels: [...activeMap.values()],
       nowMs: now,
+      planSubtitles,
     });
     if (
       ver === mutationVersion &&

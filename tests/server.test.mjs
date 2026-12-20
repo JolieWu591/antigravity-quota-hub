@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
-import { createQuotaServer, startQuotaSidecar } from '../sidecar/server.mjs';
+import { createQuotaServer, formatOfficialPlanSubtitle, startQuotaSidecar } from '../sidecar/server.mjs';
 
 const NOW = Date.parse('2026-07-01T08:00:00.000Z');
 const HOUR = 3600 * 1000;
@@ -30,6 +30,7 @@ async function startServer(
     execImpl: customExecImpl,
     openCodeDbPath: customDbPath,
     resetMonitorSeed,
+    planType = 'plus',
   } = {},
 ) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eqb-server-'));
@@ -58,7 +59,7 @@ async function startServer(
       type: 'event_msg',
       payload: {
         type: 'token_count',
-        plan_type: 'plus',
+        plan_type: planType,
         rate_limits: {
           primary: { used_percent: 20, resets_at: NOW / 1000 + HOUR / 1000 },
           secondary: { used_percent: 40, resets_at: NOW / 1000 + 24 * HOUR / 1000 },
@@ -1142,7 +1143,7 @@ test('GET /api/hub/pricing?force=1 refreshes models.dev with injected fetch and 
   const pricingCachePath = path.join(dataDir, 'pricing-registry-cache.json');
   assert.ok(fs.existsSync(pricingCachePath));
   const pricingCache = JSON.parse(fs.readFileSync(pricingCachePath, 'utf8'));
-  assert.equal(pricingCache.version, 2, 'disk pricing cache must bump to schema v2');
+  assert.equal(pricingCache.version, 3, 'disk pricing cache must bump to schema v3');
   assert.equal(typeof pricingCache.models['gpt-6.3-astra'].releaseDate, 'string');
   assert.ok(pricingCache.subscriptions && Array.isArray(pricingCache.subscriptions.opc));
   const model = body.allModels.find((m) => m.canonicalId === 'gpt-6.3-astra');
@@ -1411,4 +1412,62 @@ test('GET /api/quota exposes Zen todaySteps and local upcomingResets without cal
     false,
     'GET /api/quota must not call reset-monitor network feeds',
   );
+});
+
+test('formatOfficialPlanSubtitle formats official GPT/AGY/OPC plan labels cleanly', () => {
+  assert.equal(formatOfficialPlanSubtitle('GPT', 'plus'), 'ChatGPT Plus');
+  assert.equal(formatOfficialPlanSubtitle('GPT', 'pro'), 'ChatGPT Pro');
+  assert.equal(formatOfficialPlanSubtitle('GPT', 'team'), 'ChatGPT Team');
+  assert.equal(formatOfficialPlanSubtitle('GPT', 'enterprise'), 'ChatGPT Enterprise');
+  assert.equal(formatOfficialPlanSubtitle('GPT', 'free'), 'ChatGPT Free');
+  assert.equal(formatOfficialPlanSubtitle('GPT', 'edu'), 'ChatGPT Edu');
+  assert.equal(formatOfficialPlanSubtitle('GPT', 'go'), 'ChatGPT Go');
+  assert.equal(formatOfficialPlanSubtitle('GPT', 'plus'), 'ChatGPT Plus');
+  assert.equal(formatOfficialPlanSubtitle('GPT', ' Pro '), 'ChatGPT Pro');
+  assert.equal(formatOfficialPlanSubtitle('GPT', 'business'), 'Business');
+  assert.equal(formatOfficialPlanSubtitle('GPT', ''), null);
+  assert.equal(formatOfficialPlanSubtitle('GPT', null), null);
+
+  assert.equal(formatOfficialPlanSubtitle('AGY', 'pro'), 'Google AI Pro');
+  assert.equal(formatOfficialPlanSubtitle('AGY', 'ultra'), 'Google AI Ultra');
+  assert.equal(formatOfficialPlanSubtitle('AGY', 'free'), 'Google AI Free');
+  assert.equal(formatOfficialPlanSubtitle('AGY', null), null);
+  assert.equal(formatOfficialPlanSubtitle('AGY', '  '), null);
+
+  assert.equal(formatOfficialPlanSubtitle('OPC', null, { hasOpenCodeKey: false }), 'OpenCode Zen');
+  assert.equal(formatOfficialPlanSubtitle('OPC', null, { hasOpenCodeKey: true }), 'OpenCode Go / Zen');
+  assert.equal(formatOfficialPlanSubtitle('OPC', null), 'OpenCode Go / Zen');
+});
+
+test('GET /api/quota exposes real-time platform brandLogos with sanitized SVGs', async (t) => {
+  const { base } = await startServer(t);
+  const body = await (await fetch(`${base}/api/quota`)).json();
+  assert.ok(body.brandLogos);
+  for (const key of ['agy', 'gpt', 'opc']) {
+    assert.equal(typeof body.brandLogos[key]?.svg, 'string', `brandLogos.${key}.svg`);
+    assert.ok(body.brandLogos[key].svg.includes('<svg'));
+    assert.match(body.brandLogos[key].svg, /aria-hidden="true"/);
+    assert.equal(typeof body.brandLogos[key].multicolor, 'boolean');
+  }
+  assert.equal(body.brandLogos.agy.multicolor, true);
+  assert.equal(body.brandLogos.gpt.multicolor, true);
+  assert.equal(body.brandLogos.opc.multicolor, false);
+});
+
+test('GET /api/hub/pricing passes live ChatGPT plan subtitle and OPC key subtitle into catalog snapshot', async (t) => {
+  const { base } = await startServer(t, { withKey: false, planType: 'pro' });
+  const quota = await (await fetch(`${base}/api/quota`)).json();
+  assert.equal(quota.meta.hasOpenCodeKey, false);
+  const pricing = await (await fetch(`${base}/api/hub/pricing`)).json();
+  assert.equal(pricing.subscriptions.GPT.subtitle, 'ChatGPT Pro');
+  assert.equal(pricing.subscriptions.OPC.subtitle, 'OpenCode Zen');
+  assert.equal(pricing.subscriptions.AGY.subtitle, 'Google AI Pro');
+  assert.ok(pricing.brandLogos?.platforms?.agy?.svg);
+  assert.ok(pricing.brandLogos?.providers?.openai?.svg);
+
+  const withKey = await startServer(t, { withKey: true, planType: 'plus' });
+  await (await fetch(`${withKey.base}/api/quota`)).json();
+  const pricingWithKey = await (await fetch(`${withKey.base}/api/hub/pricing`)).json();
+  assert.equal(pricingWithKey.subscriptions.GPT.subtitle, 'ChatGPT Plus');
+  assert.equal(pricingWithKey.subscriptions.OPC.subtitle, 'OpenCode Go / Zen');
 });

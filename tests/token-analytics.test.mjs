@@ -264,12 +264,12 @@ test('range helpers, GMT+8 date key, provider whitelist and cache hit rate', () 
   assert.deepEqual(classifyOpenCodeProvider('opencode-go'), {
     platform: 'opc',
     tier: 'opc-go',
-    label: 'OPC · Go',
+    label: 'OpenCode · Go',
   });
   assert.deepEqual(classifyOpenCodeProvider('  OPENCODE '), {
     platform: 'opc',
     tier: 'opc-zen',
-    label: 'OPC · Zen',
+    label: 'OpenCode · Zen',
   });
   assert.equal(classifyOpenCodeProvider('opencode-zen').tier, 'opc-zen');
   assert.equal(classifyOpenCodeProvider('minimax'), null);
@@ -855,8 +855,8 @@ test('Hub aggregates SQLite OpenCode with Go/Zen split and zero MiniMax leakage'
   assert.equal(result.ext.kpi.totalTokens, 8575);
   assert.ok(result.summary.kpi.cacheHitRate >= 0 && result.summary.kpi.cacheHitRate <= 1);
 
-  assert.equal(result.summary.tiers['opc-go'].label, 'OPC · Go');
-  assert.equal(result.summary.tiers['opc-zen'].label, 'OPC · Zen');
+  assert.equal(result.summary.tiers['opc-go'].label, 'OpenCode · Go');
+  assert.equal(result.summary.tiers['opc-zen'].label, 'OpenCode · Zen');
   assert.equal(result.summary.tiers['opc-go'].totalTokens, 8450);
   assert.equal(result.summary.tiers['opc-zen'].totalTokens, 125);
   assert.equal(result.ext.opcSplit.totalTokens, 8575);
@@ -1045,7 +1045,7 @@ test('GMT+8 range filtering and 26-week (182-day) heatmap continuity', async (t)
 /* 5. AGY proxy merge & graceful degradation                            */
 /* ------------------------------------------------------------------ */
 
-const AGY_MESSAGE = 'AGY 托管统计暂不可用，当前展示 GPT 与 OPC 数据。';
+const AGY_MESSAGE = 'Antigravity 托管统计暂不可用，当前展示 Codex 与 OpenCode 数据。';
 
 function agyPayload() {
   return {
@@ -1232,7 +1232,9 @@ test('Hub merges AGY into summary while ext stays GPT+OPC only', async (t) => {
   assert.equal(result.summary.kpi.totalTokens, 2400);
   assert.equal(result.summary.kpi.calls, 9);
   assert.equal(result.summary.platforms.agy.totalTokens, 2300);
-  assert.equal(result.summary.platforms.agy.label, 'AGY');
+  assert.equal(result.summary.platforms.agy.label, 'Antigravity');
+  assert.equal(result.summary.platforms.gpt.label, 'Codex');
+  assert.equal(result.summary.platforms.opc.label, 'OpenCode');
   assert.equal(result.summary.platforms.gpt.totalTokens, 100);
   assert.equal(result.ext.kpi.totalTokens, 100);
   assert.equal(result.ext.platforms.agy, undefined);
@@ -1515,6 +1517,10 @@ test('review regressions: mixed Codex token_count dedupe, CLI unidentified/aggre
   });
   assert.equal(missingProviderCli.available, false);
   assert.equal(missingProviderCli.reason, 'cli_provider_missing');
+  assert.equal(
+    missingProviderCli.message,
+    'OpenCode CLI 输出缺少 providerID，无法安全归类 OpenCode Go / OpenCode Zen。',
+  );
 
   // 3. v2 incomplete duplicate id must not block valid v1 row
   const dbPath = path.join(root, 'dedupe-v2-v1.db');
@@ -1708,6 +1714,13 @@ test('v2 view supports scope (all/gpt/opc), 4 metrics, scenarios, subagents, and
   assert.equal(allRes.view.pools.some((p) => p.pool === 'AGY · Gemini'), true);
   assert.equal(allRes.view.pools.some((p) => p.pool === 'GPT'), true);
   assert.equal(allRes.view.pools.some((p) => p.pool === 'OPC · Go'), true);
+  assert.equal(
+    allRes.view.pools.find((p) => p.pool === 'AGY · Gemini')?.label,
+    'Antigravity · Gemini',
+  );
+  assert.equal(allRes.view.pools.find((p) => p.pool === 'GPT')?.label, 'Codex');
+  assert.equal(allRes.view.pools.find((p) => p.pool === 'OPC · Go')?.label, 'OpenCode · Go');
+  assert.equal(allRes.view.pools.find((p) => p.pool === 'OPC · Zen')?.label, 'OpenCode · Zen');
 
   const dateFiltered = await collectHubTokenAnalytics({
     codexDir,
@@ -2500,4 +2513,192 @@ test('Codex review regressions: unfiltered AGY models/pools never double on mult
     codexDir, openCodeDbPath: dbPath, embedManager, scope: 'all', range: '30d', model: 'Gemini Neon (High)', nowMs: NOW, execImpl: () => '{"models":[]}',
   });
   assert.equal(failed.sources?.agy?.available ?? failed.agy?.available, false);
+});
+
+const LEGACY_USER_VISIBLE_RE = /\b(AGY|OPC)\b|GPT · Codex|GPT \(Codex/;
+const USER_VISIBLE_FIELD_KEYS = new Set([
+  'title',
+  'label',
+  'tooltip',
+  'message',
+  'sourceLabel',
+  'poolLabel',
+]);
+
+function collectUserVisibleFields(value, path = '$', out = []) {
+  if (value === null || value === undefined || typeof value !== 'object') return out;
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => collectUserVisibleFields(item, `${path}[${index}]`, out));
+    return out;
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (USER_VISIBLE_FIELD_KEYS.has(key) && typeof child === 'string') {
+      out.push([`${path}.${key}`, child]);
+    }
+    collectUserVisibleFields(child, `${path}.${key}`, out);
+  }
+  return out;
+}
+
+test('regression guard: token analytics emits canonical labels and fallback titles without legacy abbreviations', async (t) => {
+  const root = makeTempDir(t);
+  const codexDir = path.join(root, 'codex');
+  const dbPath = path.join(root, 'opencode.db');
+
+  writeCodexFile(codexDir, 'clean.jsonl', [
+    sessionMeta('clean-codex', 'C:\\work\\clean-codex', '2026-12-15T01:00:00.000Z'),
+    tokenUsageRecord(
+      '2026-12-15T02:00:00.000Z',
+      { input_tokens: 100, cached_input_tokens: 0, output_tokens: 20, total_tokens: 120 },
+      { model: 'gpt-6.3-astra' },
+    ),
+  ]);
+
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT, parent_id TEXT);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.prepare('INSERT INTO session VALUES (?, ?, ?, ?)').run('clean-go', 'C:\\work\\clean-go', '', null);
+    db.prepare('INSERT INTO session VALUES (?, ?, ?, ?)').run('clean-zen', 'C:\\work\\clean-zen', '', null);
+    const ins = db.prepare('INSERT INTO message VALUES (?, ?, ?, ?)');
+    ins.run(
+      'clean-go-m1',
+      'clean-go',
+      Date.parse('2026-12-15T02:10:00.000Z'),
+      JSON.stringify({
+        role: 'assistant',
+        providerID: 'opencode-go',
+        modelID: 'deepseek-v4.1-flash',
+        tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+        cost: 0.01,
+      }),
+    );
+    ins.run(
+      'clean-zen-m1',
+      'clean-zen',
+      Date.parse('2026-12-15T02:20:00.000Z'),
+      JSON.stringify({
+        role: 'assistant',
+        providerID: 'opencode',
+        modelID: 'deepseek-v4.1-flash-free',
+        tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+        cost: 0,
+      }),
+    );
+  } finally {
+    db.close();
+  }
+
+  const { embedManager } = makeAgyEmbedManager(null, {
+    payload: {
+      kpi: {
+        totalTokens: 2000,
+        netTokens: 800,
+        inputTokens: 600,
+        cacheReadTokens: 1200,
+        outputTokens: 200,
+        thinkingTokens: 50,
+        calls: 4,
+        costUsd: 0.05,
+        conversations: 1,
+        subagentConversations: 0,
+        projectCount: 1,
+        activeDays: 1,
+        streakDays: 2,
+      },
+      heatmap: [
+        {
+          date: TODAY_KEY,
+          weighted: 5000,
+          total: 2000,
+          billable: 800,
+          calls: 4,
+          costUsd: 0.05,
+          topProject: 'clean-agy-project',
+        },
+      ],
+      pools: [
+        { pool: 'Gemini', weighted: 3000, total: 1200, billable: 500, calls: 2, costUsd: 0.03 },
+        { pool: 'Claude', weighted: 2000, total: 800, billable: 300, calls: 2, costUsd: 0.02 },
+      ],
+      models: [
+        {
+          model: 'Gemini 5 Neon',
+          pool: 'Gemini',
+          weighted: 3000,
+          total: 1200,
+          billable: 500,
+          calls: 2,
+          costUsd: 0.03,
+        },
+      ],
+      topConversations: [
+        {
+          id: 'clean-agy-conv',
+          project: 'clean-agy-project',
+          topModel: 'Gemini 5 Neon',
+          weighted: 3000,
+          total: 1200,
+          billable: 500,
+          calls: 2,
+          costUsd: 0.03,
+        },
+      ],
+    },
+  });
+
+  const result = await collectHubTokenAnalytics({
+    codexDir,
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: dbPath,
+    embedManager,
+    scope: 'all',
+    range: '30d',
+    nowMs: NOW,
+  });
+
+  assert.equal(result.summary.platforms.agy.label, 'Antigravity');
+  assert.equal(result.summary.platforms.gpt.label, 'Codex');
+  assert.equal(result.summary.platforms.opc.label, 'OpenCode');
+  assert.equal(result.summary.tiers['opc-go'].label, 'OpenCode · Go');
+  assert.equal(result.summary.tiers['opc-zen'].label, 'OpenCode · Zen');
+  assert.equal(result.ext.opcSplit.go.label, 'OpenCode · Go');
+  assert.equal(result.ext.opcSplit.zen.label, 'OpenCode · Zen');
+
+  // Internal pool filter keys remain unchanged while displayed labels are canonical.
+  assert.equal(result.view.pools.find((p) => p.pool === 'AGY · Gemini')?.label, 'Antigravity · Gemini');
+  assert.equal(result.view.pools.find((p) => p.pool === 'AGY · Claude')?.label, 'Antigravity · Claude');
+  assert.equal(result.view.pools.find((p) => p.pool === 'GPT')?.label, 'Codex');
+  assert.equal(result.view.pools.find((p) => p.pool === 'OPC · Go')?.label, 'OpenCode · Go');
+  assert.equal(result.view.pools.find((p) => p.pool === 'OPC · Zen')?.label, 'OpenCode · Zen');
+
+  const titles = result.view.topConversations.map((c) => c.title);
+  assert.ok(titles.includes('Antigravity 会话'), `missing canonical AGY fallback title in ${JSON.stringify(titles)}`);
+  assert.ok(titles.some((title) => title.startsWith('Codex · clean-codex')), `missing canonical Codex fallback title in ${JSON.stringify(titles)}`);
+  assert.ok(titles.some((title) => title.startsWith('OpenCode · clean-go')), `missing canonical OpenCode Go fallback title in ${JSON.stringify(titles)}`);
+  assert.ok(titles.some((title) => title.startsWith('OpenCode · clean-zen')), `missing canonical OpenCode Zen fallback title in ${JSON.stringify(titles)}`);
+
+  const missingCli = await collectOpenCodeTokenAnalytics({
+    openCodeDbPath: path.join(root, 'missing.db'),
+    range: '30d',
+    nowMs: NOW,
+    execImpl: () => JSON.stringify({ models: [{ model: { id: 'deepseek-v4.1-flash' }, tokens: { input: 1, output: 1 } }] }),
+  });
+  assert.equal(
+    missingCli.message,
+    'OpenCode CLI 输出缺少 providerID，无法安全归类 OpenCode Go / OpenCode Zen。',
+  );
+  const noAgy = await probeAgyTokenAnalytics({ embedManager: null, range: '30d', nowMs: NOW });
+  assert.equal(
+    noAgy.message,
+    'Antigravity 托管统计暂不可用，当前展示 Codex 与 OpenCode 数据。',
+  );
+
+  const visible = [result, missingCli, noAgy].flatMap((payload) => collectUserVisibleFields(payload));
+  assert.ok(visible.length > 0);
+  const leaks = visible.filter(([, text]) => LEGACY_USER_VISIBLE_RE.test(text));
+  assert.deepEqual(leaks, [], `legacy abbreviations leaked in visible fields: ${JSON.stringify(leaks)}`);
+  assert.equal(visible.some(([, text]) => /GPT · Codex|GPT \(Codex/.test(text)), false);
 });

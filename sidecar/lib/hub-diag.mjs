@@ -1545,7 +1545,7 @@ export function classifyDiagOpenCodeProvider(providerId) {
       tier: 'opc-go',
       pool: 'OPC · Go',
       source: 'opc-go',
-      sourceLabel: 'OPC · Go',
+      sourceLabel: 'OpenCode · Go',
     };
   }
   if (raw === 'opencode' || raw === 'opencode-zen') {
@@ -1554,7 +1554,7 @@ export function classifyDiagOpenCodeProvider(providerId) {
       tier: 'opc-zen',
       pool: 'OPC · Zen',
       source: 'opc-zen',
-      sourceLabel: 'OPC · Zen',
+      sourceLabel: 'OpenCode · Zen',
     };
   }
   return null;
@@ -1998,9 +1998,9 @@ function mapAgyDiagItem(item, activeRegistry) {
     rawModel,
     model: displayModel,
     platform: 'agy',
-    poolLabel: item.pool === 'Claude' ? 'AGY · Claude & GPT' : 'AGY · Gemini',
+    poolLabel: item.pool === 'Claude' ? 'Antigravity · Claude & GPT' : 'Antigravity · Gemini',
     sourceLabel:
-      item.source === 'cli' ? 'AGY CLI' : item.source === 'wsl' ? 'AGY WSL2' : 'AGY 桌面',
+      item.source === 'cli' ? 'Antigravity CLI' : item.source === 'wsl' ? 'Antigravity WSL2' : 'Antigravity 桌面',
     adviceZh: item.adviceZh || classifyDropAdvice(item, false),
     pricingSource: item.pricingSource || 'agy_upstream',
     pricingPeriod: item.pricingPeriod ?? null,
@@ -2049,12 +2049,12 @@ export function buildAgyPoolWindows(agyOverview) {
 }
 
 function formatAgyChannel(agyOverview) {
-  if (!agyOverview?.available) return 'AGY';
+  if (!agyOverview?.available) return 'Antigravity';
   const upstream = String(agyOverview.upstreamSource || '').trim().toLowerCase();
   if (upstream === 'cdp') return 'CDP';
   if (upstream === 'agy-cli') return 'agy CLI';
   if (upstream === 'cache' || agyOverview.source === 'local_cache') return 'Cache';
-  return 'AGY';
+  return 'Antigravity';
 }
 
 /**
@@ -2073,13 +2073,13 @@ export function buildQuotaSourceBadge({ scope = 'all', agyOverview = null } = {}
   if (scope === 'opc') {
     return {
       label: 'API+CLI',
-      tooltip: '实时配额来源：OPC Go (Usage API) · OPC Zen (opencode CLI)',
+      tooltip: '实时配额来源：OpenCode Go (Usage API) · OpenCode Zen (opencode CLI)',
     };
   }
   const agyCh = formatAgyChannel(agyOverview);
   return {
     label: `${agyCh} · JSONL · API+CLI`,
-    tooltip: `实时配额来源：AGY (${agyCh}) · GPT (Codex JSONL) · OPC Go (Usage API) · OPC Zen (opencode CLI)`,
+    tooltip: `实时配额来源：Antigravity (${agyCh}) · Codex (JSONL) · OpenCode Go (Usage API) · OpenCode Zen (opencode CLI)`,
   };
 }
 
@@ -2648,7 +2648,7 @@ function buildGptCard({ gptSnapshot, resetCards, events, nowSec }) {
     id: 'gpt-codex-plus',
     platform: 'gpt',
     poolKey: 'GPT',
-    title: 'GPT · Codex',
+    title: 'Codex',
     tierBadge: ok ? formatCodexPlanBadge(gptSnapshot.planType) : null,
     sourceBadge: 'Codex',
     available: ok,
@@ -2753,7 +2753,7 @@ function buildOpcCards({ opcSnapshot, events, nowSec }) {
       id: 'opc-go',
       platform: 'opc',
       poolKey: 'OPC · Go',
-      title: 'OPC · Go',
+      title: 'OpenCode · Go',
       tierBadge: goOk ? 'OpenCode Go' : null,
       sourceBadge: 'Go',
       available: goOk,
@@ -2776,7 +2776,7 @@ function buildOpcCards({ opcSnapshot, events, nowSec }) {
     id: 'opc-zen',
     platform: 'opc',
     poolKey: 'OPC · Zen',
-    title: 'OPC · Zen',
+    title: 'OpenCode · Zen',
     tierBadge: zenOk ? 'OpenCode Zen' : null,
     sourceBadge: 'Zen',
     available: zenOk,
@@ -2875,7 +2875,7 @@ function buildAgyCards({ agyOverview, agyData, nowSec }) {
       poolKey,
       title,
       tierBadge: overviewOk ? agyOverview?.tier ?? null : null,
-      sourceBadge: 'AGY',
+      sourceBadge: 'Antigravity',
       available: Boolean(pool),
       unavailableReason: pool ? null : reason,
       weekCalls: weekStat.calls,
@@ -2890,8 +2890,8 @@ function buildAgyCards({ agyOverview, agyData, nowSec }) {
   };
 
   return [
-    buildOne('Gemini', 'AGY · Gemini', pools.gemini || null),
-    buildOne('Claude', 'AGY · Claude & GPT', pools.claude || null),
+    buildOne('Gemini', 'Antigravity · Gemini', pools.gemini || null),
+    buildOne('Claude', 'Antigravity · Claude & GPT', pools.claude || null),
   ];
 }
 
