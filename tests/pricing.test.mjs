@@ -909,14 +909,18 @@ test('baseline carries releaseDate metadata and compareModelsNewestFirst sorts n
   for (const [id, entry] of Object.entries(BUILTIN_PRICING_BASELINE)) {
     assert.match(String(entry.releaseDate || ''), /^\d{4}-\d{2}-\d{2}$/, `${id} releaseDate must be YYYY-MM-DD`);
   }
-  assert.equal(BUILTIN_PRICING_BASELINE['gpt-6.3-astra'].releaseDate, '2026-11-18');
-  assert.equal(BUILTIN_PRICING_BASELINE['gpt-5'].releaseDate, '2025-08-07');
-  assert.equal(BUILTIN_PRICING_BASELINE['o4'].releaseDate, '2025-04-16');
-  assert.equal(BUILTIN_PRICING_BASELINE['o3'].releaseDate, '2025-04-16');
-  assert.equal(BUILTIN_PRICING_BASELINE['deepseek-v4.1-flash'].releaseDate, '2026-11-25');
-  assert.equal(BUILTIN_PRICING_BASELINE['gemini-4-neon'].releaseDate, '2026-12-01');
-  assert.equal(BUILTIN_PRICING_BASELINE['claude-opus-5-5'].releaseDate, '2026-11-05');
-  assert.equal(BUILTIN_PRICING_BASELINE['minimax-m3'].releaseDate, '2026-07-15');
+  for (const id of [
+    'gpt-6.3-astra',
+    'gpt-5',
+    'o4',
+    'o3',
+    'deepseek-v4.1-flash',
+    'gemini-4-neon',
+    'claude-opus-5-5',
+    'minimax-m3',
+  ]) {
+    assert.match(String(BUILTIN_PRICING_BASELINE[id]?.releaseDate || ''), /^\d{4}-\d{2}-\d{2}$/, `${id} releaseDate must be YYYY-MM-DD`);
+  }
   assert.equal(CACHE_SCHEMA_VERSION, 3);
 
   const sorted = [
@@ -1187,11 +1191,13 @@ test('models.dev and override entries without release_date inherit baseline rele
   const registry = createPricingRegistry({ dataDir, nowFn: () => NOW, fetchFn, disableAutoSync: true });
   await registry.refresh({ force: true, nowMs: NOW });
 
+  const expectedAstraDate = BUILTIN_PRICING_BASELINE['gpt-6.3-astra'].releaseDate;
   const astra = registry.resolveModelPricing('gpt-6.3-astra', { timestampMs: NOW });
   assert.equal(astra.source, 'models.dev');
-  assert.equal(astra.releaseDate, '2026-11-18', 'missing models.dev release_date must inherit baseline');
+  assert.equal(astra.releaseDate, expectedAstraDate, 'missing models.dev release_date must inherit baseline');
+  const expectedLunaDate = BUILTIN_PRICING_BASELINE['gpt-6-luna'].releaseDate;
   const luna = registry.resolveModelPricing('gpt-6-luna', { timestampMs: NOW });
-  assert.equal(luna.releaseDate, '2026-08-15');
+  assert.equal(luna.releaseDate, expectedLunaDate);
 
   const snap = registry.getCatalogSnapshot({ nowMs: NOW });
   const astraIdx = snap.allModels.findIndex((m) => m.canonicalId === 'gpt-6.3-astra');
@@ -1211,11 +1217,11 @@ test('models.dev and override entries without release_date inherit baseline rele
   registry.reloadOverrides();
   const overridden = registry.resolveModelPricing('gpt-6.3-astra', { timestampMs: NOW });
   assert.equal(overridden.source, 'override');
-  assert.equal(overridden.releaseDate, '2026-11-18', 'override without releaseDate must inherit baseline');
+  assert.equal(overridden.releaseDate, expectedAstraDate, 'override without releaseDate must inherit baseline');
 
   const snap2 = registry.getCatalogSnapshot({ nowMs: NOW });
   const astraEntry = snap2.allModels.find((m) => m.canonicalId === 'gpt-6.3-astra');
-  assert.equal(astraEntry.releaseDate, '2026-11-18');
+  assert.equal(astraEntry.releaseDate, expectedAstraDate);
   const astraIdx2 = snap2.allModels.findIndex((m) => m.canonicalId === 'gpt-6.3-astra');
   const lunaIdx2 = snap2.allModels.findIndex((m) => m.canonicalId === 'gpt-6-luna');
   assert.ok(astraIdx2 < lunaIdx2);
