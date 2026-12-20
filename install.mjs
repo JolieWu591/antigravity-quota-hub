@@ -40,7 +40,15 @@ export const REQUIRED_LIB_FILES = [
   'token-analytics.mjs',
 ];
 
-export const REQUIRED_UI_FILES = ['index.html', 'hub.css', 'hub.js', 'logo.svg'];
+export const REQUIRED_UI_FILES = [
+  'index.html',
+  'hub.css',
+  'hub.js',
+  'logo.svg',
+  'logo-diag.svg',
+  'logo-token.svg',
+  'logo-reset.svg',
+];
 
 const DEFAULT_PORT = Number(process.env.EXT_QUOTA_PORT || 48321);
 
@@ -625,7 +633,7 @@ export function createInstaller(options = {}) {
 
   async function checkHubRouteLoaded() {
     try {
-      const [embedRes, pageRes, diagRes, pricingRes, ignoredRes, quotaRes] = await Promise.all([
+      const [embedRes, pageRes, diagRes, pricingRes, ignoredRes, quotaRes, logoDiagRes, logoTokenRes, logoResetRes] = await Promise.all([
         fetchImpl(`http://127.0.0.1:${port}/api/embed/status`, {
           signal: AbortSignal.timeout(5000),
         }),
@@ -644,13 +652,25 @@ export function createInstaller(options = {}) {
         fetchImpl(`http://127.0.0.1:${port}/api/quota`, {
           signal: AbortSignal.timeout(12000),
         }),
+        fetchImpl(`http://127.0.0.1:${port}/logo-diag.svg`, {
+          signal: AbortSignal.timeout(5000),
+        }),
+        fetchImpl(`http://127.0.0.1:${port}/logo-token.svg`, {
+          signal: AbortSignal.timeout(5000),
+        }),
+        fetchImpl(`http://127.0.0.1:${port}/logo-reset.svg`, {
+          signal: AbortSignal.timeout(5000),
+        }),
       ]);
       if (
         !embedRes.ok ||
         !pageRes.ok ||
         !diagRes.ok ||
         !pricingRes.ok ||
-        !quotaRes.ok
+        !quotaRes.ok ||
+        !logoDiagRes.ok ||
+        !logoTokenRes.ok ||
+        !logoResetRes.ok
       ) {
         return false;
       }
@@ -945,7 +965,14 @@ export function createInstaller(options = {}) {
             status: res.status,
           });
         }
-        for (const assetRoute of ['/hub.css', '/hub.js', '/logo.svg']) {
+        for (const assetRoute of [
+          '/hub.css',
+          '/hub.js',
+          '/logo.svg',
+          '/logo-diag.svg',
+          '/logo-token.svg',
+          '/logo-reset.svg',
+        ]) {
           const res = await fetchRoute(assetRoute);
           rawResponses.push({ source: assetRoute, text: res.text });
           uiResults.push({

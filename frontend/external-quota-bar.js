@@ -670,21 +670,6 @@
     return `${m}/${day} ${hh}:${mm}`;
   }
 
-  function formatStaleLabel(staleMin, isZh) {
-    if (typeof staleMin !== 'number' || !Number.isFinite(staleMin) || staleMin < 1) return '';
-    if (staleMin < 60) return isZh ? `上次使用 ${staleMin}分钟前` : `Used ${staleMin}m ago`;
-    const hours = Math.floor(staleMin / 60);
-    const remM = staleMin % 60;
-    if (hours < 24) {
-      if (isZh) return remM > 0 ? `上次使用 ${hours}小时${remM}分前` : `上次使用 ${hours}小时前`;
-      return `Used ${hours}h ago`;
-    }
-    const days = Math.floor(hours / 24);
-    const remH = hours % 24;
-    if (isZh) return remH > 0 ? `上次使用 ${days}天${remH}小时前` : `上次使用 ${days}天前`;
-    return remH > 0 ? `Used ${days}d ${remH}h ago` : `Used ${days}d ago`;
-  }
-
   function formatUpdatedClock(isoStr, nowMs, isZh) {
     if (!isoStr) return isZh ? '待同步' : 'Pending';
     const ms = Date.parse(isoStr);
@@ -1085,7 +1070,8 @@
         reset5hAt: g.reset5hAt || null,
         reset7dAt: g.reset7dAt || null,
         planType: g.planType || 'Plus',
-        staleMin: g.staleMin ?? null
+        staleMin: g.staleMin ?? null,
+        accountEmailMask: typeof g.accountEmailMask === 'string' ? g.accountEmailMask : null
       };
     }
     const o = quotaData?.opc || {};
@@ -1160,8 +1146,16 @@
             try { window.localStorage.removeItem(CACHE_STORAGE_KEY); } catch (e) {}
           }
         } else {
+          const prevGptMask = typeof freshPrev?.gpt?.accountEmailMask === 'string' ? freshPrev.gpt.accountEmailMask : null;
+          const liveGptMask = typeof json.gpt?.accountEmailMask === 'string' ? json.gpt.accountEmailMask : null;
+          const switchedGptAccount = Boolean(prevGptMask && liveGptMask && prevGptMask !== liveGptMask);
+          const mergedGpt = freshPrev?.gpt?.ok && !switchedGptAccount
+            ? { ...freshPrev.gpt, accountEmailMask: liveGptMask }
+            : json.gpt;
           quotaData = {
             ...freshPrev,
+            gpt: mergedGpt,
+            ...(json.meta && typeof json.meta === 'object' ? { meta: json.meta } : {}),
             ...(Array.isArray(json.resetCards) ? { resetCards: json.resetCards } : {}),
             ...(json.upcomingResets && typeof json.upcomingResets === 'object'
               ? { upcomingResets: json.upcomingResets }
@@ -2818,32 +2812,48 @@
     titleEl.className = 'ag-ext-tt-title';
     titleEl.textContent =
       tooltipProvider === 'gpt'
-        ? isZh ? 'Codex 配额' : 'Codex Quotas'
+        ? isZh ? '模型配额' : 'Model Quotas'
         : tooltipProvider === 'agy'
           ? isZh ? 'Antigravity 官方临时重置' : 'Antigravity Official Reset'
-          : isZh ? 'OpenCode 配额' : 'OpenCode Quotas';
+          : isZh ? '模型配额' : 'Model Quotas';
     titleWrap.appendChild(titleEl);
 
-    const badge = document.createElement('span');
-    badge.className = 'ag-ext-tier-badge';
-    if (tooltipProvider === 'gpt') {
-      const plan = String(quotaData?.gpt?.planType || 'Plus');
-      badge.textContent = plan.charAt(0).toUpperCase() + plan.slice(1).toLowerCase();
-    } else if (tooltipProvider === 'agy') {
-      badge.textContent = 'Antigravity';
-    } else {
-      badge.textContent = 'Go';
-    }
-    titleWrap.appendChild(badge);
+    const formatShortPlanBadge = (rawPlan) => {
+      const cleaned = String(rawPlan || '')
+        .trim()
+        .replace(/^chatgpt\s+/i, '');
+      if (!cleaned) return '';
+      return cleaned.charAt(0).toUpperCase() + cleaned.slice(1).toLowerCase();
+    };
 
-    if (tooltipProvider === 'gpt' && quotaData?.gpt?.staleMin !== null && quotaData?.gpt?.staleMin !== undefined) {
-      const staleStr = formatStaleLabel(quotaData.gpt.staleMin, isZh);
-      if (staleStr) {
-        const maskEl = document.createElement('span');
-        maskEl.className = 'ag-ext-acct-mask';
-        maskEl.textContent = staleStr;
-        titleWrap.appendChild(maskEl);
-      }
+    let badgeText = '';
+    if (tooltipProvider === 'gpt') {
+      badgeText = formatShortPlanBadge(quotaData?.gpt?.planType) || (quotaData?.gpt?.ok ? 'Plus' : '');
+    } else if (tooltipProvider === 'agy') {
+      badgeText = 'Antigravity';
+    } else {
+      const hasGoKey = quotaData?.meta?.hasOpenCodeKey === true;
+      const missingGoKey = quotaData?.meta?.hasOpenCodeKey === false || quotaData?.opc?.go?.error === 'missing_api_key';
+      badgeText = !quotaData?.opc?.go?.ok && quotaData?.opc?.zen?.ok && !hasGoKey && (missingGoKey || quotaData?.meta?.hasOpenCodeKey === undefined)
+        ? 'Zen'
+        : 'Go';
+    }
+    if (badgeText) {
+      const badge = document.createElement('span');
+      badge.className = 'ag-ext-tier-badge';
+      badge.textContent = badgeText;
+      titleWrap.appendChild(badge);
+    }
+
+    if (
+      tooltipProvider === 'gpt' &&
+      typeof quotaData?.gpt?.accountEmailMask === 'string' &&
+      quotaData.gpt.accountEmailMask.trim()
+    ) {
+      const maskEl = document.createElement('span');
+      maskEl.className = 'ag-ext-acct-mask';
+      maskEl.textContent = quotaData.gpt.accountEmailMask.trim();
+      titleWrap.appendChild(maskEl);
     }
 
     const refreshBtn = document.createElement('button');

@@ -15,6 +15,12 @@ function iso(ms) {
   return new Date(ms).toISOString();
 }
 
+function makeJwt(payload) {
+  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  return `${header}.${body}.synthetic-signature`;
+}
+
 /**
  * Start a fresh server on an ephemeral port with isolated data/codex dirs.
  *
@@ -1470,4 +1476,44 @@ test('GET /api/hub/pricing passes live ChatGPT plan subtitle and OPC key subtitl
   const pricingWithKey = await (await fetch(`${withKey.base}/api/hub/pricing`)).json();
   assert.equal(pricingWithKey.subscriptions.GPT.subtitle, 'ChatGPT Plus');
   assert.equal(pricingWithKey.subscriptions.OPC.subtitle, 'OpenCode Go / Zen');
+});
+
+test('GET /api/quota exposes masked gpt.accountEmailMask from local read-only auth.json and never leaks raw email or tokens', async (t) => {
+  const { base, codexDir, dataDir } = await startServer(t);
+  const rawEmail = 'jolie.student@gmail.com';
+  const idToken = makeJwt({ email: rawEmail, sub: 'user-synthetic-123' });
+  const accessToken = 'synthetic-access-token-secret';
+  const refreshToken = 'synthetic-refresh-token-secret';
+  fs.writeFileSync(
+    path.join(codexDir, 'auth.json'),
+    JSON.stringify({
+      tokens: {
+        id_token: idToken,
+        access_token: accessToken,
+        refresh_token: refreshToken,
+      },
+    }),
+    'utf8',
+  );
+
+  const response = await fetch(`${base}/api/quota`);
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  const body = JSON.parse(text);
+  assert.equal(body.gpt.ok, true);
+  assert.equal(body.gpt.accountEmailMask, 'jo***@gmail.com');
+
+  const secretFragments = [rawEmail, idToken, idToken.split('.')[1], accessToken, refreshToken];
+  for (const secret of secretFragments) {
+    assert.equal(text.includes(secret), false, `HTTP response must not leak ${secret}`);
+  }
+
+  const snapshotPath = path.join(dataDir, 'quota-snapshot.json');
+  assert.ok(fs.existsSync(snapshotPath), 'quota-snapshot.json must be persisted');
+  const persistedText = fs.readFileSync(snapshotPath, 'utf8');
+  const persisted = JSON.parse(persistedText);
+  assert.equal(persisted.gpt.accountEmailMask, 'jo***@gmail.com');
+  for (const secret of secretFragments) {
+    assert.equal(persistedText.includes(secret), false, `quota-snapshot.json must not leak ${secret}`);
+  }
 });

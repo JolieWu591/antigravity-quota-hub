@@ -243,6 +243,57 @@ function extractSnapshotFromFound(found, mtimeMs, now) {
   };
 }
 
+const STRICT_EMAIL_DOMAIN_RE =
+  /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+
+/**
+ * Mask an account email in Antigravity's `jo***@gmail.com` format.
+ * Invalid or malformed inputs return null.
+ *
+ * @param {unknown} email
+ * @returns {string | null}
+ */
+export function maskAccountEmail(email) {
+  if (typeof email !== 'string') return null;
+  const trimmed = email.trim();
+  if (!trimmed || /\s/.test(trimmed) || /[\x00-\x1f\x7f]/.test(trimmed)) return null;
+  const parts = trimmed.split('@');
+  if (parts.length !== 2) return null;
+  const [local, domain] = parts;
+  if (!local || !domain || !STRICT_EMAIL_DOMAIN_RE.test(domain)) return null;
+  const chars = Array.from(local);
+  const prefix = (chars.length >= 3 ? chars.slice(0, 2) : chars.slice(0, 1)).join('');
+  return `${prefix}***@${domain}`;
+}
+
+/**
+ * Read the local Codex auth token (read-only, no network) and return only the
+ * masked account email derived from `tokens.id_token` payload. Never exposes
+ * raw email or any token/auth field.
+ *
+ * @param {string} codexDir
+ * @returns {string | null}
+ */
+export function readCodexAccountEmailMask(codexDir) {
+  if (!codexDir || typeof codexDir !== 'string') return null;
+  try {
+    const raw = fs.readFileSync(path.join(codexDir, 'auth.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    const idToken = parsed?.tokens?.id_token;
+    if (typeof idToken !== 'string') return null;
+    const segments = idToken.split('.');
+    if (segments.length !== 3 || !segments[0] || !segments[1] || !segments[2]) return null;
+    const header = JSON.parse(Buffer.from(segments[0], 'base64url').toString('utf8'));
+    if (!header || typeof header !== 'object' || Array.isArray(header)) return null;
+    const payloadJson = Buffer.from(segments[1], 'base64url').toString('utf8');
+    const payload = JSON.parse(payloadJson);
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+    return maskAccountEmail(payload.email);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Probe local Codex session logs and return both the public snapshot and raw unrounded windows.
  *
@@ -252,6 +303,7 @@ export function probeCodexWithRaw({ codexDir, nowMs } = {}) {
   const dir = codexDir || path.join(os.homedir(), '.codex');
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
   const sessionsDir = path.join(dir, 'sessions');
+  const accountEmailMask = readCodexAccountEmailMask(dir);
 
   const files = collectSessionFiles(sessionsDir)
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
@@ -270,10 +322,17 @@ export function probeCodexWithRaw({ codexDir, nowMs } = {}) {
   }
 
   if (best) {
+    best.snapshot.accountEmailMask = accountEmailMask;
     return { snapshot: best.snapshot, rawWindows: best.rawWindows };
   }
 
-  return { snapshot: { ok: false, error: 'no_rate_limits' }, rawWindows: null };
+  return {
+    snapshot:
+      accountEmailMask !== null
+        ? { ok: false, error: 'no_rate_limits', accountEmailMask }
+        : { ok: false, error: 'no_rate_limits' },
+    rawWindows: null,
+  };
 }
 
 /**
@@ -349,8 +408,9 @@ export function listRecentCodexSessions({ codexDir, nowMs, limit = 5 } = {}) {
  *   creditsBalance: number | null,
  *   rateLimitReached: boolean,
  *   observedAt: string,
- *   staleMin: number
- * } | { ok: false, error: string }}
+ *   staleMin: number,
+ *   accountEmailMask: string | null
+ * } | { ok: false, error: string, accountEmailMask?: string }}
  */
 export function probeCodex({ codexDir, nowMs } = {}) {
   return probeCodexWithRaw({ codexDir, nowMs }).snapshot;

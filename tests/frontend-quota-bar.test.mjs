@@ -1355,8 +1355,8 @@ test('regression: sidebar popover titles use formal vendor names and stay text-o
   });
   try {
     for (const [wrapId, expected] of [
-      ['ag-ext-quota-gpt', 'Codex 配额'],
-      ['ag-ext-quota-opc', 'OpenCode 配额'],
+      ['ag-ext-quota-gpt', '模型配额'],
+      ['ag-ext-quota-opc', '模型配额'],
     ]) {
       env.documentObj.getElementById(wrapId).querySelector('.ag-ext-btn').dispatch('click');
       const tt = env.documentObj.getElementById('ag-ext-quota-tooltip');
@@ -1545,7 +1545,7 @@ test('regression: hover bridge seals the gap above the anchor row and sibling ro
     const tt = env.documentObj.getElementById('ag-ext-quota-tooltip');
     assert.ok(tt);
     assert.equal(tt.getAttribute('data-open'), '1');
-    assert.ok(collectText(tt).includes('Codex 配额'));
+    assert.ok(collectText(tt).includes('模型配额'));
 
     // Simulate the rendered tooltip sitting above the Codex row.
     tt._rect = { left: 20, top: 472, right: 338, bottom: 672, width: 318, height: 200 };
@@ -1580,7 +1580,7 @@ test('regression: hover bridge seals the gap above the anchor row and sibling ro
     env.runTimeouts(240);
     assert.equal(env.documentObj.body.getAttribute('data-ag-ext-agy-hover-wait'), '1');
     assert.equal(tt.getAttribute('data-open'), '1');
-    assert.ok(collectText(tt).includes('Codex 配额'));
+    assert.ok(collectText(tt).includes('模型配额'));
     assert.equal(collectText(tt).includes('Antigravity 官方临时重置'), false);
 
     // Pinned popover: sibling hover is ignored completely, even after delay.
@@ -1591,8 +1591,8 @@ test('regression: hover bridge seals the gap above the anchor row and sibling ro
     opcBtn.dispatch('mouseenter');
     assert.equal(env.pendingTimeouts(240).length, 0);
     env.runTimeouts(240);
-    assert.ok(collectText(env.documentObj.getElementById('ag-ext-quota-tooltip')).includes('Codex 配额'));
-    assert.equal(collectText(env.documentObj.getElementById('ag-ext-quota-tooltip')).includes('OpenCode 配额'), false);
+    assert.ok(collectText(env.documentObj.getElementById('ag-ext-quota-tooltip')).includes('模型配额'));
+    assert.equal(collectText(env.documentObj.getElementById('ag-ext-quota-tooltip')).includes('OpenCode Go'), false);
 
     // Review regression: if upstream AGY sets data-open="1" while suppressed/pinned, syncTimer dismisses AGY instead of closing our popover.
     agyWrap.dispatch('mouseenter');
@@ -1845,5 +1845,192 @@ test('regression: zero native title attributes across collapsed/expanded sidebar
     assertNoNativeTitle(collapsedEnv, 'collapsed sidebar');
   } finally {
     collapsedEnv.teardown();
+  }
+});
+
+test('sidecar popover header parity: Codex renders 模型配额 + live plan + masked email and never 上次使用', () => {
+  const NOW = Date.parse('2026-12-19T15:50:00.000Z');
+  for (const [planType, expectedPlan] of [
+    ['plus', 'Plus'],
+    ['pro', 'Pro'],
+  ]) {
+    const env = bootBar({
+      nowMs: NOW,
+      cachedQuota: {
+        ok: true,
+        gpt: {
+          ok: true,
+          rem5h: 80,
+          rem7d: 60,
+          planType,
+          accountEmailMask: 'jo***@gmail.com',
+          staleMin: 33,
+        },
+        opc: { ok: true, rem5h: 50, rem7d: 40 },
+        resetCards: [],
+      },
+    });
+    try {
+      env.documentObj.getElementById('ag-ext-quota-gpt').querySelector('.ag-ext-btn').dispatch('click');
+      const tt = env.documentObj.getElementById('ag-ext-quota-tooltip');
+      assert.ok(tt, `Codex popover must open for plan ${planType}`);
+      const titleWrap = tt.querySelector('.ag-ext-tt-title-wrap');
+      assert.equal(titleWrap.querySelector('.ag-ext-tt-title').textContent, '模型配额');
+      assert.equal(titleWrap.querySelector('.ag-ext-tier-badge').textContent, expectedPlan);
+      const maskEls = titleWrap.querySelectorAll('.ag-ext-acct-mask');
+      assert.equal(maskEls.length, 1);
+      assert.equal(maskEls[0].textContent, 'jo***@gmail.com');
+      const allText = collectText(tt);
+      assert.equal(allText.includes('上次使用'), false, 'Codex header must never render 上次使用');
+      assert.equal(allText.includes('33分钟'), false);
+      assert.equal(allText.includes('Codex 配额'), false);
+    } finally {
+      env.teardown();
+    }
+  }
+});
+
+test('sidecar popover header parity: English Codex renders Model Quotas + Plus + mask and never Used 33m ago', () => {
+  const NOW = Date.parse('2026-12-19T15:50:00.000Z');
+  const env = bootBar({
+    nowMs: NOW,
+    lang: 'en',
+    cachedQuota: {
+      ok: true,
+      gpt: {
+        ok: true,
+        rem5h: 80,
+        rem7d: 60,
+        planType: 'plus',
+        accountEmailMask: 'jo***@gmail.com',
+        staleMin: 33,
+      },
+      opc: { ok: true, rem5h: 50, rem7d: 40, go: { ok: true } },
+      resetCards: [],
+    },
+  });
+  try {
+    env.documentObj.getElementById('ag-ext-quota-gpt').querySelector('.ag-ext-btn').dispatch('click');
+    const tt = env.documentObj.getElementById('ag-ext-quota-tooltip');
+    assert.ok(tt);
+    const titleWrap = tt.querySelector('.ag-ext-tt-title-wrap');
+    assert.equal(titleWrap.querySelector('.ag-ext-tt-title').textContent, 'Model Quotas');
+    assert.equal(titleWrap.querySelector('.ag-ext-tier-badge').textContent, 'Plus');
+    const maskEls = titleWrap.querySelectorAll('.ag-ext-acct-mask');
+    assert.equal(maskEls.length, 1);
+    assert.equal(maskEls[0].textContent, 'jo***@gmail.com');
+    const allText = collectText(tt);
+    assert.equal(allText.includes('Used 33m ago'), false);
+    assert.equal(allText.includes('Used '), false);
+    assert.equal(allText.includes('Codex Quotas'), false);
+  } finally {
+    env.teardown();
+  }
+});
+
+test('sidecar popover header parity: OpenCode renders 模型配额 + Go/Zen with no account email slot', () => {
+  const NOW = Date.parse('2026-12-19T15:50:00.000Z');
+  const cases = [
+    {
+      name: 'Go ok -> Go',
+      opc: {
+        ok: true,
+        rem5h: 50,
+        rem7d: 40,
+        go: { ok: true, rolling: { remPct: 50, resetsAt: null } },
+        zen: { ok: true, todaySteps: 1, todayTokens: 100 },
+      },
+      expectedBadge: 'Go',
+    },
+    {
+      name: 'Go not ok and Zen ok -> Zen',
+      opc: {
+        ok: true,
+        rem5h: null,
+        rem7d: null,
+        go: { ok: false, error: 'offline' },
+        zen: { ok: true, todaySteps: 1, todayTokens: 100 },
+      },
+      expectedBadge: 'Zen',
+    },
+    {
+      name: 'neither ok -> default Go',
+      opc: { ok: false, go: { ok: false }, zen: { ok: false } },
+      expectedBadge: 'Go',
+    },
+  ];
+  for (const testCase of cases) {
+    const env = bootBar({
+      nowMs: NOW,
+      cachedQuota: {
+        ok: true,
+        gpt: { ok: true, rem5h: 80, rem7d: 60 },
+        opc: testCase.opc,
+        resetCards: [],
+      },
+    });
+    try {
+      env.documentObj.getElementById('ag-ext-quota-opc').querySelector('.ag-ext-btn').dispatch('click');
+      const tt = env.documentObj.getElementById('ag-ext-quota-tooltip');
+      assert.ok(tt, `${testCase.name}: popover must open`);
+      const titleWrap = tt.querySelector('.ag-ext-tt-title-wrap');
+      assert.equal(titleWrap.querySelector('.ag-ext-tt-title').textContent, '模型配额', testCase.name);
+      assert.equal(titleWrap.querySelector('.ag-ext-tier-badge').textContent, testCase.expectedBadge, testCase.name);
+      assert.equal(tt.querySelectorAll('.ag-ext-acct-mask').length, 0, `${testCase.name}: OpenCode must have no account mask`);
+      assert.equal(collectText(tt).includes('上次使用'), false, testCase.name);
+    } finally {
+      env.teardown();
+    }
+  }
+
+  const enEnv = bootBar({
+    nowMs: NOW,
+    lang: 'en',
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: { ok: true, rem5h: 50, rem7d: 40, go: { ok: true }, zen: { ok: true } },
+      resetCards: [],
+    },
+  });
+  try {
+    enEnv.documentObj.getElementById('ag-ext-quota-opc').querySelector('.ag-ext-btn').dispatch('click');
+    const tt = enEnv.documentObj.getElementById('ag-ext-quota-tooltip');
+    assert.ok(tt);
+    const titleWrap = tt.querySelector('.ag-ext-tt-title-wrap');
+    assert.equal(titleWrap.querySelector('.ag-ext-tt-title').textContent, 'Model Quotas');
+    assert.equal(titleWrap.querySelector('.ag-ext-tier-badge').textContent, 'Go');
+    assert.equal(tt.querySelectorAll('.ag-ext-acct-mask').length, 0);
+  } finally {
+    enEnv.teardown();
+  }
+
+  // Go user with hasOpenCodeKey=true keeps Go badge even if Go endpoint transiently times out
+  const goTimeoutEnv = bootBar({
+    nowMs: NOW,
+    cachedQuota: {
+      ok: true,
+      meta: { hasOpenCodeKey: true },
+      gpt: { ok: true, planType: 'chatgpt plus', rem5h: 80, rem7d: 60, accountEmailMask: 'jo***@gmail.com' },
+      opc: {
+        ok: true,
+        rem5h: null,
+        rem7d: null,
+        go: { ok: false, error: 'timeout' },
+        zen: { ok: true, todaySteps: 0, todayTokens: 0 },
+      },
+      resetCards: [],
+    },
+  });
+  try {
+    goTimeoutEnv.documentObj.getElementById('ag-ext-quota-opc').querySelector('.ag-ext-btn').dispatch('click');
+    const opcTt = goTimeoutEnv.documentObj.getElementById('ag-ext-quota-tooltip');
+    assert.equal(opcTt.querySelector('.ag-ext-tier-badge').textContent, 'Go');
+
+    goTimeoutEnv.documentObj.getElementById('ag-ext-quota-gpt').querySelector('.ag-ext-btn').dispatch('click');
+    const gptTt = goTimeoutEnv.documentObj.getElementById('ag-ext-quota-tooltip');
+    assert.equal(gptTt.querySelector('.ag-ext-tier-badge').textContent, 'Plus');
+  } finally {
+    goTimeoutEnv.teardown();
   }
 });

@@ -620,6 +620,16 @@
           if (unavailableNode) {
             embedState.status = 'unavailable';
             setEmbedBadge(target, '不可用', 'warn');
+            const detailText = String(unavailableNode.textContent || '').replace(/\s+/g, ' ').trim();
+            renderEmbedMessageCard(target, {
+              title: `${EMBED_META[target]?.title || target}暂不可用`,
+              message:
+                detailText ||
+                `未能加载 ${EMBED_META[target]?.pluginName || target} 原版页面，请重试连接或切换同页降级视图。`,
+              meta: 'upstream_unavailable',
+              showRetry: true,
+              showShellLink: true,
+            });
             return;
           }
           embedState.status = 'ready';
@@ -828,8 +838,8 @@
     const scope = diagActiveScope();
     const titleMap = {
       all: '额度与请求诊断 · 三端总览',
-      gpt: '额度与请求诊断 · Codex',
-      opc: '额度与请求诊断 · OpenCode',
+      gpt: '额度与请求诊断',
+      opc: '额度与请求诊断',
     };
     const subMap = {
       all: '聚合 Antigravity · Codex · OpenCode 配额预测、掉缓存检测与本地请求明细',
@@ -1552,12 +1562,7 @@
     const scope = taActiveScope();
     const titleEl = document.getElementById('qh-ta-title');
     if (titleEl) {
-      titleEl.textContent =
-        scope === 'all'
-          ? 'Token 统计 · 三端总览'
-          : scope === 'gpt'
-            ? 'Token 统计 · Codex'
-            : 'Token 统计 · OpenCode';
+      titleEl.textContent = scope === 'all' ? 'Token 统计 · 三端总览' : 'Token 统计';
     }
 
     const tierGroup = document.getElementById('qh-ta-tier-group');
@@ -2049,11 +2054,6 @@
     if (errEl) {
       errEl.hidden = !taState.error;
       errEl.textContent = taState.error ? `统计加载失败：${taState.error}` : '';
-    }
-
-    const updatedEl = document.getElementById('qh-ta-updated');
-    if (updatedEl) {
-      updatedEl.textContent = payload?.generatedAt ? `更新于 ${fmtGmt8DateTime(payload.generatedAt)}` : taState.loading ? '统计加载中…' : '等待加载…';
     }
 
     const noticeEl = document.getElementById('qh-ta-notice');

@@ -35,6 +35,9 @@ const STATIC_UI_ASSETS = {
   '/hub.css': { file: 'hub.css', type: 'text/css; charset=utf-8' },
   '/hub.js': { file: 'hub.js', type: 'application/javascript; charset=utf-8' },
   '/logo.svg': { file: 'logo.svg', type: 'image/svg+xml; charset=utf-8' },
+  '/logo-diag.svg': { file: 'logo-diag.svg', type: 'image/svg+xml; charset=utf-8' },
+  '/logo-token.svg': { file: 'logo-token.svg', type: 'image/svg+xml; charset=utf-8' },
+  '/logo-reset.svg': { file: 'logo-reset.svg', type: 'image/svg+xml; charset=utf-8' },
 };
 
 const EMBED_TARGET_PATTERN = Object.keys(EMBED_TARGETS).join('|');
@@ -505,11 +508,17 @@ function createQuotaRuntime(options = {}) {
     return { ...core, gpt, opc };
   }
 
+  const SNAPSHOT_SCHEMA_VERSION = 2;
+
   function readDiskSnapshot(apiKey = '') {
     try {
       const raw = fs.readFileSync(snapshotPath, 'utf8');
       const parsed = JSON.parse(raw);
-      if (!parsed || parsed.version !== 1 || !Number.isFinite(parsed.at)) {
+      if (
+        !parsed ||
+        (parsed.version !== 1 && parsed.version !== SNAPSHOT_SCHEMA_VERSION) ||
+        !Number.isFinite(parsed.at)
+      ) {
         return null;
       }
       if (!parsed.gpt || typeof parsed.gpt !== 'object' || !parsed.opc || typeof parsed.opc !== 'object') {
@@ -554,6 +563,7 @@ function createQuotaRuntime(options = {}) {
           reset7dAt: go.ok ? go.weekly?.resetsAt ?? null : null,
         },
         hydratedFromDisk: true,
+        staleSchema: parsed.version < SNAPSHOT_SCHEMA_VERSION,
       };
     } catch {
       return null;
@@ -574,7 +584,7 @@ function createQuotaRuntime(options = {}) {
           }
         : core.opc;
       const payload = JSON.stringify({
-        version: 1,
+        version: SNAPSHOT_SCHEMA_VERSION,
         at: core.at,
         gpt: sanitizeSnapshotSource(core.gpt, apiKey),
         opc,
@@ -593,14 +603,20 @@ function createQuotaRuntime(options = {}) {
 
     let gpt = next.gpt;
     if (!gpt?.ok && prev.gpt?.ok && isWithinLkgAge(prev.gpt.staleAt, prev.at, now)) {
-      const rolledGpt = cloneGptWithRollover(prev.gpt, now);
-      gpt = {
-        ...rolledGpt,
-        ok: true,
-        stale: true,
-        staleAt: prev.gpt.staleAt || prevAtIso,
-        liveError: sanitizeLiveError(next.gpt?.error || 'unavailable', apiKey) || 'unavailable',
-      };
+      const liveMask = typeof next.gpt?.accountEmailMask === 'string' ? next.gpt.accountEmailMask : null;
+      const prevMask = typeof prev.gpt?.accountEmailMask === 'string' ? prev.gpt.accountEmailMask : null;
+      const switchedAccount = Boolean(liveMask && prevMask && liveMask !== prevMask);
+      if (!switchedAccount) {
+        const rolledGpt = cloneGptWithRollover(prev.gpt, now);
+        gpt = {
+          ...rolledGpt,
+          accountEmailMask: liveMask,
+          ok: true,
+          stale: true,
+          staleAt: prev.gpt.staleAt || prevAtIso,
+          liveError: sanitizeLiveError(next.gpt?.error || 'unavailable', apiKey) || 'unavailable',
+        };
+      }
     }
 
     const nextGo = next.opc?.go;
@@ -744,7 +760,7 @@ function createQuotaRuntime(options = {}) {
     const apiKey = readApiKey();
 
     let core;
-    if (!force && cache && !cache.hydratedFromDisk && now - cache.at < cacheTtlMs) {
+    if (!force && cache && !cache.hydratedFromDisk && !cache.staleSchema && now - cache.at < cacheTtlMs) {
       core = rolloverCoreSnapshot(cache, now, apiKey);
     } else if (!force && allowStale && cache) {
       core = rolloverCoreSnapshot(cache, now, apiKey);

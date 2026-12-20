@@ -144,11 +144,12 @@ test('index.html subtab icons carry data-brand-logo and official builtin-snapsho
   assert.equal(html.includes('placeholder="搜索模型名称、ID 或供应商…"'), false, 'old 供应商 placeholder must be removed');
 
   const iconSpans = [...html.matchAll(/<span\b[^>]*class="qh-subtab-icon[^"]*"[^>]*>[\s\S]*?<\/span>/g)];
-  assert.equal(iconSpans.length, 8, 'expected 8 static .qh-subtab-icon spans across quota/tokens/reset subtabs');
-  assert.equal((html.match(/\bdata-brand-logo="(?:agy|gpt|opc)"/g) || []).length, 8, 'every static subtab icon must declare data-brand-logo');
+  assert.equal(iconSpans.length, 10, 'expected 8 brand + 2 overview static .qh-subtab-icon spans across quota/tokens/reset subtabs');
+  assert.equal((html.match(/\bdata-brand-logo="(?:agy|gpt|opc)"/g) || []).length, 8, 'every static brand subtab icon must declare data-brand-logo');
 
   for (const match of html.matchAll(/<span\b[^>]*class="qh-subtab-icon[^"]*"[^>]*>[\s\S]*?<\/span>/g)) {
     const chunk = match[0];
+    if (chunk.includes('qh-logo-overview')) continue;
     const logoKey = (chunk.match(/\bqh-logo-(agy|gpt|opc)\b/) || [])[1];
     assert.ok(logoKey, `subtab icon missing qh-logo-* class: ${chunk.slice(0, 120)}`);
     assert.ok(
@@ -270,4 +271,390 @@ test('hub.js defines brand logo sync helpers, safety guard, and unified platform
   assert.match(brandImgRule[0], /object-fit:\s*contain/);
   assert.match(css, /\.diag-price-pill--tier\s*\{[^}]*\}/, '.diag-price-pill--tier must be styled');
   assert.match(css, /\.ta-tier-tag\s*\{[^}]*\}/, '.ta-tier-tag must be styled');
+});
+
+function readHubUi() {
+  return {
+    html: fs.readFileSync(INDEX_HTML_PATH, 'utf8'),
+    css: fs.readFileSync(HUB_CSS_PATH, 'utf8'),
+    js: fs.readFileSync(HUB_JS_PATH, 'utf8'),
+  };
+}
+
+function cssRuleBlock(css, selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = css.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+  assert.ok(match, `CSS rule ${selector} must exist`);
+  return match[1];
+}
+
+function assertCssDeclarations(ruleBody, declarations, label) {
+  for (const [prop, value] of declarations) {
+    const re = new RegExp(`${prop}\\s*:\\s*${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*;`);
+    assert.match(ruleBody, re, `${label} must declare ${prop}: ${value};`);
+  }
+}
+
+test('primary tabs render family logos and both 三端总览 subtabs use the light overview mark', () => {
+  const { html, css } = readHubUi();
+  const primaryStart = html.indexOf('id="qh-primary-tabs"');
+  const primaryEnd = html.indexOf('</nav>', primaryStart);
+  assert.ok(primaryStart >= 0 && primaryEnd > primaryStart, 'missing #qh-primary-tabs');
+  const primaryHtml = html.slice(primaryStart, primaryEnd);
+
+  for (const [tab, logoSrc, label] of [
+    ['quota', '/logo-diag.svg', '额度与诊断'],
+    ['tokens', '/logo-token.svg', 'Token 统计'],
+    ['reset', '/logo-reset.svg', '重置监控'],
+  ]) {
+    const tabMatch = primaryHtml.match(new RegExp(`<button\\b[^>]*data-tab="${tab}"[^>]*>([\\s\\S]*?)<\\/button>`));
+    assert.ok(tabMatch, `missing primary tab ${tab}`);
+    const inner = tabMatch[1];
+    assert.ok(
+      inner.includes(`<img class="qh-tab-icon" src="${logoSrc}" width="15" height="15" alt="" aria-hidden="true" />`),
+      `${tab} primary tab must render 15x15 ${logoSrc} icon`,
+    );
+    assert.ok(inner.includes(`<span class="qh-tab-label">${label}</span>`), `${tab} primary tab must render label ${label}`);
+    assert.ok(inner.indexOf('<img') < inner.indexOf('<span class="qh-tab-label">'), `${tab} icon must precede label`);
+  }
+
+  for (const groupId of ['qh-subtabs-quota', 'qh-subtabs-tokens']) {
+    const start = html.indexOf(`id="${groupId}"`);
+    assert.ok(start >= 0, `missing #${groupId}`);
+    const end = html.indexOf('</div>', start);
+    const groupHtml = html.slice(start, end);
+    const overview = groupHtml.match(/<button\b[^>]*data-subtab="all"[^>]*>([\s\S]*?)<\/button>/);
+    assert.ok(overview, `${groupId} 三端总览 subtab must exist`);
+    const inner = overview[1];
+    assert.ok(
+      inner.includes('<span class="qh-subtab-icon qh-logo-overview" aria-hidden="true">'),
+      `${groupId} 三端总览 must use .qh-logo-overview icon`,
+    );
+    assert.ok(
+      inner.includes('<svg class="qh-brand-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">'),
+      'overview icon must be an inline 24x24 SVG',
+    );
+    for (const color of ['#38BDF8', '#6366F1', '#34D399']) {
+      assert.ok(inner.includes(color), `overview icon must include balanced platform color ${color}`);
+    }
+    assert.equal((inner.match(/<rect\b/g) || []).length, 3, 'overview mark must use 3 rounded geometric tiles');
+    assert.equal(inner.includes('<img'), false, 'overview mark must stay inline SVG (no dark box / external img)');
+    assert.ok(inner.includes('<span class="qh-subtab-label">三端总览</span>'), 'overview subtab must keep label');
+  }
+
+  const subtabIconRule = cssRuleBlock(css, '.qh-subtab-icon');
+  assertCssDeclarations(subtabIconRule, [['width', '15px'], ['height', '15px']], '.qh-subtab-icon');
+  assert.equal(/background\s*:/.test(subtabIconRule), false, 'subtab icon wrapper must stay transparent (no dark box)');
+  assert.match(css, /\.qh-subtab-icon \.qh-brand-svg\s*\{[^}]*width:\s*15px[^}]*height:\s*15px/s);
+});
+
+test('all three native page headers render 22x22 family page logos and Token header drops qh-ta-updated', () => {
+  const { html, css } = readHubUi();
+
+  const diagStart = html.indexOf('data-panel="quota:diag-native"');
+  const diagEnd = html.indexOf('data-panel="quota:agy-diag"');
+  assert.ok(diagStart >= 0 && diagEnd > diagStart, 'missing quota:diag-native panel');
+  const diagHtml = html.slice(diagStart, diagEnd);
+  const diagBrand = diagHtml.slice(diagHtml.indexOf('<div class="diag-brand">'), diagHtml.indexOf('<div class="diag-top-right">'));
+  const diagLogoMarkup = '<img class="qh-page-logo" src="/logo-diag.svg" width="22" height="22" alt="" aria-hidden="true" />';
+  assert.ok(diagBrand.includes(diagLogoMarkup), 'diag header must render 22x22 /logo-diag.svg page logo');
+  assert.ok(diagBrand.indexOf(diagLogoMarkup) < diagBrand.indexOf('<div class="diag-brand-copy">'), 'diag page logo must precede copy');
+
+  const taStart = html.indexOf('data-panel="tokens:native"');
+  const taEnd = html.indexOf('data-panel="tokens:agy-token"');
+  assert.ok(taStart >= 0 && taEnd > taStart, 'missing tokens:native panel');
+  const taHtml = html.slice(taStart, taEnd);
+  const taBrand = taHtml.slice(taHtml.indexOf('<div class="ta-brand">'), taHtml.indexOf('<div class="ta-topbar-actions">'));
+  const taLogoMarkup = '<img class="qh-page-logo" src="/logo-token.svg" width="22" height="22" alt="" aria-hidden="true" />';
+  assert.ok(taBrand.includes(taLogoMarkup), 'tokens header must render 22x22 /logo-token.svg page logo');
+  assert.ok(taBrand.indexOf(taLogoMarkup) < taBrand.indexOf('<div class="ta-brand-copy">'), 'tokens page logo must precede copy');
+  assert.equal(taBrand.includes('qh-ta-updated'), false, 'Token header must not render #qh-ta-updated');
+  assert.equal(taBrand.includes('等待加载'), false, 'Token header must not render 等待加载 placeholder');
+
+  const resetStart = html.indexOf('data-panel="reset:main"');
+  assert.ok(resetStart >= 0, 'missing reset:main panel');
+  const resetHtml = html.slice(resetStart);
+  const headMatch = resetHtml.match(/<div class="qh-rm-page-head">([\s\S]*?)<section id="qh-rm-banner"/);
+  assert.ok(headMatch, 'reset page head must exist');
+  const headHtml = headMatch[1];
+  assert.ok(headHtml.includes('<div class="qh-rm-brand">'), 'reset header must wrap title+sub in .qh-rm-brand');
+  const resetLogoMarkup = '<img class="qh-page-logo" src="/logo-reset.svg" width="22" height="22" alt="" aria-hidden="true" />';
+  assert.ok(headHtml.includes(resetLogoMarkup), 'reset header must render 22x22 /logo-reset.svg page logo');
+  assert.ok(headHtml.indexOf(resetLogoMarkup) < headHtml.indexOf('<div class="qh-rm-brand-copy">'), 'reset page logo must precede copy');
+  assert.ok(headHtml.includes('<div class="qh-rm-brand-copy">'), 'reset header must use .qh-rm-brand-copy');
+  assert.ok(headHtml.includes('id="qh-rm-page-sub"'), 'reset header must retain subtitle');
+
+  assertCssDeclarations(
+    cssRuleBlock(css, '.qh-page-logo'),
+    [['width', '22px'], ['height', '22px'], ['flex-shrink', '0'], ['border-radius', '5px'], ['display', 'block']],
+    '.qh-page-logo',
+  );
+});
+
+test('conditional DeepSeek pills sit leftmost in both native toolbars ahead of right-pinned controls', () => {
+  const { html } = readHubUi();
+
+  const diagStart = html.indexOf('<div class="diag-top-right">');
+  const diagEnd = html.indexOf('<div id="qh-diag-error"', diagStart);
+  assert.ok(diagStart >= 0 && diagEnd > diagStart, 'missing .diag-top-right toolbar');
+  const diagActions = html.slice(diagStart, diagEnd);
+  const diagOrder = ['id="qh-diag-ds-pill"', 'id="qh-diag-curr-sw"', 'id="qh-diag-fx-pill"', 'id="qh-diag-pricing-btn"', 'id="qh-diag-refresh"'];
+  const diagPositions = diagOrder.map((marker) => {
+    const idx = diagActions.indexOf(marker);
+    assert.ok(idx >= 0, `diag toolbar missing ${marker}`);
+    return idx;
+  });
+  for (let i = 1; i < diagPositions.length; i += 1) {
+    assert.ok(diagPositions[i] > diagPositions[i - 1], `diag toolbar order broken around ${diagOrder[i]}`);
+  }
+
+  const taStart = html.indexOf('<div class="ta-topbar-actions">');
+  const taEnd = html.indexOf('<div class="ta-controls-row">', taStart);
+  assert.ok(taStart >= 0 && taEnd > taStart, 'missing .ta-topbar-actions toolbar');
+  const taActions = html.slice(taStart, taEnd);
+  const taOrder = ['id="qh-ta-ds-pill"', 'id="qh-ta-curr-sw"', 'id="qh-ta-fx-pill"', 'id="qh-ta-pricing-btn"', 'id="qh-ta-refresh"'];
+  const taPositions = taOrder.map((marker) => {
+    const idx = taActions.indexOf(marker);
+    assert.ok(idx >= 0, `tokens toolbar missing ${marker}`);
+    return idx;
+  });
+  for (let i = 1; i < taPositions.length; i += 1) {
+    assert.ok(taPositions[i] > taPositions[i - 1], `tokens toolbar order broken around ${taOrder[i]}`);
+  }
+});
+
+test('hub CSS locks zero-jitter header geometry, right-pinned toolbars, and scrollbar gutter', () => {
+  const { css } = readHubUi();
+
+  assertCssDeclarations(cssRuleBlock(css, 'html'), [['overflow-y', 'scroll'], ['scrollbar-gutter', 'stable']], 'html');
+
+  assertCssDeclarations(
+    cssRuleBlock(css, '.qh-tab'),
+    [['display', 'inline-flex'], ['align-items', 'center'], ['gap', '5px']],
+    '.qh-tab',
+  );
+  assertCssDeclarations(
+    cssRuleBlock(css, '.qh-tab-icon'),
+    [['width', '15px'], ['height', '15px'], ['flex-shrink', '0'], ['border-radius', '3.5px'], ['display', 'block']],
+    '.qh-tab-icon',
+  );
+
+  for (const selector of ['.diag-brand', '.ta-brand', '.qh-rm-brand']) {
+    assertCssDeclarations(
+      cssRuleBlock(css, selector),
+      [['display', 'flex'], ['align-items', 'center'], ['gap', '9px'], ['min-width', '0']],
+      selector,
+    );
+  }
+  for (const selector of ['.diag-brand-copy', '.ta-brand-copy', '.qh-rm-brand-copy']) {
+    assertCssDeclarations(
+      cssRuleBlock(css, selector),
+      [['display', 'flex'], ['flex-direction', 'column'], ['gap', '2px'], ['min-width', '0']],
+      selector,
+    );
+  }
+
+  for (const selector of ['.diag-topbar', '.ta-topbar-row', '.qh-rm-page-head']) {
+    const rule = cssRuleBlock(css, selector);
+    assertCssDeclarations(
+      rule,
+      [
+        ['padding', '0'],
+        ['min-height', '40px'],
+        ['display', 'flex'],
+        ['align-items', 'center'],
+        ['justify-content', 'space-between'],
+        ['gap', '8px 12px'],
+        ['min-width', '0'],
+      ],
+      selector,
+    );
+    assert.equal(rule.includes('flex-end'), false, `${selector} must vertically center, not flex-end`);
+    assert.equal(/padding:\s*2px 2px 6px/.test(rule), false, `${selector} must not keep asymmetrical padding`);
+  }
+
+  for (const selector of ['.diag-top-right', '.ta-topbar-actions']) {
+    assertCssDeclarations(
+      cssRuleBlock(css, selector),
+      [
+        ['display', 'flex'],
+        ['align-items', 'center'],
+        ['justify-content', 'flex-end'],
+        ['flex-wrap', 'wrap'],
+        ['flex', '0 1 auto'],
+        ['max-width', '100%'],
+        ['gap', '6px'],
+        ['min-width', '0'],
+      ],
+      selector,
+    );
+  }
+
+  for (const selector of ['.diag-brand-title', '.ta-brand-title', '.qh-rm-page-title']) {
+    assertCssDeclarations(
+      cssRuleBlock(css, selector),
+      [
+        ['margin', '0'],
+        ['font-size', '14px'],
+        ['font-weight', '650'],
+        ['line-height', '1.3'],
+        ['color', 'var(--qh-fg)'],
+      ],
+      selector,
+    );
+  }
+  for (const selector of ['.diag-brand-sub', '.ta-brand-sub', '.qh-rm-page-sub']) {
+    assertCssDeclarations(
+      cssRuleBlock(css, selector),
+      [
+        ['margin', '0'],
+        ['font-size', '11.5px'],
+        ['line-height', '1.4'],
+        ['color', 'var(--qh-muted)'],
+      ],
+      selector,
+    );
+  }
+});
+
+test('#qh-ta-updated timestamp is fully removed from index.html and hub.js', () => {
+  const { html, js } = readHubUi();
+  assert.equal(html.includes('qh-ta-updated'), false, 'index.html must not contain qh-ta-updated');
+  assert.equal(html.includes('更新于'), false, 'index.html must not contain 更新于');
+  assert.equal(js.includes('qh-ta-updated'), false, 'hub.js must not look up #qh-ta-updated');
+  assert.equal(js.includes('updatedEl'), false, 'hub.js must not keep updatedEl rendering logic');
+  assert.equal(js.includes('更新于'), false, 'hub.js must not render 更新于 anywhere in Token Analytics');
+});
+
+function runDiagHeaderSync(scope) {
+  const { js } = readHubUi();
+  const match = js.match(/function syncDiagHeaderControls\(\)\s*\{[\s\S]*?\n  \}/);
+  assert.ok(match, 'syncDiagHeaderControls must exist in hub.js');
+  const elements = {
+    'qh-diag-title': { textContent: '' },
+    'qh-diag-sub': { textContent: '' },
+    'qh-diag-range-sw': { querySelectorAll: () => [] },
+    'qh-diag-status-sw': { querySelectorAll: () => [] },
+    'qh-diag-search': { value: '' },
+    'qh-diag-search-clear': { hidden: false },
+    'qh-diag-reset-all': { hidden: false },
+  };
+  const context = {
+    document: { getElementById: (id) => elements[id] || null },
+    diagActiveScope: () => scope,
+    diagState: { rangePreset: '1h', status: 'all', search: '', platform: 'all', project: 'all', model: 'all' },
+    diagHasNarrowFilter: () => false,
+    syncCurrencyControls: () => {},
+    syncDeepSeekPills: () => {},
+  };
+  vm.runInNewContext(`${match[0]}\nthis.sync = syncDiagHeaderControls;`, context);
+  context.sync();
+  return elements['qh-diag-title'].textContent;
+}
+
+function runTaSyncControls(scope) {
+  const { js } = readHubUi();
+  const match = js.match(/function taSyncControls\(\)\s*\{[\s\S]*?\n  \}/);
+  assert.ok(match, 'taSyncControls must exist in hub.js');
+  const elements = {
+    'qh-ta-title': { textContent: '' },
+    'qh-ta-tier-group': { hidden: true, querySelectorAll: () => [] },
+  };
+  const context = {
+    document: {
+      getElementById: (id) => elements[id] || null,
+      querySelectorAll: () => [],
+    },
+    taActiveScope: () => scope,
+    taState: { tier: 'all', range: '30d', metric: 'weighted', dailyMode: 'heatmap', tab: 'models' },
+    syncCurrencyControls: () => {},
+    syncDeepSeekPills: () => {},
+  };
+  vm.runInNewContext(`${match[0]}\nthis.sync = taSyncControls;`, context);
+  context.sync();
+  return elements['qh-ta-title'].textContent;
+}
+
+test('sibling single-platform headers drop platform suffixes and match Antigravity title grammar', () => {
+  const { js } = readHubUi();
+
+  assert.equal(runDiagHeaderSync('all'), '额度与请求诊断 · 三端总览');
+  assert.equal(runDiagHeaderSync('gpt'), '额度与请求诊断');
+  assert.equal(runDiagHeaderSync('opc'), '额度与请求诊断');
+
+  assert.equal(runTaSyncControls('all'), 'Token 统计 · 三端总览');
+  assert.equal(runTaSyncControls('gpt'), 'Token 统计');
+  assert.equal(runTaSyncControls('opc'), 'Token 统计');
+
+  assert.equal(js.includes('额度与请求诊断 · Codex'), false, 'hub.js must not emit 额度与请求诊断 · Codex');
+  assert.equal(js.includes('额度与请求诊断 · OpenCode'), false, 'hub.js must not emit 额度与请求诊断 · OpenCode');
+  assert.equal(js.includes('Token 统计 · Codex'), false, 'hub.js must not emit Token 统计 · Codex');
+  assert.equal(js.includes('Token 统计 · OpenCode'), false, 'hub.js must not emit Token 统计 · OpenCode');
+});
+
+test('Option B removes .qh-embed-bar from Antigravity panels while keeping borderless stage and fallback card actions', () => {
+  const { html, css, js } = readHubUi();
+
+  assert.equal(html.includes('qh-embed-bar'), false, 'index.html must not contain .qh-embed-bar (Option B seamless embed)');
+  assert.equal(html.includes('data-embed-status'), false, 'index.html must not contain toolbar embed status pills');
+  assert.ok(html.includes('data-embed-state="diag"') && html.includes('data-embed-state="token"'), 'embed state cards must remain');
+  assert.ok(html.includes('data-embed-stage="diag"') && html.includes('data-embed-stage="token"'), 'embed stages must remain');
+  assert.ok(html.includes('data-embed-host="diag"') && html.includes('data-embed-host="token"'), 'embed hosts must remain');
+
+  const stageRule = cssRuleBlock(css, '.qh-embed-stage');
+  assertCssDeclarations(
+    stageRule,
+    [['border', '0'], ['border-radius', '0'], ['background', 'transparent']],
+    '.qh-embed-stage',
+  );
+  assert.equal(/background:\s*var\(--qh-card\)/.test(stageRule), false, '.qh-embed-stage must not paint a card background');
+  assert.equal(/border:\s*1px solid/.test(stageRule), false, '.qh-embed-stage must not paint a card border');
+  assert.match(css, /\.qh-embed-unavailable\s*\{[^}]*background:\s*var\(--qh-card\)[^}]*border:\s*1px solid/s, '.qh-embed-unavailable fallback card must stay intact');
+  assert.equal(css.includes('.qh-embed-bar'), false, 'unused .qh-embed-bar CSS must be cleaned up');
+
+  // renderEmbedMessageCard + handleEmbedCspFallback still expose retry + shell fallback actions.
+  const renderMatch = js.match(/function renderEmbedMessageCard\([^)]*\)\s*\{[\s\S]*?\n  \}/);
+  const cspMatch = js.match(/function handleEmbedCspFallback\([^)]*\)\s*\{[\s\S]*?\n  \}/);
+  const badgeMatch = js.match(/function setEmbedBadge\([^)]*\)\s*\{[\s\S]*?\n  \}/);
+  assert.ok(renderMatch && cspMatch && badgeMatch, 'embed card, CSP fallback, and badge helpers must exist');
+
+  const stateEl = { hidden: true, innerHTML: '' };
+  const stageEl = { hidden: false };
+  const embedRuntime = { diag: { status: 'loading', watchdogTimer: null } };
+  const context = {
+    document: {
+      querySelector: (sel) => {
+        if (sel === '[data-embed-state="diag"]') return stateEl;
+        if (sel === '[data-embed-stage="diag"]') return stageEl;
+        return null;
+      },
+    },
+    embedRuntime,
+    EMBED_META: { diag: { title: 'Antigravity 原版诊断' } },
+    escapeHtml: (s) => String(s ?? ''),
+    buildEmbedUrl: (target, { shell = false } = {}) => `/embed/${target}${shell ? '/shell' : ''}?entrypoint=global`,
+    clearEmbedWatchdog: () => {},
+  };
+  vm.runInNewContext(
+    `${badgeMatch[0]}\n${renderMatch[0]}\n${cspMatch[0]}\nthis.setEmbedBadge = setEmbedBadge; this.handleEmbedCspFallback = handleEmbedCspFallback;`,
+    context,
+  );
+
+  // setEmbedBadge stays a safe no-op when the Option B toolbar badge is absent.
+  assert.doesNotThrow(() => context.setEmbedBadge('diag', '已挂载', 'ok'));
+
+  context.handleEmbedCspFallback('diag', 'csp_blocked');
+  assert.equal(embedRuntime.diag.status, 'csp_fallback');
+  assert.equal(stageEl.hidden, true, 'fallback card must hide the iframe stage');
+  assert.equal(stateEl.hidden, false, 'fallback card must show the state container');
+  assert.ok(stateEl.innerHTML.includes('data-embed-action="reload"'), 'fallback card must render the retry action');
+  assert.ok(stateEl.innerHTML.includes('data-embed-target="diag"'), 'fallback retry must target diag');
+  assert.ok(stateEl.innerHTML.includes('重试连接'), 'fallback card must label the retry action');
+  assert.ok(stateEl.innerHTML.includes('/embed/diag/shell?'), 'fallback card must render the same-page shell link');
+  assert.ok(stateEl.innerHTML.includes('在当前页打开同页降级视图'), 'fallback shell link must keep its label');
+  assert.equal(js.includes('qh-embed-bar'), false, 'hub.js must not depend on .qh-embed-bar');
+  assert.ok(
+    js.includes("meta: 'upstream_unavailable'") && js.includes('if (unavailableNode)'),
+    'unavailable iframe path must render outer diagnostic card with retry and shell link',
+  );
 });

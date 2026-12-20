@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="rstBg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#172330"/>
+      <stop offset="100%" stop-color="#0E161F"/>
+    </linearGradient>
+    <linearGradient id="rstArc" x1="14" y1="16" x2="50" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="rstBolt" x1="24" y1="18" x2="40" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FACC15"/>
+      <stop offset="100%" stop-color="#FB923C"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#rstBg)"/>
+  <rect x="4.75" y="4.75" width="54.5" height="54.5" rx="13.25" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.5"/>
+  <circle cx="32" cy="32" r="18" stroke="#FFFFFF" stroke-opacity="0.13" stroke-width="4.6"/>
+  <path d="M47.4 22.8A18 18 0 1 0 49.3 37.2" stroke="url(#rstArc)" stroke-width="4.6" stroke-linecap="round"/>
+  <path d="M48.6 15.6L48.4 24.4L39.8 23.2" stroke="#34D399" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M35.2 19.5L24.8 33.4H32.2L29.2 44.5L39.6 30.6H32.2L35.2 19.5Z" fill="url(#rstBolt)"/>
+</svg>

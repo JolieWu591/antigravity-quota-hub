@@ -584,17 +584,17 @@ test('Quota Hub UI HTML, JS, and CSS provide lazy-mounted hosted Chuanban views 
     'data-embed-stage="token"',
     'data-embed-state="diag"',
     'data-embed-state="token"',
-    'data-embed-action="reload"',
-    'data-embed-action="shell"',
   ]) {
     assert.ok(html.includes(marker), `expected index.html to include ${marker}`);
   }
+  assert.equal(html.includes('qh-embed-bar'), false, 'Option B seamless embed must not render .qh-embed-bar');
 
   const js = await (await fetch(`${base}/hub.js`)).text();
   for (const token of [
     '/api/embed/',
     '/embed/',
     '/shell',
+    'data-embed-action="reload"',
     'ag-sidecar-theme',
     'theme-change',
     'securitypolicyviolation',
@@ -605,7 +605,7 @@ test('Quota Hub UI HTML, JS, and CSS provide lazy-mounted hosted Chuanban views 
   }
 
   const css = await (await fetch(`${base}/hub.css`)).text();
-  for (const cls of ['.qh-embed-panel', '.qh-embed-bar', '.qh-embed-stage', '.qh-embed-frame', '.qh-embed-unavailable']) {
+  for (const cls of ['.qh-embed-panel', '.qh-embed-stage', '.qh-embed-frame', '.qh-embed-unavailable']) {
     assert.ok(css.includes(cls), `expected hub.css to include ${cls}`);
   }
 });

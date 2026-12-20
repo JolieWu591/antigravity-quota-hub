@@ -4,10 +4,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 
-import { probeCodex } from '../sidecar/lib/codex.mjs';
+import {
+  maskAccountEmail,
+  probeCodex,
+  probeCodexWithRaw,
+  readCodexAccountEmailMask,
+} from '../sidecar/lib/codex.mjs';
 
 const NOW = Date.parse('2026-05-01T12:00:00.000Z');
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'eqb-codex-'));
+
+function makeJwt(payload) {
+  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  return `${header}.${body}.synthetic-signature`;
+}
 
 after(() => {
   fs.rmSync(ROOT, { recursive: true, force: true });
@@ -282,4 +293,122 @@ test('readTailLines preserves record when 256 KiB tail boundary lands exactly at
   const result = probeCodex({ codexDir: base, nowMs: NOW });
   assert.equal(result.ok, true);
   assert.equal(result.rem5h, 58);
+});
+
+test('maskAccountEmail mirrors Antigravity mask format and rejects malformed emails', () => {
+  assert.equal(maskAccountEmail('jolie.student@gmail.com'), 'jo***@gmail.com');
+  assert.equal(maskAccountEmail('  john@gmail.com  '), 'jo***@gmail.com');
+  assert.equal(maskAccountEmail('abc@example.com'), 'ab***@example.com');
+  assert.equal(maskAccountEmail('ab@example.com'), 'a***@example.com');
+  assert.equal(maskAccountEmail('a@example.com'), 'a***@example.com');
+  assert.equal(maskAccountEmail('a𠮷b@example.com'), 'a𠮷***@example.com');
+
+  for (const bad of [
+    '',
+    '   ',
+    'no-at-sign',
+    'a@b',
+    '@gmail.com',
+    'john@',
+    'a@@b.com',
+    'a@b@c.com',
+    'john doe@gmail.com',
+    'john@gmail .com',
+    'john@ gmail.com',
+    'john@example.com/extra',
+    'john@..',
+    'john@.example.com',
+    'john@example.com.',
+    null,
+    undefined,
+    42,
+    {},
+  ]) {
+    assert.equal(maskAccountEmail(bad), null, `expected null for ${JSON.stringify(bad)}`);
+  }
+});
+
+test('readCodexAccountEmailMask decodes local JWT email read-only and never exposes raw auth fields', () => {
+  const base = makeSessionsDir('auth-mask');
+  const rawEmail = 'jolie.student@gmail.com';
+  const idToken = makeJwt({ email: rawEmail, sub: 'user-123' });
+  const accessToken = 'synthetic-access-token-value';
+  const refreshToken = 'synthetic-refresh-token-value';
+  fs.writeFileSync(
+    path.join(base, 'auth.json'),
+    JSON.stringify({
+      tokens: {
+        id_token: idToken,
+        access_token: accessToken,
+        refresh_token: refreshToken,
+      },
+    }),
+    'utf8',
+  );
+
+  assert.equal(readCodexAccountEmailMask(base), 'jo***@gmail.com');
+  assert.equal(readCodexAccountEmailMask(path.join(ROOT, 'missing-auth-dir')), null);
+
+  writeJsonl(path.join(base, 'sessions', 'session.jsonl'), [rateLimitRecord()]);
+  const snapshot = probeCodex({ codexDir: base, nowMs: NOW });
+  assert.equal(snapshot.ok, true);
+  assert.equal(snapshot.accountEmailMask, 'jo***@gmail.com');
+  const serialized = JSON.stringify(snapshot);
+  assert.equal(serialized.includes(rawEmail), false);
+  assert.equal(serialized.includes(idToken), false);
+  assert.equal(serialized.includes(accessToken), false);
+  assert.equal(serialized.includes(refreshToken), false);
+
+  const withRaw = probeCodexWithRaw({ codexDir: base, nowMs: NOW });
+  assert.equal(withRaw.snapshot.accountEmailMask, 'jo***@gmail.com');
+  const withRawSerialized = JSON.stringify(withRaw);
+  assert.equal(withRawSerialized.includes(rawEmail), false);
+  assert.equal(withRawSerialized.includes(idToken), false);
+  assert.equal(withRawSerialized.includes(accessToken), false);
+  assert.equal(withRawSerialized.includes(refreshToken), false);
+});
+
+test('readCodexAccountEmailMask gracefully returns null for missing or malformed auth.json', () => {
+  const missing = makeSessionsDir('auth-missing');
+  assert.equal(readCodexAccountEmailMask(missing), null);
+
+  const base = makeSessionsDir('auth-corrupt');
+  const authPath = path.join(base, 'auth.json');
+  const badPayload = Buffer.from('not json').toString('utf8');
+  const malformedContents = [
+    '{not json',
+    '{}',
+    JSON.stringify({ tokens: {} }),
+    JSON.stringify({ tokens: { id_token: 123 } }),
+    JSON.stringify({ tokens: { id_token: 'not-a-jwt' } }),
+    JSON.stringify({ tokens: { id_token: 'a.b' } }),
+    JSON.stringify({ tokens: { id_token: `.${Buffer.from(JSON.stringify({ email: 'a@example.com' })).toString('base64url')}.` } }),
+    JSON.stringify({ tokens: { id_token: `a.${Buffer.from(badPayload).toString('base64url')}.c` } }),
+    JSON.stringify({ tokens: { id_token: makeJwt({ sub: 'no-email' }) } }),
+    JSON.stringify({ tokens: { id_token: makeJwt({ email: 'invalid-email' }) } }),
+    JSON.stringify({ tokens: { id_token: makeJwt({ email: 'a@@b.com' }) } }),
+  ];
+  for (const content of malformedContents) {
+    fs.writeFileSync(authPath, content, 'utf8');
+    assert.equal(readCodexAccountEmailMask(base), null, `expected null for auth.json=${content}`);
+  }
+  assert.deepEqual(probeCodex({ codexDir: base, nowMs: NOW }), {
+    ok: false,
+    error: 'no_rate_limits',
+  });
+});
+
+test('probeCodex includes masked account email when no rate limits are found', () => {
+  const base = makeSessionsDir('auth-no-limits');
+  fs.writeFileSync(
+    path.join(base, 'auth.json'),
+    JSON.stringify({ tokens: { id_token: makeJwt({ email: 'jolie@gmail.com' }) } }),
+    'utf8',
+  );
+
+  assert.deepEqual(probeCodex({ codexDir: base, nowMs: NOW }), {
+    ok: false,
+    error: 'no_rate_limits',
+    accountEmailMask: 'jo***@gmail.com',
+  });
 });
