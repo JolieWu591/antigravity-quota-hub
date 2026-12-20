@@ -708,14 +708,14 @@ html.is-pane .qh-embed-frame {
   top: calc(100% + 6px);
   z-index: 40;
   width: max-content;
-  max-width: min(380px, calc(100vw - 130px));
-  padding: 6px 9px;
-  border-radius: 7px;
-  background: var(--diag-card);
-  color: var(--diag-fg);
-  border: 1px solid var(--diag-border);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
-  font-size: 11px;
+  max-width: min(280px, calc(100vw - 130px));
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--qh-card);
+  color: var(--qh-fg);
+  border: 1px solid var(--qh-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  font-size: 11.5px;
   font-weight: 450;
   line-height: 1.45;
   white-space: normal;
@@ -1802,19 +1802,6 @@ html.is-pane .diag-zen-metrics {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
-.ta-sub-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  padding-bottom: 8px;
-}
-
-.ta-sub-toolbar .ta-filters-bar {
-  padding-top: 0;
-}
-
 .ta-filters-bar {
   display: flex;
   align-items: center;
@@ -1883,8 +1870,28 @@ html.is-pane .diag-zen-metrics {
 }
 
 .ta-kpi-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   font-size: 11.5px;
   color: var(--ta-muted-fg);
+}
+
+.ta-kpi-help-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  border: 1px solid var(--ta-border);
+  color: var(--ta-muted-fg);
+  cursor: help;
+  user-select: none;
 }
 
 .ta-kpi-main-row {
@@ -2095,15 +2102,6 @@ html.is-pane .diag-zen-metrics {
 .ta-heatmap-legend .ta-hm-cell {
   cursor: default;
   transform: none !important;
-}
-
-.qh-tok-hm-detail {
-  padding: 6px 10px;
-  border-radius: 7px;
-  background: var(--ta-bg);
-  border: 1px solid var(--ta-border);
-  font-size: 11.5px;
-  color: var(--ta-muted-fg);
 }
 
 .ta-bars-chart {
@@ -2480,17 +2478,60 @@ html.is-pane .diag-zen-metrics {
   color: var(--ta-muted-fg);
 }
 
-.ta-cursor-tip {
+/* Unified theme-adaptive cursor tooltip (1:1 chuanban-token-analytics tokens) */
+.qh-cursor-tip {
   position: fixed;
-  z-index: 60;
+  z-index: 9999;
   pointer-events: none;
-  padding: 5px 8px;
-  border-radius: 6px;
-  background: var(--qh-fg);
-  color: var(--qh-bg);
+  max-width: 280px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--qh-card);
+  color: var(--qh-fg);
+  border: 1px solid var(--qh-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: normal;
+}
+
+.qh-tt-title {
+  font-weight: 600;
+  color: var(--qh-fg);
+  margin-bottom: 2px;
+}
+
+.qh-tt-formula {
   font-size: 11px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);
-  white-space: nowrap;
+  color: var(--qh-primary);
+  margin-top: 2px;
+  margin-bottom: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.qh-tt-desc {
+  font-size: 11px;
+  color: var(--qh-muted);
+  margin-top: 2px;
+}
+
+.qh-tt-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 3px;
+  font-size: 11px;
+}
+
+.qh-tt-row span {
+  color: var(--qh-muted);
+}
+
+.qh-tt-row strong {
+  color: var(--qh-fg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 html.is-pane .ta-kpi-grid {
@@ -3414,21 +3455,13 @@ html.is-pane .qh-rm-handbar .qh-embed-btn {
 .qh-ds-tip::after {
   left: auto;
   right: 0;
-  max-width: min(360px, calc(100vw - 32px));
+  max-width: min(280px, calc(100vw - 24px));
   text-align: left;
 }
 
 .qh-ds-tip.tip-align-left::after {
   left: 0;
   right: auto;
-}
-
-@media (max-width: 520px) {
-  .qh-ds-tip::after {
-    left: 0;
-    right: auto;
-    max-width: calc(100vw - 24px);
-  }
 }
 
 .qh-pricing-open-btn {
@@ -3487,25 +3520,10 @@ html.is-pane .qh-rm-handbar .qh-embed-btn {
   gap: 5px;
 }
 
-/* Tab 2 model rate summary tag */
+/* Tab 2 model rows */
 .ta-bar-name-wrap {
   flex-wrap: wrap;
   min-width: 0;
-}
-
-.ta-rate-tag {
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  padding: 1px 6px;
-  border-radius: 5px;
-  border: 1px solid var(--ta-border);
-  background: color-mix(in srgb, var(--ta-muted) 55%, transparent);
-  color: var(--ta-muted-fg);
-  font-size: 10.5px;
-  line-height: 1.35;
-  white-space: normal;
-  word-break: break-word;
 }
 
 /* Pricing drawer */

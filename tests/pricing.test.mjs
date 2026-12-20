@@ -16,9 +16,11 @@ import {
   getDefaultPricingRegistry,
   isDeepSeekOffPeak,
   normalizePricingModelId,
+  parseAgyModelsDetailed,
   parseAgyModelsOutput,
   parseOpenCodeModelsOutput,
   readCodexLiveModels,
+  readCodexLiveModelsDetailed,
   resolveModelPricing,
 } from '../sidecar/lib/pricing.mjs';
 
@@ -1336,6 +1338,222 @@ anthropic/claude-opus-5-5
   assert.deepEqual(opcParsed, ['deepseek-v4.1-flash', 'minimax-m4', 'big-pickle']);
 });
 
+test('parseAgyModelsDetailed extracts live official display names, strips effort qualifiers, keeps first seen label, and supports future renames', () => {
+  const detailed = parseAgyModelsDetailed(`
+Fetching available models...
+gemini-4-neon-high\tGemini Neon (High)
+gemini-4-neon-low\tGemini Neon (Low)
+gemini-4-carbon-medium\tGemini Carbon (Medium)
+gemini-4-argon-high\tGemini Argon (High)
+gemini-helium-high\tGemini Helium (High)
+gemini-4-hydrogen-high\tGemini Hydrogen (High)
+gemini-pro-orchestrator-neon\tOrchestrator (Neon)
+claude-opus-5-5-high\tClaude Opus 5.5 (High)
+gemini-4-neon-xhigh\tGemini Nova (XHigh)
+`);
+  assert.deepEqual(detailed.models, [
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'gemini-4-argon',
+    'gemini-helium',
+    'gemini-4-hydrogen',
+    'claude-opus-5-5',
+  ]);
+  assert.equal(detailed.displayNames['gemini-4-neon'], 'Gemini Neon', 'first seen non-empty label wins for canonical ID');
+  assert.equal(detailed.displayNames['gemini-4-carbon'], 'Gemini Carbon');
+  assert.equal(detailed.displayNames['gemini-4-argon'], 'Gemini Argon');
+  assert.equal(detailed.displayNames['gemini-helium'], 'Gemini Helium');
+  assert.equal(detailed.displayNames['gemini-4-hydrogen'], 'Gemini Hydrogen');
+  assert.equal(detailed.displayNames['claude-opus-5-5'], 'Claude Opus 5.5');
+  assert.equal(detailed.displayNames['gemini-pro-orchestrator-neon'], undefined);
+
+  const renamed = parseAgyModelsDetailed('gemini-4-neon-high\tGemini Nova (High)\ngemini-4-neon-low\tGemini Nova (Low)\n');
+  assert.deepEqual(renamed.models, ['gemini-4-neon']);
+  assert.equal(renamed.displayNames['gemini-4-neon'], 'Gemini Nova');
+
+  const unlabeled = parseAgyModelsDetailed('gemini-4-neon-high\n');
+  assert.deepEqual(unlabeled.models, ['gemini-4-neon']);
+  assert.equal(unlabeled.displayNames['gemini-4-neon'], undefined);
+
+  assert.deepEqual(parseAgyModelsOutput('gemini-4-neon-high\tGemini Neon (High)\n'), ['gemini-4-neon']);
+});
+
+test('readCodexLiveModelsDetailed extracts official Codex display names and ignores slug echoes and hidden entries', (t) => {
+  const codexDir = makeTempDir(t);
+  fs.writeFileSync(
+    path.join(codexDir, 'models_cache.json'),
+    JSON.stringify({
+      models: [
+        { slug: 'gpt-6.3-astra', visibility: 'list', display_name: 'GPT-6.3 Astra Live' },
+        { slug: 'gpt-6.2-sol', visibility: 'list', name: 'GPT-6.2 Sol' },
+        { slug: 'gpt-5', visibility: 'list', display_name: 'gpt-5' },
+        { slug: 'gpt-6-luna', visibility: 'list', display_name: '   ' },
+        { slug: 'gpt-reserve', visibility: 'hide', display_name: 'GPT Reserve' },
+      ],
+    }),
+    'utf8',
+  );
+  const detailed = readCodexLiveModelsDetailed(codexDir);
+  assert.deepEqual(detailed.models, ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-5', 'gpt-6-luna']);
+  assert.equal(detailed.displayNames['gpt-6.3-astra'], 'GPT-6.3 Astra Live');
+  assert.equal(detailed.displayNames['gpt-6.2-sol'], 'GPT-6.2 Sol');
+  assert.equal(detailed.displayNames['gpt-5'], undefined);
+  assert.equal(detailed.displayNames['gpt-6-luna'], undefined);
+  assert.equal(detailed.displayNames['gpt-reserve'], undefined);
+  assert.deepEqual(readCodexLiveModels(codexDir), detailed.models);
+  assert.deepEqual(readCodexLiveModelsDetailed(null), { models: [], displayNames: {} });
+});
+
+test('createPricingRegistry surfaces live official AGY/Codex display names while preserving exact baseline pricing and persists displayNames across disk reload', async (t) => {
+  const dataDir = makeTempDir(t);
+  const codexDir = makeTempDir(t);
+  fs.writeFileSync(
+    path.join(codexDir, 'models_cache.json'),
+    JSON.stringify({
+      models: [
+        { slug: 'gpt-6.3-astra', visibility: 'list', display_name: 'GPT-6.3 Astra Live' },
+        { slug: 'gpt-6.2-sol', visibility: 'list' },
+      ],
+    }),
+    'utf8',
+  );
+  const liveSubExec = async (cmd) => {
+    if (cmd === 'agy') {
+      return {
+        stdout: [
+          'gemini-4-neon-high\tGemini Neon (High)',
+          'gemini-4-carbon-medium\tGemini Carbon (Medium)',
+          'gemini-4-argon-high\tGemini Argon (High)',
+          'gemini-helium-high\tGemini Helium (High)',
+          'gemini-4-hydrogen-high\tGemini Hydrogen (High)',
+          'claude-opus-5-5-high\tClaude Opus 5.5 (High)',
+        ].join('\n'),
+      };
+    }
+    if (cmd === 'opencode') return { stdout: '' };
+    return { stdout: '' };
+  };
+
+  const registry = createPricingRegistry({
+    dataDir,
+    codexDir,
+    liveSubExec,
+    nowFn: () => NOW,
+    fetchFn: null,
+    disableAutoSync: true,
+  });
+  await registry.refresh({ force: true, nowMs: NOW });
+  const snap = registry.getCatalogSnapshot({ nowMs: NOW });
+  const byId = new Map(snap.allModels.map((m) => [m.canonicalId, m]));
+
+  const expected = {
+    'gemini-4-neon': { displayName: 'Gemini Neon', in: 3, cache: 0.15, out: 15 },
+    'gemini-4-carbon': { displayName: 'Gemini Carbon', in: 4, cache: 0.2, out: 20 },
+    'gemini-4-argon': { displayName: 'Gemini Argon', in: 4, cache: 0.2, out: 20 },
+    'gemini-helium': { displayName: 'Gemini Helium', in: 1.5, cache: 0.075, out: 7.5 },
+    'gemini-4-hydrogen': { displayName: 'Gemini Hydrogen', in: 1.5, cache: 0.075, out: 7.5 },
+    'claude-opus-5-5': { displayName: 'Claude Opus 5.5', in: 4, cache: 0.2, out: 20 },
+  };
+  for (const [id, exp] of Object.entries(expected)) {
+    const entry = byId.get(id);
+    assert.ok(entry, `${id} must exist in allModels`);
+    assert.equal(entry.displayName, exp.displayName, `${id} displayName must come from live official agy models`);
+    assert.equal(entry.in, exp.in);
+    assert.equal(entry.cache, exp.cache);
+    assert.equal(entry.out, exp.out);
+    assert.equal(entry.approx, false, `${id} must keep exact official pricing (approx: false)`);
+    assert.equal(entry.source, 'baseline');
+  }
+  const agyNeon = snap.subscriptions.AGY.models.find((m) => m.canonicalId === 'gemini-4-neon');
+  assert.ok(agyNeon);
+  assert.equal(agyNeon.displayName, 'Gemini Neon');
+
+  const gptAstra = byId.get('gpt-6.3-astra');
+  assert.ok(gptAstra);
+  assert.equal(gptAstra.displayName, 'GPT-6.3 Astra Live');
+  assert.equal(gptAstra.in, 8);
+  assert.equal(gptAstra.cache, 0.4);
+  assert.equal(gptAstra.out, 40);
+  assert.equal(gptAstra.approx, false);
+
+  const cachePath = path.join(dataDir, 'subscription-models-cache.json');
+  const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+  assert.equal(cached.version, 2);
+  assert.equal(cached.displayNames['gemini-4-neon'], 'Gemini Neon');
+  assert.equal(cached.displayNames['gpt-6.3-astra'], 'GPT-6.3 Astra Live');
+
+  // Brand-new offline registry restores persisted displayNames without live CLI/cache access.
+  const restored = createPricingRegistry({
+    dataDir,
+    codexDir: null,
+    liveSubExec: null,
+    nowFn: () => NOW + 1000,
+    fetchFn: null,
+    disableAutoSync: true,
+  });
+  const restoredSnap = restored.getCatalogSnapshot({ nowMs: NOW + 1000 });
+  const restoredById = new Map(restoredSnap.allModels.map((m) => [m.canonicalId, m]));
+  for (const [id, exp] of Object.entries(expected)) {
+    const entry = restoredById.get(id);
+    assert.ok(entry);
+    assert.equal(entry.displayName, exp.displayName);
+    assert.equal(entry.in, exp.in);
+    assert.equal(entry.cache, exp.cache);
+    assert.equal(entry.out, exp.out);
+    assert.equal(entry.approx, false);
+  }
+  const restoredAstra = restoredById.get('gpt-6.3-astra');
+  assert.ok(restoredAstra);
+  assert.equal(restoredAstra.displayName, 'GPT-6.3 Astra Live');
+  assert.equal(restoredAstra.in, 8);
+  assert.equal(restoredAstra.out, 40);
+});
+
+test('live official displayName renames never alter exact models.dev pricing lookup', async (t) => {
+  const dataDir = makeTempDir(t);
+  const fetchFn = async () =>
+    jsonResponse({
+      google: {
+        models: {
+          'gemini-4-neon': {
+            id: 'gemini-4-neon',
+            name: 'Gemini Neon API Label',
+            release_date: '2026-12-01',
+            cost: { input: 3.2, output: 16, cache_read: 0.16 },
+          },
+        },
+      },
+    });
+  const liveSubExec = async (cmd) => {
+    if (cmd === 'agy') return { stdout: 'gemini-4-neon-high\tGemini Nova (High)\n' };
+    if (cmd === 'opencode') return { stdout: '' };
+    return { stdout: '' };
+  };
+  const registry = createPricingRegistry({
+    dataDir,
+    codexDir: null,
+    liveSubExec,
+    nowFn: () => NOW,
+    fetchFn,
+    disableAutoSync: true,
+  });
+  await registry.refresh({ force: true, nowMs: NOW });
+  const snap = registry.getCatalogSnapshot({ nowMs: NOW });
+  const neon = snap.allModels.find((m) => m.canonicalId === 'gemini-4-neon');
+  assert.ok(neon);
+  assert.equal(neon.displayName, 'Gemini Nova', 'live official agy label wins for displayName');
+  assert.equal(neon.source, 'models.dev');
+  assert.equal(neon.approx, false, 'models.dev pricing must remain exact after live rename');
+  assert.equal(neon.in, 3.2);
+  assert.equal(neon.cache, 0.16);
+  assert.equal(neon.out, 16);
+  const agyNeon = snap.subscriptions.AGY.models.find((m) => m.canonicalId === 'gemini-4-neon');
+  assert.ok(agyNeon);
+  assert.equal(agyNeon.displayName, 'Gemini Nova');
+  assert.equal(agyNeon.in, 3.2);
+  assert.equal(agyNeon.out, 16);
+});
+
 test('createPricingRegistry refreshes real-time AGY/GPT/OPC subscriptions, persists cache, and excludes gateway-only models from OPC', async (t) => {
   const dataDir = makeTempDir(t);
   const codexDir = makeTempDir(t);
@@ -1553,5 +1771,53 @@ test('pricing handles -fast/-ultra-fast suffixes consistently, rejects CLI error
     raceSnap.subscriptions.AGY.models.map((m) => m.canonicalId),
     ['gemini-helium'],
     'earlier background refresh resolving late must not overwrite newer force refresh',
+  );
+});
+
+test('liveDisplayNames prunes stale entries on subsequent successful sync and honors explicit user override displayName', async (t) => {
+  const NOW = Date.parse('2026-12-20T05:00:00Z');
+  const dataDir = makeTempDir(t);
+  let agyStdout = 'gemini-4-neon-high\tGemini TempName (High)\ngemini-4-carbon-high\tGemini Carbon Live (High)\n';
+
+  const reg = createPricingRegistry({
+    dataDir,
+    codexDir: null,
+    fetchFn: null,
+    disableAutoSync: true,
+    nowFn: () => NOW,
+    liveSubExec: async (cmd) => (cmd === 'agy' ? { stdout: agyStdout } : { stdout: '' }),
+  });
+
+  await reg.refresh({ force: true, nowMs: NOW });
+  let snap = reg.getCatalogSnapshot({ nowMs: NOW });
+  assert.equal(snap.allModels.find((m) => m.canonicalId === 'gemini-4-neon')?.displayName, 'Gemini TempName');
+  assert.equal(snap.allModels.find((m) => m.canonicalId === 'gemini-4-carbon')?.displayName, 'Gemini Carbon Live');
+
+  // Next successful AGY sync drops gemini-4-carbon and stops providing a custom label for gemini-4-neon:
+  // stale liveDisplayNames must be pruned rather than lingering forever.
+  agyStdout = 'gemini-4-neon-high\n';
+  await reg.refresh({ force: true, nowMs: NOW + 60_000 });
+  snap = reg.getCatalogSnapshot({ nowMs: NOW + 60_000 });
+  assert.equal(snap.allModels.find((m) => m.canonicalId === 'gemini-4-neon')?.displayName, 'Gemini Neon');
+  assert.equal(snap.allModels.find((m) => m.canonicalId === 'gemini-4-carbon')?.displayName, 'Gemini Carbon');
+
+  // Explicit user override displayName matching humanizeModelId ("Gemini 4 Neon") must still win over live name.
+  agyStdout = 'gemini-4-neon-high\tGemini Neon (High)\n';
+  await reg.refresh({ force: true, nowMs: NOW + 120_000 });
+  fs.writeFileSync(
+    path.join(dataDir, 'pricing-overrides.json'),
+    JSON.stringify({
+      models: {
+        'gemini-4-neon': { in: 3, cache: 0.15, out: 15, displayName: 'Gemini 4 Neon' },
+      },
+    }),
+    'utf8',
+  );
+  reg.reloadOverrides();
+  snap = reg.getCatalogSnapshot({ nowMs: NOW + 120_000 });
+  assert.equal(
+    snap.allModels.find((m) => m.canonicalId === 'gemini-4-neon')?.displayName,
+    'Gemini 4 Neon',
+    'explicit override displayName equal to humanizeModelId must not be overwritten by liveDisplayNames',
   );
 });

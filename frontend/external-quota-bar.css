@@ -25,6 +25,26 @@
   order: 20;
 }
 
+/* 1:1 3-row compact vertical rhythm: all 3 slotted sidebar rows share
+ * identical vertical spacing in ANY drag order (whether the host parent was
+ * already flex or promoted via data-ag-ext-qb-flex="1", and whether AGY
+ * carries data-style-mode="compact" or only its button carries data-style="compact"),
+ * with bottom breathing room before Settings only on the last slot.
+ * Vertical longhands only (never shorthand margin) so inline marginLeft/marginRight
+ * mirrored by syncWrapHorizontalGeometry() are never overridden. */
+html body #ag-sidebar-quota-wrap[data-ag-ext-slot][data-style-mode="compact"]:not([data-compact="1"]),
+html body #ag-sidebar-quota-wrap[data-ag-ext-slot]:not([data-compact="1"]):has(> #ag-sidebar-quota-btn[data-style="compact"]),
+html body .ag-ext-wrap[data-ag-ext-slot][data-style-mode="compact"]:not([data-compact="1"]) {
+  margin-top: 1px !important;
+  margin-bottom: 1px !important;
+}
+
+html body #ag-sidebar-quota-wrap[data-ag-ext-slot="2"][data-style-mode="compact"]:not([data-compact="1"]),
+html body #ag-sidebar-quota-wrap[data-ag-ext-slot="2"]:not([data-compact="1"]):has(> #ag-sidebar-quota-btn[data-style="compact"]),
+html body .ag-ext-wrap[data-ag-ext-slot="2"][data-style-mode="compact"]:not([data-compact="1"]) {
+  margin-bottom: 4px !important;
+}
+
 /* Suppress any tooltip immediately during drag, post-drag lock, or AGY hover-intent wait */
 body[data-ag-ext-dragging="1"],
 body[data-ag-ext-dragging="1"] * {
@@ -190,7 +210,8 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
 }
 
 .ag-ext-wrap[data-style-mode="compact"]:not([data-compact="1"]) {
-  margin: 0;
+  margin-top: 0;
+  margin-bottom: 0;
 }
 
 .ag-ext-wrap[data-card-fade="1"] .ag-ext-btn {
@@ -289,7 +310,7 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
   align-items: baseline;
   flex: 1 0 auto;
   min-width: max-content;
-  gap: 4px;
+  gap: 5px;
   overflow: visible;
   white-space: nowrap;
 }
@@ -1100,31 +1121,6 @@ body[data-ag-ext-dragging="1"] .ag-ext-agy-companion-pill,
   font-weight: 600;
   color: var(--ag-qb-text, #2C2A29);
   font-variant-numeric: tabular-nums;
-}
-
-#ag-ext-quota-tooltip .ag-ext-temp-reset-scope {
-  font-size: 10px;
-  color: var(--ag-qb-muted, #6E6A66);
-}
-
-#ag-ext-quota-tooltip .ag-ext-temp-reset-summary {
-  font-size: 10.5px;
-  line-height: 1.35;
-  color: var(--ag-qb-text, #2C2A29);
-}
-
-#ag-ext-quota-tooltip .ag-ext-temp-reset-source {
-  font-size: 10px;
-  line-height: 1.35;
-  color: var(--ag-qb-muted, #6E6A66);
-}
-
-#ag-ext-quota-tooltip .ag-ext-temp-reset-link {
-  align-self: flex-start;
-  font-size: 10px;
-  color: var(--ag-qb-badge-text, #A8543A);
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 
 #ag-ext-quota-tooltip .ag-ext-tt-foot {

@@ -234,10 +234,38 @@ export const BUILTIN_PRICING_BASELINE = Object.freeze({
     displayName: 'Gemini Helium',
     releaseDate: '2026-12-18',
   },
-  'gemini-4-carbon': { in: 4, cache: 0.2, out: 20, provider: 'google', releaseDate: '2026-11-12' },
-  'gemini-4-argon': { in: 4, cache: 0.2, out: 20, provider: 'google', releaseDate: '2026-11-12' },
-  'gemini-4-neon': { in: 3, cache: 0.15, out: 15, provider: 'google', releaseDate: '2026-12-01' },
-  'gemini-4-hydrogen': { in: 1.5, cache: 0.075, out: 7.5, provider: 'google', releaseDate: '2026-11-12' },
+  'gemini-4-carbon': {
+    in: 4,
+    cache: 0.2,
+    out: 20,
+    provider: 'google',
+    displayName: 'Gemini Carbon',
+    releaseDate: '2026-11-12',
+  },
+  'gemini-4-argon': {
+    in: 4,
+    cache: 0.2,
+    out: 20,
+    provider: 'google',
+    displayName: 'Gemini Argon',
+    releaseDate: '2026-11-12',
+  },
+  'gemini-4-neon': {
+    in: 3,
+    cache: 0.15,
+    out: 15,
+    provider: 'google',
+    displayName: 'Gemini Neon',
+    releaseDate: '2026-12-01',
+  },
+  'gemini-4-hydrogen': {
+    in: 1.5,
+    cache: 0.075,
+    out: 7.5,
+    provider: 'google',
+    displayName: 'Gemini Hydrogen',
+    releaseDate: '2026-11-12',
+  },
   'gemini-3.8-flash': { in: 0.75, cache: 0.075, out: 3.75, provider: 'google', releaseDate: '2026-09-02' },
   'gemini-3-pro': { in: 2, cache: 0.2, out: 12, provider: 'google', releaseDate: '2026-02-10' },
   'gemini-3.1-pro': { in: 2, cache: 0.2, out: 12, provider: 'google', releaseDate: '2026-05-15' },
@@ -1241,6 +1269,15 @@ function normalizeOverrideEntry(id, raw) {
   const overrideReleaseDate =
     normalizeReleaseDate(raw.releaseDate ?? raw.release_date) ||
     normalizeReleaseDate(BASELINE_ENTRIES.get(id)?.releaseDate);
+  const explicitDisplayName =
+    typeof raw.displayName === 'string' && raw.displayName.trim()
+      ? raw.displayName.trim()
+      : typeof raw.name === 'string' && raw.name.trim()
+        ? raw.name.trim()
+        : '';
+  const hasCustomDisplayName = Boolean(explicitDisplayName);
+  const resolvedOverrideDisplayName = explicitDisplayName || humanizeModelId(id);
+
   let base;
   if (peakRaw || offPeakRaw) {
     const peak = peakRaw || doubleRates(offPeakRaw);
@@ -1254,12 +1291,8 @@ function normalizeOverrideEntry(id, raw) {
       ...(peak.cacheWrite !== undefined ? { cacheWrite: peak.cacheWrite } : {}),
       out: peak.out,
       provider: typeof raw.provider === 'string' && raw.provider ? raw.provider : 'custom',
-      displayName:
-        typeof raw.displayName === 'string' && raw.displayName.trim()
-          ? raw.displayName.trim()
-          : typeof raw.name === 'string' && raw.name.trim()
-            ? raw.name.trim()
-            : humanizeModelId(id),
+      displayName: resolvedOverrideDisplayName,
+      hasCustomDisplayName,
       releaseDate: overrideReleaseDate,
       source: 'override',
       approx: false,
@@ -1277,12 +1310,8 @@ function normalizeOverrideEntry(id, raw) {
     ...(base.cacheWrite !== undefined ? { cacheWrite: base.cacheWrite } : {}),
     out: base.out,
     provider: typeof raw.provider === 'string' && raw.provider ? raw.provider : 'custom',
-    displayName:
-      typeof raw.displayName === 'string' && raw.displayName.trim()
-        ? raw.displayName.trim()
-        : typeof raw.name === 'string' && raw.name.trim()
-          ? raw.name.trim()
-          : humanizeModelId(id),
+    displayName: resolvedOverrideDisplayName,
+    hasCustomDisplayName,
     releaseDate: overrideReleaseDate,
     supportsOffPeak: false,
     source: 'override',
@@ -1374,8 +1403,68 @@ function normalizeHolidayDays(days) {
 /* ------------------------------------------------------------------ */
 
 const EFFORT_SUFFIX_RE = /-(?:none|minimal|low|medium|high|xhigh|max)$/i;
+const EFFORT_PAREN_SUFFIX_RE = /\s*\((?:none|minimal|low|medium|high|xhigh|max)\)\s*$/i;
 const AGY_NON_MODEL_LINE_RE =
   /^(?:fetching|error|warn|warning|fatal|failed|usage|help|note|hint|info|available|models?|id|loading|timeout)\b/i;
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function cleanOfficialDisplayLabel(rawLabel) {
+  return String(rawLabel ?? '').trim().replace(EFFORT_PAREN_SUFFIX_RE, '').trim();
+}
+
+function sanitizeDisplayNameMap(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [rawKey, rawValue] of Object.entries(raw)) {
+    if (typeof rawValue !== 'string') continue;
+    const name = rawValue.trim();
+    if (!name) continue;
+    const canonical = normalizePricingModelId(rawKey);
+    if (!canonical || UNSAFE_OBJECT_KEYS.has(canonical)) continue;
+    if (Object.prototype.hasOwnProperty.call(out, canonical)) continue;
+    out[canonical] = name;
+  }
+  return out;
+}
+
+/**
+ * Parse `agy models` CLI stdout into canonical AGY model IDs + live official
+ * display names (cleaned of trailing effort qualifiers).
+ *
+ * @param {string} stdout
+ * @returns {{ models: string[], displayNames: Record<string, string> }}
+ */
+export function parseAgyModelsDetailed(stdout) {
+  const text = String(stdout ?? '');
+  if (!text.trim()) return { models: [], displayNames: {} };
+  const models = [];
+  const displayNames = {};
+  const seen = new Set();
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || AGY_NON_MODEL_LINE_RE.test(line)) continue;
+    const match = line.match(/^(\S+)(?:\s+(.*))?$/);
+    const firstCol = match?.[1]?.trim() || '';
+    if (!firstCol || !firstCol.includes('-') || !/^[a-z0-9][a-z0-9._-]*[a-z0-9]$/i.test(firstCol)) {
+      continue;
+    }
+    if (/orchestrator/i.test(firstCol)) continue;
+    const stripped = firstCol.replace(EFFORT_SUFFIX_RE, '');
+    const canonical = normalizePricingModelId(stripped);
+    if (!canonical) continue;
+
+    const rawLabel = (match?.[2] || '').trim();
+    const cleanLabel = cleanOfficialDisplayLabel(rawLabel);
+    if (cleanLabel && !Object.prototype.hasOwnProperty.call(displayNames, canonical)) {
+      displayNames[canonical] = cleanLabel;
+    }
+
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
+    models.push(canonical);
+  }
+  return { models, displayNames };
+}
 
 /**
  * Parse `agy models` CLI stdout into canonical AGY model IDs.
@@ -1384,25 +1473,54 @@ const AGY_NON_MODEL_LINE_RE =
  * @returns {string[]}
  */
 export function parseAgyModelsOutput(stdout) {
-  const text = String(stdout ?? '');
-  if (!text.trim()) return [];
+  return parseAgyModelsDetailed(stdout).models;
+}
+
+/**
+ * Read visible Codex models + live official display names from
+ * `~/.codex/models_cache.json`.
+ *
+ * @param {string | null | undefined} codexDir
+ * @returns {{ models: string[], displayNames: Record<string, string> }}
+ */
+export function readCodexLiveModelsDetailed(codexDir) {
+  if (!codexDir || typeof codexDir !== 'string') return { models: [], displayNames: {} };
+  const cacheFile = path.join(codexDir, 'models_cache.json');
+  const parsed = loadJsonFile(cacheFile);
+  const models = Array.isArray(parsed?.models) ? parsed.models : [];
+  if (models.length === 0) return { models: [], displayNames: {} };
   const out = [];
+  const displayNames = {};
   const seen = new Set();
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || AGY_NON_MODEL_LINE_RE.test(line)) continue;
-    const firstCol = line.split(/\s+/)[0]?.trim() || '';
-    if (!firstCol || !firstCol.includes('-') || !/^[a-z0-9][a-z0-9._-]*[a-z0-9]$/i.test(firstCol)) {
-      continue;
+  for (const item of models) {
+    if (!item || typeof item !== 'object') continue;
+    if (String(item.visibility || '').toLowerCase() === 'hide') continue;
+    const rawId = String(item.slug || item.id || '').trim();
+    if (!rawId) continue;
+    const canonical = normalizePricingModelId(rawId);
+    if (!canonical) continue;
+    const cleanName =
+      [item.display_name, item.name]
+        .filter((value) => typeof value === 'string')
+        .map((value) => cleanOfficialDisplayLabel(value))
+        .find(
+          (value) =>
+            value &&
+            value !== rawId &&
+            value !== humanizeModelId(canonical),
+        ) || '';
+    if (
+      cleanName &&
+      !UNSAFE_OBJECT_KEYS.has(canonical) &&
+      !Object.prototype.hasOwnProperty.call(displayNames, canonical)
+    ) {
+      displayNames[canonical] = cleanName;
     }
-    if (/orchestrator/i.test(firstCol)) continue;
-    const stripped = firstCol.replace(EFFORT_SUFFIX_RE, '');
-    const canonical = normalizePricingModelId(stripped);
-    if (!canonical || seen.has(canonical)) continue;
+    if (seen.has(canonical)) continue;
     seen.add(canonical);
     out.push(canonical);
   }
-  return out;
+  return { models: out, displayNames };
 }
 
 /**
@@ -1412,24 +1530,7 @@ export function parseAgyModelsOutput(stdout) {
  * @returns {string[]}
  */
 export function readCodexLiveModels(codexDir) {
-  if (!codexDir || typeof codexDir !== 'string') return [];
-  const cacheFile = path.join(codexDir, 'models_cache.json');
-  const parsed = loadJsonFile(cacheFile);
-  const models = Array.isArray(parsed?.models) ? parsed.models : [];
-  if (models.length === 0) return [];
-  const out = [];
-  const seen = new Set();
-  for (const item of models) {
-    if (!item || typeof item !== 'object') continue;
-    if (String(item.visibility || '').toLowerCase() === 'hide') continue;
-    const rawId = String(item.slug || item.id || '').trim();
-    if (!rawId) continue;
-    const canonical = normalizePricingModelId(rawId);
-    if (!canonical || seen.has(canonical)) continue;
-    seen.add(canonical);
-    out.push(canonical);
-  }
-  return out;
+  return readCodexLiveModelsDetailed(codexDir).models;
 }
 
 /**
@@ -1610,6 +1711,8 @@ export function createPricingRegistry(options = {}) {
   let modelsSyncedAtMs = null;
   let modelsSource = 'baseline';
   let liveSubscriptions = { AGY: null, GPT: null, OPC: null };
+  let liveDisplayNamesByPlatform = { AGY: {}, GPT: {}, OPC: {}, legacy: {} };
+  let liveDisplayNames = {};
   let liveSubSources = { AGY: null, GPT: null, OPC: null };
   let liveSubMeta = {
     AGY: { syncedAtMs: null, lastFailedAtMs: null },
@@ -1633,6 +1736,38 @@ export function createPricingRegistry(options = {}) {
 
   function bumpPricingVersion() {
     pricingVersion += 1;
+  }
+
+  function rebuildLiveDisplayNames() {
+    const merged = {};
+    for (const bucket of ['legacy', 'OPC', 'GPT', 'AGY']) {
+      const map = liveDisplayNamesByPlatform[bucket];
+      if (!map || typeof map !== 'object') continue;
+      for (const [k, v] of Object.entries(map)) {
+        if (typeof v === 'string' && v.trim() && !UNSAFE_OBJECT_KEYS.has(k)) {
+          merged[k] = v.trim();
+        }
+      }
+    }
+    liveDisplayNames = merged;
+  }
+
+  function replacePlatformLiveDisplayNames(platformKey, map, activeModels = null) {
+    const prevModels = Array.isArray(liveSubscriptions[platformKey]) ? liveSubscriptions[platformKey] : [];
+    const nextModels = Array.isArray(activeModels) ? activeModels : prevModels;
+    const sanitized = sanitizeDisplayNameMap(map);
+    const activeSet = Array.isArray(nextModels) && nextModels.length > 0 ? new Set(nextModels) : null;
+    const filtered = {};
+    for (const [k, v] of Object.entries(sanitized)) {
+      if (!activeSet || activeSet.has(k)) filtered[k] = v;
+    }
+    if (liveDisplayNamesByPlatform.legacy && typeof liveDisplayNamesByPlatform.legacy === 'object') {
+      for (const id of [...prevModels, ...nextModels]) {
+        delete liveDisplayNamesByPlatform.legacy[id];
+      }
+    }
+    liveDisplayNamesByPlatform[platformKey] = filtered;
+    rebuildLiveDisplayNames();
   }
 
   function recomputeHolidayMap() {
@@ -1744,28 +1879,40 @@ export function createPricingRegistry(options = {}) {
     }
     if (liveSubsCachePath) {
       const cached = loadJsonFile(liveSubsCachePath);
-      if (cached && typeof cached === 'object' && cached.subscriptions && typeof cached.subscriptions === 'object') {
-        const topSynced = Date.parse(String(cached.syncedAt || ''));
-        for (const key of ['AGY', 'GPT', 'OPC']) {
-          const list = cached.subscriptions[key];
-          if (Array.isArray(list) && list.length > 0) {
-            liveSubscriptions[key] = dedupeCanonicalIds(list);
-            liveSubSources[key] = typeof cached.sources?.[key] === 'string' ? cached.sources[key] : 'cache';
-            const perSynced = Date.parse(String(cached.meta?.[key]?.syncedAt || ''));
-            liveSubMeta[key].syncedAtMs = Number.isFinite(perSynced)
-              ? perSynced
-              : Number.isFinite(topSynced)
-                ? topSynced
-                : null;
+      if (cached && typeof cached === 'object') {
+        if (cached.displayNamesByPlatform && typeof cached.displayNamesByPlatform === 'object') {
+          for (const key of ['AGY', 'GPT', 'OPC']) {
+            liveDisplayNamesByPlatform[key] = sanitizeDisplayNameMap(cached.displayNamesByPlatform[key]);
+          }
+          liveDisplayNamesByPlatform.legacy = {};
+        } else if (cached.displayNames !== undefined) {
+          liveDisplayNamesByPlatform.legacy = sanitizeDisplayNameMap(cached.displayNames);
+        }
+        if (cached.subscriptions && typeof cached.subscriptions === 'object') {
+          const topSynced = Date.parse(String(cached.syncedAt || ''));
+          for (const key of ['AGY', 'GPT', 'OPC']) {
+            const list = cached.subscriptions[key];
+            if (Array.isArray(list) && list.length > 0) {
+              liveSubscriptions[key] = dedupeCanonicalIds(list);
+              liveSubSources[key] = typeof cached.sources?.[key] === 'string' ? cached.sources[key] : 'cache';
+              const perSynced = Date.parse(String(cached.meta?.[key]?.syncedAt || ''));
+              liveSubMeta[key].syncedAtMs = Number.isFinite(perSynced)
+                ? perSynced
+                : Number.isFinite(topSynced)
+                  ? topSynced
+                  : null;
+            }
           }
         }
+        rebuildLiveDisplayNames();
       }
     }
     if (codexDir) {
-      const codexModels = readCodexLiveModels(codexDir);
-      if (codexModels.length > 0) {
-        liveSubscriptions.GPT = codexModels;
+      const codexLive = readCodexLiveModelsDetailed(codexDir);
+      if (codexLive.models.length > 0) {
+        liveSubscriptions.GPT = codexLive.models;
         liveSubSources.GPT = 'codex_cache';
+        replacePlatformLiveDisplayNames('GPT', codexLive.displayNames, codexLive.models);
       }
     }
     loadOverridesFromDisk();
@@ -2116,15 +2263,26 @@ export function createPricingRegistry(options = {}) {
     const tasks = [];
 
     if (platformLiveNeedsFetch('GPT', now, force)) {
-      const codexModels = readCodexLiveModels(codexDir);
-      batch.GPT = codexModels.length > 0 ? { ok: true, models: codexModels, source: 'codex_cache' } : { ok: false };
+      const codexLive = readCodexLiveModelsDetailed(codexDir);
+      batch.GPT =
+        codexLive.models.length > 0
+          ? {
+              ok: true,
+              models: codexLive.models,
+              displayNames: codexLive.displayNames,
+              source: 'codex_cache',
+            }
+          : { ok: false };
     }
 
     if (platformLiveNeedsFetch('AGY', now, force)) {
       tasks.push(
         runLiveCli('agy', ['models']).then((stdout) => {
-          const agyModels = stdout === null ? [] : parseAgyModelsOutput(stdout);
-          batch.AGY = agyModels.length > 0 ? { ok: true, models: agyModels, source: 'cli' } : { ok: false };
+          const agy = stdout === null ? { models: [], displayNames: {} } : parseAgyModelsDetailed(stdout);
+          batch.AGY =
+            agy.models.length > 0
+              ? { ok: true, models: agy.models, displayNames: agy.displayNames, source: 'cli' }
+              : { ok: false };
         }),
       );
     }
@@ -2149,6 +2307,7 @@ export function createPricingRegistry(options = {}) {
       const res = batch[key];
       if (!res) continue;
       if (res.ok) {
+        replacePlatformLiveDisplayNames(key, res.displayNames, res.models);
         liveSubscriptions[key] = res.models;
         liveSubSources[key] = res.source;
         liveSubMeta[key].syncedAtMs = now;
@@ -2168,6 +2327,12 @@ export function createPricingRegistry(options = {}) {
           syncedAt: latestSynced ? new Date(latestSynced).toISOString() : null,
           subscriptions: liveSubscriptions,
           sources: liveSubSources,
+          displayNames: liveDisplayNames,
+          displayNamesByPlatform: {
+            AGY: liveDisplayNamesByPlatform.AGY,
+            GPT: liveDisplayNamesByPlatform.GPT,
+            OPC: liveDisplayNamesByPlatform.OPC,
+          },
           meta: {
             AGY: { syncedAt: liveSubMeta.AGY.syncedAtMs ? new Date(liveSubMeta.AGY.syncedAtMs).toISOString() : null },
             GPT: { syncedAt: liveSubMeta.GPT.syncedAtMs ? new Date(liveSubMeta.GPT.syncedAtMs).toISOString() : null },
@@ -2248,12 +2413,18 @@ export function createPricingRegistry(options = {}) {
   }
 
   function buildCatalogEntry(rawId, canonicalId, resolved, platformOverride) {
+    const fallbackName = humanizeModelId(canonicalId);
+    const resolvedName = typeof resolved.displayName === 'string' ? resolved.displayName.trim() : '';
+    const hasCustomOverrideName =
+      resolved.source === 'override' && Boolean(resolved.hasCustomDisplayName) && Boolean(resolvedName);
+    const liveName =
+      typeof liveDisplayNames[canonicalId] === 'string' ? liveDisplayNames[canonicalId].trim() : '';
     return {
       // Drawer / snapshot entries always expose the clean canonical ID, never
       // raw friendly labels like "Gemini 4 Neon (High)" or "Orchestrator (...)".
       id: canonicalId,
       canonicalId,
-      displayName: resolved.displayName || humanizeModelId(canonicalId),
+      displayName: hasCustomOverrideName ? resolvedName : liveName || resolvedName || fallbackName,
       provider: resolved.provider || '',
       platform: platformOverride || resolved.provider || '',
       releaseDate: normalizeReleaseDate(resolved.releaseDate),
@@ -2274,6 +2445,17 @@ export function createPricingRegistry(options = {}) {
   function getCatalogSnapshot({ activeModels = [], nowMs } = {}) {
     const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : nowFn();
     refreshOverridesIfChanged();
+
+    // Refresh fast local Codex models_cache.json on demand before building entries
+    // so live official display names apply to every catalog/subscription entry.
+    if (codexDir) {
+      const liveCodex = readCodexLiveModelsDetailed(codexDir);
+      if (liveCodex.models.length > 0) {
+        replacePlatformLiveDisplayNames('GPT', liveCodex.displayNames, liveCodex.models);
+        liveSubscriptions.GPT = liveCodex.models;
+        liveSubSources.GPT = 'codex_cache';
+      }
+    }
 
     const allModels = [];
     const activeEntries = [];
@@ -2333,15 +2515,6 @@ export function createPricingRegistry(options = {}) {
       if (/agy|antigravity/.test(plat)) observed.AGY.push(entry.canonicalId);
       else if (/gpt|codex|openai/.test(plat)) observed.GPT.push(entry.canonicalId);
       else if (/opc|zen|open/.test(plat)) observed.OPC.push(entry.canonicalId);
-    }
-
-    // Refresh fast local Codex models_cache.json on demand whenever present.
-    if (codexDir) {
-      const liveCodex = readCodexLiveModels(codexDir);
-      if (liveCodex.length > 0) {
-        liveSubscriptions.GPT = liveCodex;
-        liveSubSources.GPT = 'codex_cache';
-      }
     }
 
     const buildSubscription = (key) => {

@@ -76,7 +76,7 @@
     icon.style.width = `${dim}px`;
     icon.style.height = `${dim}px`;
     const label = titleText === null || titleText === undefined ? '' : String(titleText).trim();
-    if (label) icon.setAttribute('title', label);
+    if (label) icon.setAttribute('aria-label', label);
     const spec = VENDOR_ICON_SPECS[key];
     if (!spec) return icon;
     const svg = document.createElementNS(VENDOR_SVG_NS, 'svg');
@@ -571,15 +571,6 @@
     return isLiveUpcomingResetItem(item, nowMs) ? item : null;
   }
 
-  function isSafeTempResetSourceUrl(url) {
-    const value = String(url || '').trim();
-    return (
-      value.startsWith('https://x.com/') ||
-      value.startsWith('https://twitter.com/') ||
-      value.startsWith('https://aihot.news/')
-    );
-  }
-
   function formatGmt8LiveShortLabel(deadlineAt, nowMs, isZh) {
     const deadlineMs = Date.parse(deadlineAt);
     if (!Number.isFinite(deadlineMs)) return '';
@@ -691,40 +682,6 @@
       el.className = 'ag-ext-temp-reset-timing';
       el.textContent = timing;
       card.appendChild(el);
-    }
-
-    const scopeLabel = String(item.audienceZh || item.scope || '').trim();
-    if (scopeLabel) {
-      const el = document.createElement('div');
-      el.className = 'ag-ext-temp-reset-scope';
-      el.textContent = isZh ? `适用范围：${scopeLabel}` : `Scope: ${scopeLabel}`;
-      card.appendChild(el);
-    }
-
-    const summary = tempResetSummaryText(item);
-    if (summary) {
-      const el = document.createElement('div');
-      el.className = 'ag-ext-temp-reset-summary';
-      el.textContent = summary;
-      card.appendChild(el);
-    }
-
-    const sourceText = String(item.sourceText || '').trim();
-    if (sourceText && sourceText !== summary) {
-      const el = document.createElement('div');
-      el.className = 'ag-ext-temp-reset-source';
-      el.textContent = sourceText;
-      card.appendChild(el);
-    }
-
-    if (isSafeTempResetSourceUrl(item.sourceUrl)) {
-      const link = document.createElement('a');
-      link.className = 'ag-ext-temp-reset-link';
-      link.href = String(item.sourceUrl).trim();
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.textContent = isZh ? '查看来源 ↗' : 'View source ↗';
-      card.appendChild(link);
     }
 
     return card;
@@ -1891,8 +1848,7 @@
       data.provider === 'gpt' ? getLiveUpcomingReset('gpt', nowMs) : null;
     const aria = `${formalName} · 5h ${formatCompactPct(data.rem5h)} · 7d ${formatCompactPct(data.rem7d)}`;
     btn.setAttribute('aria-label', aria);
-    if (sidebarCompact) btn.setAttribute('title', aria);
-    else btn.removeAttribute('title');
+    btn.removeAttribute('title');
 
     btn.replaceChildren();
 
@@ -2599,8 +2555,7 @@
     const refreshBtn = document.createElement('button');
     refreshBtn.type = 'button';
     refreshBtn.className = isFetching ? 'ag-ext-icon-btn ag-ext-spinning' : 'ag-ext-icon-btn';
-    refreshBtn.title = isZh ? '刷新配额' : 'Refresh Quotas';
-    refreshBtn.setAttribute('aria-label', refreshBtn.title);
+    refreshBtn.setAttribute('aria-label', isZh ? '刷新配额' : 'Refresh Quotas');
     refreshBtn.appendChild(buildRefreshIconSvg());
     refreshBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();

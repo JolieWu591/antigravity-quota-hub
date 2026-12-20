@@ -520,6 +520,7 @@ function createHeatmapGrid(ctx, keys) {
       netTokens: 0,
       input: 0,
       cacheRead: 0,
+      cacheWrite: 0,
       output: 0,
       thinking: 0,
       calls: 0,
@@ -536,6 +537,7 @@ function addRecordToHeatmapDay(day, record, platformKeys) {
   const calls = record.calls === undefined ? 1 : nonNeg(record.calls);
   const input = nonNeg(record.input);
   const cacheRead = nonNeg(record.cacheRead);
+  const cacheWrite = nonNeg(record.cacheWrite);
   const output = nonNeg(record.output);
   const reasoning = nonNeg(record.reasoning);
   const weighted =
@@ -553,6 +555,7 @@ function addRecordToHeatmapDay(day, record, platformKeys) {
   day.netTokens += nonNeg(record.netTokens);
   day.input += input;
   day.cacheRead += cacheRead;
+  day.cacheWrite += cacheWrite;
   day.output += output;
   day.thinking += reasoning;
   day.calls += calls;
@@ -2332,6 +2335,7 @@ function buildHeatmapFromRecords(records, ctx, keys, agyHeatmapDays) {
       const netTokens = nonNeg(agyDay.netTokens);
       const input = nonNeg(agyDay.input);
       const cacheRead = nonNeg(agyDay.cacheRead);
+      const cacheWrite = nonNeg(agyDay.cacheWrite);
       const output = nonNeg(agyDay.output);
       const thinking = nonNeg(agyDay.thinking);
       const calls = nonNeg(agyDay.calls);
@@ -2344,6 +2348,7 @@ function buildHeatmapFromRecords(records, ctx, keys, agyHeatmapDays) {
       day.netTokens += netTokens;
       day.input += input;
       day.cacheRead += cacheRead;
+      day.cacheWrite += cacheWrite;
       day.output += output;
       day.thinking += thinking;
       day.calls += calls;

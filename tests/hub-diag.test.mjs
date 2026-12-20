@@ -1472,3 +1472,50 @@ test('diag items propagate longContextThreshold from pricing engine', async (t) 
   assert.equal(item.longContextApplied, true);
   assert.equal(item.longContextThreshold, 272000);
 });
+
+test('diag request rows use themed cursor-tip hooks for price pills and cost cells with zero native titles', () => {
+  const hubCss = fs.readFileSync(new URL('../sidecar/ui/hub.css', import.meta.url), 'utf8');
+  const hubJs = fs.readFileSync(new URL('../sidecar/ui/hub.js', import.meta.url), 'utf8');
+
+  // Request cost cell exposes keyboard-focusable structured payload hook.
+  assert.ok(hubJs.includes('class="diag-cost-main" tabindex="0" data-tip-kind="diag-cost" data-tip-payload='));
+  assert.equal(/diag-cost-main"><strong title=/.test(hubJs), false);
+
+  // Price pills use keyboard-focusable data-qh-tip instead of native title attributes.
+  assert.ok(hubJs.includes('class="diag-price-pill diag-price-pill--offpeak" tabindex="0" data-qh-tip='));
+  assert.ok(hubJs.includes('class="diag-price-pill diag-price-pill--peak" tabindex="0" data-qh-tip='));
+  assert.ok(hubJs.includes('class="diag-price-pill diag-price-pill--long" tabindex="0" data-qh-tip='));
+  for (const pill of ['offpeak', 'peak', 'long']) {
+    assert.equal(
+      hubJs.includes(`class="diag-price-pill diag-price-pill--${pill}" title=`),
+      false,
+      `price pill ${pill} must not use native title`,
+    );
+  }
+
+  // Unified tooltip styles are theme-aware and mirror exact third-party tokens.
+  const badgeTip = (hubCss.match(/\.diag-badge-tip::after\s*\{[^}]*\}/) || [''])[0];
+  assert.ok(badgeTip.includes('background: var(--qh-card)'), 'badge tooltip uses theme card background');
+  assert.ok(badgeTip.includes('color: var(--qh-fg)'), 'badge tooltip uses theme foreground');
+  assert.ok(badgeTip.includes('border: 1px solid var(--qh-border)'), 'badge tooltip uses theme border');
+  assert.ok(badgeTip.includes('box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16)'), 'badge tooltip uses shared elevation shadow');
+  assert.ok(badgeTip.includes('font-size: 11.5px') && badgeTip.includes('line-height: 1.45'));
+  const dsTip = (hubCss.match(/\.qh-ds-tip::after\s*\{[^}]*\}/) || [''])[0];
+  assert.ok(dsTip.includes('max-width: min(280px'), 'DeepSeek badge tip stays <= 280px');
+
+  const cursorTip = (hubCss.match(/\.qh-cursor-tip\s*\{[^}]*\}/) || [''])[0];
+  assert.ok(cursorTip.includes('z-index: 9999'));
+  assert.ok(cursorTip.includes('max-width: 280px'));
+  assert.ok(cursorTip.includes('padding: 8px 10px'));
+  assert.ok(cursorTip.includes('border-radius: 8px'));
+  const ttFormula = (hubCss.match(/\.qh-tt-formula\s*\{[^}]*\}/) || [''])[0];
+  assert.ok(ttFormula.includes('font-size: 11px') && ttFormula.includes('margin-bottom: 3px'));
+  const ttDesc = (hubCss.match(/\.qh-tt-desc\s*\{[^}]*\}/) || [''])[0];
+  assert.ok(ttDesc.includes('font-size: 11px'));
+  for (const cls of ['.qh-tt-title', '.qh-tt-formula', '.qh-tt-desc', '.qh-tt-row']) {
+    assert.ok(hubCss.includes(cls), `hub.css missing ${cls}`);
+  }
+  assert.equal(hubCss.includes('.ta-rate-tag'), false, 'legacy inline rate tag styling must be removed');
+  assert.equal(hubCss.includes('.ta-sub-toolbar'), false, 'legacy sub-toolbar styling must be removed');
+  assert.equal(hubCss.includes('.qh-tok-hm-detail'), false, 'legacy heatmap detail bar styling must be removed');
+});

@@ -75,18 +75,23 @@ test('Task Package D UI assets: 3-tab pricing drawer, read-only DeepSeek pills, 
     assert.equal(html.includes(gone), false, `index.html must no longer contain ${gone}`);
   }
 
-  // Active filters moved into the breakdown card next to 点击行可联动筛选
+  // Active filters moved into .ta-topbar right after .ta-controls-row (1:1 chuanban-token-analytics),
+  // and the legacy .ta-sub-toolbar / permanent #qh-ta-day-detail bar are removed.
+  const topbarIdx = html.indexOf('class="ta-topbar"');
+  const trendCardIdx = html.indexOf('class="qh-card ta-trend-card"');
   const breakdownIdx = html.indexOf('class="qh-card ta-breakdown-card"');
-  const filterHintIdx = html.indexOf('id="qh-ta-filter-hint"');
+  const controlsIdx = html.indexOf('class="ta-controls-row"');
   const activeFiltersIdx = html.indexOf('id="qh-ta-active-filters"');
-  const tabPanelIdx = html.indexOf('id="qh-ta-tab-panel"');
-  assert.ok(breakdownIdx > 0, 'breakdown card must exist');
-  assert.ok(filterHintIdx > breakdownIdx, 'filter hint must live inside breakdown card');
-  assert.ok(activeFiltersIdx > breakdownIdx, 'active filters must live inside breakdown card');
-  assert.ok(activeFiltersIdx > filterHintIdx && activeFiltersIdx < tabPanelIdx, 'active filters sit next to hint in bottom toolbar');
-  const topbarSection = html.slice(html.indexOf('class="ta-topbar"'), breakdownIdx);
-  assert.equal(topbarSection.includes('qh-ta-active-filters'), false, 'active filters must not stay in ta-topbar');
-  assert.ok(html.includes('class="ta-sub-toolbar"'));
+  assert.ok(topbarIdx > 0 && controlsIdx > topbarIdx, 'ta-topbar and ta-controls-row must exist');
+  assert.ok(
+    activeFiltersIdx > controlsIdx && activeFiltersIdx < trendCardIdx,
+    'active filters must live inside .ta-topbar right after .ta-controls-row',
+  );
+  const breakdownChunk = html.slice(breakdownIdx);
+  assert.equal(breakdownChunk.includes('qh-ta-active-filters'), false, 'active filters must not stay inside breakdown card');
+  assert.equal(html.includes('ta-sub-toolbar'), false, 'index.html must drop the redundant .ta-sub-toolbar wrapper');
+  assert.equal(html.includes('qh-ta-day-detail'), false, 'index.html must drop the permanent #qh-ta-day-detail bar');
+  assert.equal(html.includes('qh-ta-cursor-tip'), false, 'legacy .ta-cursor-tip must be replaced by shared #qh-cursor-tip');
 
   // JS wiring & labels
   for (const marker of [
@@ -194,16 +199,20 @@ test('Task Package D UI assets: 3-tab pricing drawer, read-only DeepSeek pills, 
     '.qh-pricing-star-btn',
     '.qh-pricing-date-tag',
     '.qh-pricing-back-btn',
-    '.ta-sub-toolbar',
     '.ta-filters-bar',
-    '.ta-rate-tag',
+    '.qh-cursor-tip',
+    '.qh-tt-title',
+    '.qh-tt-formula',
+    '.qh-tt-desc',
+    '.qh-tt-row',
+    '.ta-kpi-help-dot',
     '.diag-price-pill',
     '.ta-topbar-actions',
   ]) {
     assert.ok(css.includes(selector), `hub.css missing ${selector}`);
   }
-  for (const gone of ['.diag-ignore-btn', '.diag-ignored-bar', '.diag-ignored-toggle', '.diag-ignored-list']) {
-    assert.equal(css.includes(gone), false, `hub.css must not contain ${gone}`);
+  for (const gone of ['.diag-ignore-btn', '.diag-ignored-bar', '.diag-ignored-toggle', '.diag-ignored-list', '.ta-sub-toolbar', '.ta-rate-tag', '.ta-cursor-tip', '.qh-tok-hm-detail']) {
+    assert.equal(css.includes(gone), false, `hub.css must not contain legacy selector ${gone}`);
   }
   const dsPillBlock = (css.match(/\.qh-ds-pill\s*\{[^}]*\}/) || [''])[0];
   assert.ok(dsPillBlock.length > 0, 'qh-ds-pill CSS block must exist');
@@ -411,6 +420,8 @@ function makeFakeHubEnv({
   };
   const windowObj = {
     location: { search: '', pathname: '/global' },
+    innerWidth: 1024,
+    innerHeight: 768,
     addEventListener: (t, fn) => {
       if (!windowListeners.has(t)) windowListeners.set(t, []);
       windowListeners.get(t).push(fn);
@@ -758,6 +769,10 @@ function setSearch(env, value) {
   input.dispatch('input', { target: input });
 }
 
+function dispatchDocEvent(env, type, ev = {}) {
+  for (const fn of env.docListeners.get(type) || []) fn(ev);
+}
+
 test('hub.js runtime: read-only DeepSeek pill, 3-tab pricing drill-down, favorites persistence, logos and search', async () => {
   const { html, js } = readUi();
   const env = makeFakeHubEnv({
@@ -1002,28 +1017,41 @@ test('hub.js runtime: read-only DeepSeek pill, 3-tab pricing drill-down, favorit
   const diagCnyBtn = env.currencyButtons.find((b) => b.dataset.diagCur === 'CNY');
   assert.equal(diagCnyBtn.classList.contains('active'), true);
 
-  // Switch to Tab 2: topbar pill + model rate summary tag use 忙时/闲时 and shared CNY.
+  // Switch to Tab 2: topbar pill + model hover tooltip use 忙时/闲时 and shared CNY.
   const tokensTabBtn = env.tabButtons.find((b) => b.dataset.tab === 'tokens');
   env.primaryTabsEl.dispatch('click', { target: tokensTabBtn });
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(env.elementsById.get('qh-ta-ds-pill').textContent, 'DeepSeek 闲时 5 折');
   const taPanel = env.elementsById.get('qh-ta-tab-panel').innerHTML;
-  assert.ok(taPanel.includes('ta-rate-tag'), 'Tab 2 model row should show rate summary tag');
-  assert.ok(
-    taPanel.includes('闲时 ¥1.01/¥0.020/¥4.03 · 忙时 2×'),
-    `unexpected CNY rate tag in ${taPanel}`,
-  );
+  assert.equal(taPanel.includes('ta-rate-tag'), false, 'Tab 2 model rows must not render verbose inline rate tags');
+  assert.ok(taPanel.includes('data-tip-kind="ta-model"'), 'Tab 2 model rows expose the unified cursor-tip hook');
   assert.equal(taPanel.includes('错峰'), false);
   assert.equal(taPanel.includes('高峰'), false);
   assert.ok(env.elementsById.get('qh-ta-kpi-grid').innerHTML.includes('¥0.08'), 'Tab 2 KPI cost pill should use CNY');
 
-  // Hovered day detail re-renders in the shared currency when switching currencies.
-  const hmWrap = env.elementsById.get('qh-ta-heatmap-wrap');
+  // Hovering a model row shows official unit price + token breakdown in the shared cursor tooltip (CNY).
+  const modelHover = env.context.document.createElement('div');
+  modelHover.dataset.tipKind = 'ta-model';
+  modelHover.dataset.filterModel = 'deepseek-v4.1-flash';
+  dispatchDocEvent(env, 'mouseover', { target: modelHover, clientX: 300, clientY: 200 });
+  const tipEl = env.elementsById.get('qh-cursor-tip');
+  assert.equal(tipEl.hidden, false, 'hovering a model row shows #qh-cursor-tip');
+  assert.ok(tipEl.innerHTML.includes('qh-tt-title'), 'model tooltip uses structured .qh-tt-title');
+  assert.ok(
+    tipEl.innerHTML.includes('闲时 ¥1.01/¥0.020/¥4.03 · 忙时 2×'),
+    `model tooltip should contain CNY rate summary in ${tipEl.innerHTML}`,
+  );
+  assert.ok(tipEl.innerHTML.includes('新输入'), 'model tooltip includes token breakdown rows');
+  dispatchDocEvent(env, 'mouseout', { target: modelHover, relatedTarget: null });
+  assert.equal(tipEl.hidden, true, 'mouseout hides #qh-cursor-tip');
+
+  // Hovered heatmap cell tooltip re-renders in the shared currency (CNY).
   const hmCell = env.context.document.createElement('i');
   hmCell.dataset.hmDate = '2026-12-15';
-  hmWrap.dispatch('mouseover', { target: hmCell });
-  const detailEl = env.elementsById.get('qh-ta-day-detail');
-  assert.ok(detailEl.textContent.includes('¥'), 'day detail should render hovered day in CNY');
+  dispatchDocEvent(env, 'mouseover', { target: hmCell, clientX: 220, clientY: 180 });
+  assert.equal(tipEl.hidden, false, 'heatmap hover shows cursor tip');
+  assert.ok(tipEl.innerHTML.includes('2026-12-15') && tipEl.innerHTML.includes('¥'), 'day tooltip should render hovered day in CNY');
+  dispatchDocEvent(env, 'mouseout', { target: hmCell, relatedTarget: null });
 
   // Refresh catalog (force=1) also reloads loaded diag/tokens views.
   const diagCallsBefore = env.fetchCalls.filter((u) => u.includes('/api/hub/diag')).length;
@@ -1366,7 +1394,7 @@ test('pricing drawer preserves keyboard focus across drill-down, back, and star 
   assert.equal(env.documentObj.activeElement, fallbackProbe, 'removed favorite row falls back to next star');
 });
 
-test('token breakdown keeps filter hint only on models/projects and beside active filter chips', async () => {
+test('token breakdown renders filter hint inside #qh-ta-tab-toolbar only on models/projects and active filters live in topbar', async () => {
   const { html, js } = readUi();
   const env = makeFakeHubEnv({
     html,
@@ -1380,9 +1408,19 @@ test('token breakdown keeps filter hint only on models/projects and beside activ
   env.primaryTabsEl.dispatch('click', { target: tokensTabBtn });
   await waitMs(40);
 
-  const hint = env.elementsById.get('qh-ta-filter-hint');
+  const toolbar = env.elementsById.get('qh-ta-tab-toolbar');
   const bar = env.elementsById.get('qh-ta-active-filters');
-  assert.equal(hint.hidden, false, 'models tab supports row-click filtering and shows hint');
+  assert.equal(toolbar.hidden, false);
+  assert.ok(toolbar.innerHTML.includes('data-mgroup="models"') && toolbar.innerHTML.includes('data-mgroup="pools"'));
+  assert.ok(toolbar.innerHTML.includes('id="qh-ta-filter-hint"'), 'models toolbar carries the filter hint');
+  assert.ok(
+    toolbar.innerHTML.includes('点击行可联动筛选 · 悬停查看单价与构成'),
+    'models tab hint mentions row filtering and unit-price hover',
+  );
+  assert.ok(
+    toolbar.innerHTML.indexOf('data-mgroup="pools"') < toolbar.innerHTML.indexOf('id="qh-ta-filter-hint"'),
+    'filter hint sits on the right side of the 按模型 | 按配额池 segmented control',
+  );
   assert.equal(bar.hidden, true);
 
   const panel = env.documentObj.querySelector('[data-panel="tokens:native"]');
@@ -1391,19 +1429,24 @@ test('token breakdown keeps filter hint only on models/projects and beside activ
   panel.dispatch('click', { target: modelRow });
   await waitMs(40);
   assert.equal(bar.hidden, false, 'active filter chips should render after clicking a row');
-  assert.equal(hint.hidden, false, 'hint must stay visible alongside active filters on models tab');
+  assert.ok(bar.innerHTML.includes('模型：deepseek-v4.1-flash'));
 
-  for (const [tab, hintVisible] of [
-    ['scenarios', false],
-    ['projects', true],
-    ['conversations', false],
+  for (const [tab, hintVisible, hintText] of [
+    ['scenarios', false, ''],
+    ['projects', true, '点击行可联动筛选'],
+    ['conversations', false, ''],
   ]) {
     const tabTarget = env.context.document.createElement('button');
     tabTarget.dataset.tatab = tab;
     panel.dispatch('click', { target: tabTarget });
-    assert.equal(hint.hidden, !hintVisible, `${tab} tab hint visibility`);
-    assert.equal(bar.hidden, false, `${tab} tab keeps active filter chips visible`);
+    assert.equal(toolbar.innerHTML.includes('id="qh-ta-filter-hint"'), hintVisible, `${tab} tab hint visibility`);
+    if (hintVisible) {
+      assert.ok(toolbar.innerHTML.includes(hintText), `${tab} tab hint text`);
+      assert.ok(toolbar.innerHTML.indexOf('id="qh-ta-sort-select"') < toolbar.innerHTML.indexOf('id="qh-ta-filter-hint"'));
+    }
+    assert.equal(bar.hidden, false, `${tab} tab keeps active filter chips visible in topbar`);
   }
+  assert.equal(bar.innerHTML.includes('模型：deepseek-v4.1-flash'), true);
 });
 
 test('provider display-name search matches consistently across all three pricing drawer tabs', async () => {
@@ -2309,4 +2352,242 @@ test('pricing drawer vendor logos tighten all three viewBoxes for AGY, GPT/OpenA
   expectEntry('gpt', '4.5 4.5 31 31');
   expectEntry('agy', '2 2 36 36');
   expectEntry('opc', '2.5 2.5 19 19', ' fill=\\"none\\"');
+});
+
+test('DeepSeek status pills hide on Codex single-platform scope and stay visible on 三端总览 / OpenCode', async () => {
+  const { html, js } = readUi();
+  const env = makeFakeHubEnv({
+    html,
+    pricingPayload: samplePricingPayload(),
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+  });
+  vm.runInNewContext(js, env.context);
+  await waitMs(40);
+
+  const diagPill = env.elementsById.get('qh-diag-ds-pill');
+  const taPill = env.elementsById.get('qh-ta-ds-pill');
+  assert.equal(diagPill.hidden, false, 'diag pill visible on default all scope');
+  assert.equal(taPill.hidden, false, 'ta pill visible on default all scope');
+
+  clickDataset(env, 'qh-subtabs-quota', { subtab: 'gpt' });
+  await waitMs(30);
+  assert.equal(diagPill.hidden, true, 'diag pill must hide on Codex-only diag view');
+  assert.equal(taPill.hidden, false, 'ta pill stays visible while tokens scope is still all');
+
+  clickDataset(env, 'qh-subtabs-quota', { subtab: 'opc' });
+  await waitMs(30);
+  assert.equal(diagPill.hidden, false, 'diag pill visible on OpenCode scope');
+
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(40);
+  assert.equal(taPill.hidden, false, 'ta pill visible on tokens all scope');
+
+  clickDataset(env, 'qh-subtabs-tokens', { subtab: 'gpt' });
+  await waitMs(30);
+  assert.equal(taPill.hidden, true, 'ta pill must hide on Codex-only token view');
+  assert.equal(diagPill.hidden, false, 'diag pill stays visible while quota scope is OpenCode');
+
+  clickDataset(env, 'qh-subtabs-tokens', { subtab: 'opc' });
+  await waitMs(30);
+  assert.equal(taPill.hidden, false, 'ta pill visible on OpenCode token scope');
+
+  clickDataset(env, 'qh-subtabs-tokens', { subtab: 'all' });
+  await waitMs(30);
+  assert.equal(taPill.hidden, false, 'ta pill visible again on 三端总览');
+});
+
+test('pricing drawer DeepSeek banner hides on AGY/GPT subscriptions and non-DeepSeek providers, keeps on OPC/deepseek/cards/search', async () => {
+  const { html, js } = readUi();
+  const env = makeFakeHubEnv({
+    html,
+    pricingPayload: samplePricingPayload(),
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+  });
+  vm.runInNewContext(js, env.context);
+  await waitMs(40);
+  env.elementsById.get('qh-diag-pricing-btn').dispatch('click');
+  await waitMs(30);
+
+  const status = env.elementsById.get('qh-pricing-status');
+  const hasBanner = () => status.innerHTML.includes('qh-pricing-ds-banner');
+
+  assert.equal(hasBanner(), true, 'favorites tab keeps DeepSeek banner');
+
+  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'subscriptions' });
+  assert.equal(hasBanner(), true, 'subscriptions top-level cards keep DeepSeek banner');
+
+  clickDataset(env, 'qh-pricing-cards', { pricingPlatform: 'AGY' });
+  assert.equal(hasBanner(), false, 'AGY subscription drill-down hides DeepSeek banner');
+  clickDataset(env, 'qh-pricing-breadcrumb', { pricingBack: 'subscriptions' });
+  assert.equal(hasBanner(), true, 'back to subscription cards restores banner');
+
+  clickDataset(env, 'qh-pricing-cards', { pricingPlatform: 'GPT' });
+  assert.equal(hasBanner(), false, 'GPT subscription drill-down hides DeepSeek banner');
+  clickDataset(env, 'qh-pricing-breadcrumb', { pricingBack: 'subscriptions' });
+
+  clickDataset(env, 'qh-pricing-cards', { pricingPlatform: 'OPC' });
+  assert.equal(hasBanner(), true, 'OPC subscription drill-down keeps DeepSeek banner');
+  clickDataset(env, 'qh-pricing-breadcrumb', { pricingBack: 'subscriptions' });
+
+  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'all' });
+  assert.equal(hasBanner(), true, 'all-models top-level provider cards keep banner');
+  clickDataset(env, 'qh-pricing-cards', { pricingProvider: 'openai' });
+  assert.equal(hasBanner(), false, 'openai provider drill-down hides banner');
+
+  setSearch(env, 'gpt-6.3');
+  assert.equal(hasBanner(), true, 'search results keep DeepSeek banner');
+  env.elementsById.get('qh-pricing-search-clear').dispatch('click');
+  assert.equal(hasBanner(), false, 'clearing search restores hiding on non-DeepSeek provider');
+
+  clickDataset(env, 'qh-pricing-breadcrumb', { pricingBack: 'all' });
+  assert.equal(hasBanner(), true);
+  for (const provider of ['google', 'anthropic']) {
+    clickDataset(env, 'qh-pricing-cards', { pricingProvider: provider });
+    assert.equal(hasBanner(), false, `${provider} provider drill-down hides DeepSeek banner`);
+    clickDataset(env, 'qh-pricing-breadcrumb', { pricingBack: 'all' });
+  }
+  clickDataset(env, 'qh-pricing-cards', { pricingProvider: 'deepseek' });
+  assert.equal(hasBanner(), true, 'deepseek provider drill-down keeps DeepSeek banner');
+});
+
+test('KPI help dots, metric buttons, heatmap cells and model rows feed the unified #qh-cursor-tip', async () => {
+  const { html, js } = readUi();
+  const env = makeFakeHubEnv({
+    html,
+    pricingPayload: samplePricingPayload(),
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+  });
+  vm.runInNewContext(js, env.context);
+  await waitMs(40);
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(40);
+
+  const kpiHtml = env.elementsById.get('qh-ta-kpi-grid').innerHTML;
+  assert.equal((kpiHtml.match(/ta-kpi-help-dot/g) || []).length, 2, 'exactly two KPI help dots render');
+  assert.ok(
+    kpiHtml.includes('<span class="ta-kpi-help-dot" tabindex="0" data-tip-kind="metric" data-metric="weighted" aria-label="口径说明">?</span>'),
+    'first KPI card carries keyboard-focusable metric help dot',
+  );
+  assert.ok(
+    kpiHtml.includes('<span class="ta-kpi-help-dot" tabindex="0" data-tip-kind="cache-hit" aria-label="缓存命中率说明">?</span>'),
+    'second KPI card carries keyboard-focusable cache-hit help dot',
+  );
+
+  const tipEl = env.elementsById.get('qh-cursor-tip');
+  const hover = (el, x = 200, y = 120) => dispatchDocEvent(env, 'mouseover', { target: el, clientX: x, clientY: y });
+
+  const metricDot = env.context.document.createElement('span');
+  metricDot.dataset.tipKind = 'metric';
+  metricDot.dataset.metric = 'weighted';
+  hover(metricDot);
+  assert.equal(tipEl.hidden, false);
+  assert.ok(tipEl.innerHTML.includes('qh-tt-title') && tipEl.innerHTML.includes('等效成本'));
+  assert.ok(tipEl.innerHTML.includes('新输入 × 1 + 缓存读取 × 0.1 + 输出(含思考) × 6'), 'weighted formula matches exact backend weighting');
+  assert.ok(tipEl.innerHTML.includes('qh-tt-formula') && tipEl.innerHTML.includes('qh-tt-desc'));
+  dispatchDocEvent(env, 'mouseout', { target: metricDot, relatedTarget: null });
+
+  const billableBtn = env.context.document.createElement('button');
+  billableBtn.dataset.tametric = 'billable';
+  hover(billableBtn);
+  assert.ok(tipEl.innerHTML.includes('总 Token − 缓存读取 − 缓存写入'), 'billable formula subtracts cacheWrite too');
+  dispatchDocEvent(env, 'mouseout', { target: billableBtn, relatedTarget: null });
+
+  // Non-DeepSeek diag-cost without rate payload never shows bogus DeepSeek copy.
+  const emptyCostCell = env.context.document.createElement('div');
+  emptyCostCell.dataset.tipKind = 'diag-cost';
+  emptyCostCell.dataset.tipPayload = '';
+  hover(emptyCostCell);
+  assert.equal(tipEl.innerHTML.includes('DeepSeek'), false, 'generic diag-cost fallback must not mention DeepSeek');
+  dispatchDocEvent(env, 'mouseout', { target: emptyCostCell, relatedTarget: null });
+
+  const cacheDot = env.context.document.createElement('span');
+  cacheDot.dataset.tipKind = 'cache-hit';
+  hover(cacheDot);
+  assert.ok(tipEl.innerHTML.includes('平均缓存命中率'));
+  assert.ok(tipEl.innerHTML.includes('缓存读取') && tipEl.innerHTML.includes('新输入'));
+  dispatchDocEvent(env, 'mouseout', { target: cacheDot, relatedTarget: null });
+
+  const metricBtn = env.context.document.createElement('button');
+  metricBtn.dataset.tametric = 'calls';
+  hover(metricBtn);
+  assert.ok(tipEl.innerHTML.includes('总调用次数'), 'metric button hover explains its metric');
+  dispatchDocEvent(env, 'mouseout', { target: metricBtn, relatedTarget: null });
+
+  const panelHtml = env.elementsById.get('qh-ta-tab-panel').innerHTML;
+  assert.equal(panelHtml.includes('ta-rate-tag'), false, 'model rows must not include inline rate pills');
+  assert.match(
+    panelHtml,
+    /data-filter-model="deepseek-v4\.1-flash"[^>]*data-tip-kind="ta-model"/,
+    'model rows must expose data-tip-kind="ta-model"',
+  );
+
+  const modelRow = env.context.document.createElement('div');
+  modelRow.dataset.tipKind = 'ta-model';
+  modelRow.dataset.filterModel = 'deepseek-v4.1-flash';
+  hover(modelRow);
+  assert.ok(tipEl.innerHTML.includes('deepseek-v4.1-flash'), 'model tooltip shows model name');
+  assert.ok(tipEl.innerHTML.includes('官方 API 单价'), 'model tooltip shows official API unit price label');
+  assert.ok(
+    tipEl.innerHTML.includes('闲时 $0.15/$0.003/$0.60 · 忙时 2×'),
+    `model tooltip shows USD rate summary in ${tipEl.innerHTML}`,
+  );
+  for (const row of ['新输入', '缓存读取', '输出']) {
+    assert.ok(tipEl.innerHTML.includes(row), `model tooltip breakdown includes ${row}`);
+  }
+  dispatchDocEvent(env, 'mouseout', { target: modelRow, relatedTarget: null });
+  assert.equal(tipEl.hidden, true);
+});
+
+test('cursor-tip positioning mirrors upstream on GPT/OPC single-platform views and flips cleanly on enhanced 三端总览', async () => {
+  const { html, js } = readUi();
+  const env = makeFakeHubEnv({
+    html,
+    pricingPayload: samplePricingPayload(),
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+  });
+  env.context.window.innerWidth = 600;
+  env.context.window.innerHeight = 400;
+  vm.runInNewContext(js, env.context);
+  await waitMs(40);
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(40);
+
+  const tipEl = env.elementsById.get('qh-cursor-tip');
+  tipEl.offsetWidth = 240;
+  tipEl.offsetHeight = 80;
+  const dot = env.context.document.createElement('span');
+  dot.dataset.tipKind = 'metric';
+  dot.dataset.metric = 'weighted';
+  const hoverAt = (x, y) => dispatchDocEvent(env, 'mouseover', { target: dot, clientX: x, clientY: y });
+
+  // Enhanced (三端总览): flips left near right edge so width is never crushed.
+  hoverAt(500, 200);
+  assert.equal(tipEl.style.left, '248px');
+  assert.equal(tipEl.style.top, '214px');
+  hoverAt(100, 100);
+  assert.equal(tipEl.style.left, '112px');
+  assert.equal(tipEl.style.top, '114px');
+  hoverAt(580, 380);
+  assert.equal(tipEl.style.left, '328px');
+  assert.equal(tipEl.style.top, '288px');
+
+  // Single-platform GPT: exact upstream formula (clamped to right edge, centered above cursor).
+  clickDataset(env, 'qh-subtabs-tokens', { subtab: 'gpt' });
+  await waitMs(30);
+  hoverAt(500, 200);
+  assert.equal(tipEl.style.left, '352px');
+  assert.equal(tipEl.style.top, '108px');
+  hoverAt(500, 30);
+  assert.equal(tipEl.style.top, '44px');
+
+  // Single-platform OPC also uses the upstream peer formula.
+  clickDataset(env, 'qh-subtabs-tokens', { subtab: 'opc' });
+  await waitMs(30);
+  hoverAt(50, 200);
+  assert.equal(tipEl.style.left, '62px');
+  assert.equal(tipEl.style.top, '108px');
 });

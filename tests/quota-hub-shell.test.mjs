@@ -692,3 +692,107 @@ test('Quota Hub subtab and inline brand icons use optically balanced tightened v
   assert.equal(/qh-subtab-icon qh-logo-(?:agy|gpt)"[^>]*><svg[^>]*viewBox="0 0 40 40"/.test(html), false);
   assert.equal(/qh-subtab-icon qh-logo-opc"[^>]*><svg[^>]*viewBox="0 0 24 24"/.test(html), false);
 });
+
+test('Quota Hub markup has zero native title attributes, shared #qh-cursor-tip, and 1:1 token analytics layout', () => {
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'sidecar', 'ui', 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(REPO_ROOT, 'sidecar', 'ui', 'hub.css'), 'utf8');
+  const js = fs.readFileSync(path.join(REPO_ROOT, 'sidecar', 'ui', 'hub.js'), 'utf8');
+
+  // Native title tooltips are forbidden everywhere except the document <title>.
+  assert.match(html, /<title>额度中枢<\/title>/);
+  assert.equal(/\stitle\s*=/.test(html), false, 'index.html must not contain native title="..." attributes');
+  assert.equal(/\stitle\s*=\s*["'`]/.test(js), false, 'hub.js templates must not emit native title="..." attributes');
+
+  // Shared cursor tooltip lives right before /hub.js and legacy day-detail/sub-toolbar markers are gone.
+  const tipDiv = '<div id="qh-cursor-tip" class="qh-cursor-tip" role="tooltip" hidden></div>';
+  const tipIdx = html.indexOf(tipDiv);
+  const scriptIdx = html.indexOf('<script src="/hub.js"></script>');
+  assert.ok(tipIdx > 0, 'index.html must declare #qh-cursor-tip');
+  assert.ok(scriptIdx > tipIdx, '#qh-cursor-tip should sit before the hub.js script');
+  assert.equal(html.slice(tipIdx + tipDiv.length, scriptIdx).trim(), '', '#qh-cursor-tip is the last element before /hub.js');
+  assert.equal(html.includes('qh-ta-cursor-tip'), false);
+  assert.equal(html.includes('ta-sub-toolbar'), false);
+  assert.equal(html.includes('qh-ta-day-detail'), false);
+
+  // Active filters sit inside .ta-topbar right after .ta-controls-row; breakdown card has no filters or hint node.
+  const topbarStart = html.indexOf('class="ta-topbar"');
+  const trendStart = html.indexOf('class="qh-card ta-trend-card"');
+  const controlsIdx = html.indexOf('class="ta-controls-row"');
+  const filtersIdx = html.indexOf('id="qh-ta-active-filters"');
+  assert.ok(topbarStart > 0 && topbarStart < controlsIdx && controlsIdx < filtersIdx && filtersIdx < trendStart);
+  const breakdownChunk = html.slice(html.indexOf('class="qh-card ta-breakdown-card"'));
+  assert.equal(breakdownChunk.includes('qh-ta-active-filters'), false);
+  assert.equal(breakdownChunk.includes('qh-ta-filter-hint'), false);
+
+  // Shared cursor-tip design tokens match third-party chuanban-token-analytics 1:1.
+  const tipBlock = (css.match(/\.qh-cursor-tip\s*\{[^}]*\}/) || [''])[0];
+  assert.ok(tipBlock, 'hub.css must define .qh-cursor-tip');
+  for (const decl of [
+    'position: fixed',
+    'z-index: 9999',
+    'pointer-events: none',
+    'max-width: 280px',
+    'padding: 8px 10px',
+    'border-radius: 8px',
+    'background: var(--qh-card)',
+    'color: var(--qh-fg)',
+    'border: 1px solid var(--qh-border)',
+    'box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16)',
+    'font-size: 11.5px',
+    'line-height: 1.45',
+    'white-space: normal',
+  ]) {
+    assert.ok(tipBlock.includes(decl), `.qh-cursor-tip missing ${decl}`);
+  }
+
+  for (const [sel, decl] of [
+    ['.qh-tt-title', 'font-weight: 600'],
+    ['.qh-tt-formula', 'color: var(--qh-primary)'],
+    ['.qh-tt-desc', 'color: var(--qh-muted)'],
+    ['.qh-tt-row', 'justify-content: space-between'],
+  ]) {
+    const block = (css.match(new RegExp(`\\${sel}\\s*\\{[^}]*\\}`)) || [''])[0];
+    assert.ok(block, `hub.css missing ${sel}`);
+    assert.ok(block.includes(decl), `${sel} missing ${decl}`);
+  }
+  const rowStrong = (css.match(/\.qh-tt-row\s+strong\s*\{[^}]*\}/) || [''])[0];
+  assert.ok(rowStrong.includes('color: var(--qh-fg)') && rowStrong.includes('font-weight: 600'));
+
+  // .diag-badge-tip::after adopts the same unified theme tokens.
+  const badgeBlock = (css.match(/\.diag-badge-tip::after\s*\{[^}]*\}/) || [''])[0];
+  assert.ok(badgeBlock, 'hub.css must style .diag-badge-tip::after');
+  for (const decl of [
+    'content: attr(data-tip)',
+    'padding: 8px 10px',
+    'border-radius: 8px',
+    'background: var(--qh-card)',
+    'color: var(--qh-fg)',
+    'border: 1px solid var(--qh-border)',
+    'box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16)',
+    'font-size: 11.5px',
+    'line-height: 1.45',
+    'white-space: normal',
+  ]) {
+    assert.ok(badgeBlock.includes(decl), `.diag-badge-tip::after missing ${decl}`);
+  }
+
+  // KPI help dot matches third-party .kpi-help-dot geometry.
+  const helpBlock = (css.match(/\.ta-kpi-help-dot\s*\{[^}]*\}/) || [''])[0];
+  assert.ok(helpBlock, 'hub.css must define .ta-kpi-help-dot');
+  for (const decl of [
+    'width: 14px',
+    'height: 14px',
+    'border-radius: 999px',
+    'font-size: 10px',
+    'border: 1px solid var(--ta-border)',
+    'color: var(--ta-muted-fg)',
+    'cursor: help',
+  ]) {
+    assert.ok(helpBlock.includes(decl), `.ta-kpi-help-dot missing ${decl}`);
+  }
+
+  // Shared tooltip hooks exist in hub.js instead of native title attributes.
+  assert.ok(js.includes("getElementById('qh-cursor-tip')"), 'hub.js must bind the shared #qh-cursor-tip');
+  assert.ok(js.includes('data-tip-kind="ta-model"'), 'model rows expose tooltip hook');
+  assert.ok(js.includes('data-tip-kind="diag-cost"'), 'diag cost cells expose tooltip hook');
+});

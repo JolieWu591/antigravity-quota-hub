@@ -73,10 +73,10 @@
                 <button type="button" class="diag-seg-btn active" data-diag-cur="USD" aria-pressed="true">$ USD</button>
                 <button type="button" class="diag-seg-btn" data-diag-cur="CNY" aria-pressed="false">¥ CNY</button>
               </div>
-              <span id="qh-diag-fx-pill" class="diag-fx-pill diag-num" title="当前参考汇率">$1 ≈ ¥7.25</span>
+              <span id="qh-diag-fx-pill" class="diag-fx-pill diag-num" aria-label="当前参考汇率" data-qh-tip="当前参考汇率（优先同步实时汇率，离线时回退缓存或默认参考值）">$1 ≈ ¥7.25</span>
               <span id="qh-diag-ds-pill" class="qh-ds-pill diag-badge-tip qh-ds-tip" role="status" tabindex="0" data-tip="DeepSeek 分时计价状态" aria-label="DeepSeek 分时计价状态">DeepSeek …</span>
-              <button type="button" id="qh-diag-pricing-btn" class="diag-btn qh-pricing-open-btn" title="查看官方 API 模型单价目录">模型单价</button>
-              <button type="button" id="qh-diag-refresh" class="diag-icon-btn" aria-label="刷新" title="刷新实时额度与请求明细（Shift+点击强制重扫）">
+              <button type="button" id="qh-diag-pricing-btn" class="diag-btn qh-pricing-open-btn" aria-label="查看官方 API 模型单价目录">模型单价</button>
+              <button type="button" id="qh-diag-refresh" class="diag-icon-btn" aria-label="刷新实时额度与请求明细（Shift+点击强制重扫）" data-qh-tip="刷新（Shift+点击强制重扫）">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M21 12a9 9 0 1 1-2.64-6.36" />
                   <polyline points="21 3 21 9 15 9" />
@@ -103,8 +103,8 @@
                   <button type="button" class="diag-seg-btn" data-drange="30d" aria-pressed="false">30天</button>
                   <button type="button" class="diag-seg-btn" data-drange="all" aria-pressed="false">全部</button>
                 </div>
-                <button type="button" id="qh-diag-copy-report" class="diag-btn diag-copy-btn" title="复制脱敏 Markdown 诊断摘要">复制报告</button>
-                <button type="button" id="qh-diag-copy-json" class="diag-btn diag-copy-btn" title="复制脱敏 JSON 诊断摘要">JSON</button>
+                <button type="button" id="qh-diag-copy-report" class="diag-btn diag-copy-btn" aria-label="复制脱敏 Markdown 诊断摘要">复制报告</button>
+                <button type="button" id="qh-diag-copy-json" class="diag-btn diag-copy-btn" aria-label="复制脱敏 JSON 诊断摘要">JSON</button>
               </div>
             </div>
 
@@ -120,7 +120,7 @@
                 </div>
                 <div class="diag-search-box">
                   <input id="qh-diag-search" class="diag-input" type="text" aria-label="搜索请求明细" placeholder="搜索会话标题、项目、模型或 reqId…" />
-                  <button type="button" id="qh-diag-search-clear" class="diag-search-clear" aria-label="清空搜索" title="清空搜索" hidden>×</button>
+                  <button type="button" id="qh-diag-search-clear" class="diag-search-clear" aria-label="清空搜索" hidden>×</button>
                 </div>
                 <select id="qh-diag-platform-sel" class="diag-select" aria-label="按来源筛选" hidden></select>
                 <select id="qh-diag-project-sel" class="diag-select" aria-label="按项目筛选"></select>
@@ -165,7 +165,7 @@
             </div>
             <div class="qh-embed-actions">
               <button type="button" class="qh-embed-btn" data-embed-action="reload" data-embed-target="diag">刷新</button>
-              <button type="button" class="qh-embed-btn" data-embed-action="shell" data-embed-target="diag" title="当 Webview 限制嵌套 iframe 时使用同页模式打开">同页模式</button>
+              <button type="button" class="qh-embed-btn" data-embed-action="shell" data-embed-target="diag" aria-label="同页模式" data-qh-tip="当 Webview 限制嵌套 iframe 时使用同页模式打开">同页模式</button>
             </div>
           </div>
           <div class="qh-embed-state" data-embed-state="diag"></div>
@@ -190,10 +190,10 @@
                   <button type="button" class="diag-seg-btn active" data-ta-cur="USD" aria-pressed="true">$ USD</button>
                   <button type="button" class="diag-seg-btn" data-ta-cur="CNY" aria-pressed="false">¥ CNY</button>
                 </div>
-                <span id="qh-ta-fx-pill" class="diag-fx-pill diag-num" title="当前参考汇率">$1 ≈ ¥7.25</span>
+                <span id="qh-ta-fx-pill" class="diag-fx-pill diag-num" aria-label="当前参考汇率" data-qh-tip="当前参考汇率（优先同步实时汇率，离线时回退缓存或默认参考值）">$1 ≈ ¥7.25</span>
                 <span id="qh-ta-ds-pill" class="qh-ds-pill diag-badge-tip qh-ds-tip" role="status" tabindex="0" data-tip="DeepSeek 分时计价状态" aria-label="DeepSeek 分时计价状态">DeepSeek …</span>
-                <button type="button" id="qh-ta-pricing-btn" class="diag-btn qh-pricing-open-btn" title="查看官方 API 模型单价目录">模型单价</button>
-                <button type="button" id="qh-ta-refresh" class="diag-icon-btn" aria-label="刷新统计" title="刷新统计数据（Shift+点击强制重算）">
+                <button type="button" id="qh-ta-pricing-btn" class="diag-btn qh-pricing-open-btn" aria-label="查看官方 API 模型单价目录">模型单价</button>
+                <button type="button" id="qh-ta-refresh" class="diag-icon-btn" aria-label="刷新统计数据（Shift+点击强制重算）" data-qh-tip="刷新（Shift+点击强制重算）">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M21 12a9 9 0 1 1-2.64-6.36" />
                     <polyline points="21 3 21 9 15 9" />
@@ -224,6 +224,8 @@
                 <button type="button" class="ta-seg-btn" data-tatier="opc-zen">OpenCode Zen</button>
               </div>
             </div>
+
+            <div id="qh-ta-active-filters" class="ta-filters-bar" hidden></div>
           </div>
 
           <div id="qh-ta-error" class="qh-rm-error-banner" role="alert" hidden></div>
@@ -267,7 +269,6 @@
                   <span>多</span>
                 </div>
               </div>
-              <div id="qh-ta-day-detail" class="qh-tok-hm-detail qh-num">悬停或点击方格查看当日构成</div>
             </div>
 
             <div id="qh-ta-bars-wrap" class="ta-bars-wrap" hidden>
@@ -289,10 +290,6 @@
                 <span class="ta-legend-item"><i class="ta-swatch sw-out"></i><span>输出(含思考)</span></span>
               </div>
             </div>
-            <div class="ta-sub-toolbar">
-              <span id="qh-ta-filter-hint" class="ta-col-hint">点击行可联动筛选</span>
-              <div id="qh-ta-active-filters" class="ta-filters-bar" hidden></div>
-            </div>
             <div id="qh-ta-tab-toolbar" class="ta-tab-toolbar" hidden></div>
             <div id="qh-ta-tab-panel" class="ta-tab-panel"></div>
           </section>
@@ -307,7 +304,7 @@
             </div>
             <div class="qh-embed-actions">
               <button type="button" class="qh-embed-btn" data-embed-action="reload" data-embed-target="token">刷新</button>
-              <button type="button" class="qh-embed-btn" data-embed-action="shell" data-embed-target="token" title="当 Webview 限制嵌套 iframe 时使用同页模式打开">同页模式</button>
+              <button type="button" class="qh-embed-btn" data-embed-action="shell" data-embed-target="token" aria-label="同页模式" data-qh-tip="当 Webview 限制嵌套 iframe 时使用同页模式打开">同页模式</button>
             </div>
           </div>
           <div class="qh-embed-state" data-embed-state="token"></div>
@@ -491,9 +488,9 @@
             <button type="button" class="diag-seg-btn active" data-pricing-cur="USD" aria-pressed="true">$ USD</button>
             <button type="button" class="diag-seg-btn" data-pricing-cur="CNY" aria-pressed="false">¥ CNY</button>
           </div>
-          <span id="qh-pricing-fx-pill" class="diag-fx-pill diag-num" title="当前参考汇率">$1 ≈ ¥7.25</span>
-          <button type="button" id="qh-pricing-refresh" class="diag-btn" title="强制刷新 models.dev 目录与节假日表">刷新目录</button>
-          <button type="button" id="qh-pricing-close" class="diag-icon-btn" aria-label="关闭模型单价" title="关闭（Esc）">×</button>
+          <span id="qh-pricing-fx-pill" class="diag-fx-pill diag-num" aria-label="当前参考汇率" data-qh-tip="当前参考汇率（优先同步实时汇率，离线时回退缓存或默认参考值）">$1 ≈ ¥7.25</span>
+          <button type="button" id="qh-pricing-refresh" class="diag-btn" aria-label="强制刷新 models.dev 目录与节假日表" data-qh-tip="强制刷新 models.dev 目录与节假日表">刷新目录</button>
+          <button type="button" id="qh-pricing-close" class="diag-icon-btn" aria-label="关闭（Esc）">×</button>
         </div>
       </div>
 
@@ -507,7 +504,7 @@
         </div>
         <div class="diag-search-box qh-pricing-search-box">
           <input id="qh-pricing-search" class="diag-input" type="text" aria-label="搜索模型单价" placeholder="搜索模型名称、ID 或供应商…" autocomplete="off" />
-          <button type="button" id="qh-pricing-search-clear" class="diag-search-clear" aria-label="清空搜索" title="清空搜索" hidden>×</button>
+          <button type="button" id="qh-pricing-search-clear" class="diag-search-clear" aria-label="清空搜索" hidden>×</button>
         </div>
       </div>
 
@@ -539,7 +536,7 @@
       <div id="qh-pricing-foot" class="qh-pricing-foot"></div>
     </aside>
 
-    <div id="qh-ta-cursor-tip" class="ta-cursor-tip" hidden role="tooltip"></div>
+    <div id="qh-cursor-tip" class="qh-cursor-tip" role="tooltip" hidden></div>
     <script src="/hub.js"></script>
   </body>
 </html>

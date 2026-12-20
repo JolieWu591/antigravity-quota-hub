@@ -1247,15 +1247,15 @@
           let pricePills = '';
           if (it.pricingPeriod === 'off_peak') {
             const tip = [reasonText, it.holidayName].filter(Boolean).join(' · ') || 'DeepSeek 闲时时段 5 折';
-            pricePills += `<span class="diag-price-pill diag-price-pill--offpeak" title="${escapeHtml(`闲时 5 折 · ${tip}`)}">闲时 5 折</span>`;
+            pricePills += `<span class="diag-price-pill diag-price-pill--offpeak" tabindex="0" data-qh-tip="${escapeHtml(`闲时 5 折 · ${tip}`)}">闲时 5 折</span>`;
           } else if (it.pricingPeriod === 'peak') {
-            pricePills += `<span class="diag-price-pill diag-price-pill--peak" title="${escapeHtml(reasonText || 'DeepSeek 忙时时段')}">忙时</span>`;
+            pricePills += `<span class="diag-price-pill diag-price-pill--peak" tabindex="0" data-qh-tip="${escapeHtml(reasonText || 'DeepSeek 忙时时段')}">忙时</span>`;
           }
           if (it.longContextApplied === true) {
             const lcLabel = it.longContextThreshold
               ? fmtLongContextThresholdK(it.longContextThreshold)
               : '>272k';
-            pricePills += `<span class="diag-price-pill diag-price-pill--long" title="${escapeHtml(`本次请求触发长上下文阶梯价（${lcLabel}）`)}">${lcLabel}</span>`;
+            pricePills += `<span class="diag-price-pill diag-price-pill--long" tabindex="0" data-qh-tip="${escapeHtml(`本次请求触发长上下文阶梯价（${lcLabel}）`)}">${lcLabel}</span>`;
           }
           const costTitle = [rateLine, reasonText ? `时段：${reasonText}` : '', it.holidayName ? `节假日：${it.holidayName}` : '']
             .filter(Boolean)
@@ -1295,7 +1295,7 @@
             `  </td>` +
             `  <td class="qh-num diag-td-num">${escapeHtml(`${fmtCompact(it.inTok)} / ${fmtCompact(it.cacheRead)} / ${fmtCompact(it.outTok)}`)}</td>` +
             `  <td class="qh-num diag-td-num"><div>${escapeHtml(deltaStr)}</div>${dropSub}</td>` +
-            `  <td class="qh-num diag-td-num diag-td-cost"><div class="diag-cost-main"><strong title="${escapeHtml(costTitle)}">${escapeHtml(diagFmtCost(it.costUsd, { mode: 'exact' }))}</strong></div></td>` +
+            `  <td class="qh-num diag-td-num diag-td-cost"><div class="diag-cost-main" tabindex="0" data-tip-kind="diag-cost" data-tip-payload="${escapeHtml(costTitle)}"><strong>${escapeHtml(diagFmtCost(it.costUsd, { mode: 'exact' }))}</strong></div></td>` +
             `</tr>` +
             detailHtml
           );
@@ -1347,6 +1347,7 @@
     renderDiagKpiZone(data?.summary || null);
     renderDiagFacets(data?.facets || null);
     renderDiagTableAndFoot(data);
+    if (cursorTipState.activeEl && cursorTipState.activeEl.isConnected === false) hideCursorTip();
   }
 
   async function loadDiag({ force = false } = {}) {
@@ -1456,7 +1457,6 @@
     projectSort: 'metric',
     convSort: 'metric',
     expandedConvs: new Set(),
-    hoveredDayDate: '',
     loading: false,
     error: '',
     dataByScope: { all: null, gpt: null, opc: null },
@@ -1498,7 +1498,6 @@
     taState.projectSort = 'metric';
     taState.convSort = 'metric';
     taState.expandedConvs = new Set();
-    taState.hoveredDayDate = '';
     for (const id of ['qh-ta-search', 'qh-ta-search-input']) {
       const inp = document.getElementById(id);
       if (inp) inp.value = '';
@@ -1582,10 +1581,7 @@
 
   function taRenderActiveFilters() {
     const bar = document.getElementById('qh-ta-active-filters');
-    const hint = document.getElementById('qh-ta-filter-hint');
     if (!bar) return;
-    const supportsRowFilter = taState.tab === 'models' || taState.tab === 'projects';
-    if (hint) hint.hidden = !supportsRowFilter;
     const chips = [];
     const sortedDates = [...taState.dates].sort();
     if (sortedDates.length > 0) {
@@ -1630,7 +1626,7 @@
 
     grid.innerHTML = `
       <div class="ta-kpi-card">
-        <div class="ta-kpi-label"><span>${escapeHtml(METRIC_META[taState.metric].kpiTitle)}</span></div>
+        <div class="ta-kpi-label"><span>${escapeHtml(METRIC_META[taState.metric].kpiTitle)}</span><span class="ta-kpi-help-dot" tabindex="0" data-tip-kind="metric" data-metric="${taState.metric}" aria-label="口径说明">?</span></div>
         <div class="ta-kpi-main-row">
           <div class="ta-kpi-value qh-num"><span>${escapeHtml(primaryStr)}</span>${taState.metric === 'calls' ? '<span class="ta-kpi-unit">次</span>' : ''}</div>
           <div class="ta-kpi-cost-pill"><span class="ta-kpi-cost-lbl">API 参考价</span><span class="qh-num">≈ ${escapeHtml(fmtMoney(kpi.costUsd))}</span></div>
@@ -1638,7 +1634,7 @@
         <div class="ta-kpi-meta qh-num">新入 <strong>${fmtTok(kpi.inputTokens)}</strong> · 缓读 <strong>${fmtTok(kpi.cacheReadTokens)}</strong> · 输出 <strong>${fmtTok(kpi.outputTokens)}</strong></div>
       </div>
       <div class="ta-kpi-card">
-        <div class="ta-kpi-label"><span>平均缓存命中率</span></div>
+        <div class="ta-kpi-label"><span>平均缓存命中率</span><span class="ta-kpi-help-dot" tabindex="0" data-tip-kind="cache-hit" aria-label="缓存命中率说明">?</span></div>
         <div class="ta-kpi-value qh-num" data-tone="${rateTone}">${totalInput > 0 ? fmtPct(rate) : '--'}</div>
         <div class="ta-kpi-meta qh-num">总输入 <strong>${fmtTok(totalInput)}</strong> · 思考 <strong>${fmtTok(kpi.thinkingTokens)}</strong></div>
       </div>
@@ -1727,7 +1723,7 @@
               ]
                 .filter(Boolean)
                 .join(' ');
-              return `<i class="${cls}" data-hm-date="${d.date}" title="${escapeHtml(`${d.date} · ${taFmtMetric(d.metricVal)} · ${d.calls} 次`)}" aria-pressed="${isSel}"></i>`;
+              return `<i class="${cls}" tabindex="0" data-hm-date="${d.date}" aria-pressed="${isSel}"></i>`;
             })
             .join('') +
           `</div>`,
@@ -1750,7 +1746,7 @@
             .filter(Boolean)
             .join(' ');
           return (
-            `<div class="${cls}" data-hm-date="${d.date}" title="${escapeHtml(`${d.date} · ${taFmtMetric(d.metricVal)} · ${d.calls} 次`)}">` +
+            `<div class="${cls}" tabindex="0" data-hm-date="${d.date}">` +
             `  <div class="ta-day-bar-track"><div class="ta-day-bar-fill" style="height:${pct}%"></div></div>` +
             `  <span class="ta-day-bar-lbl qh-num">${String(d.dayOfMonth || d.date.slice(8)).padStart(2, '0')}</span>` +
             `</div>`
@@ -1758,23 +1754,6 @@
         })
         .join('');
     }
-  }
-
-  function taRenderDayDetail() {
-    const detailEl = document.getElementById('qh-ta-day-detail');
-    if (!detailEl) return;
-    const dk = taState.hoveredDayDate;
-    if (!dk) {
-      detailEl.textContent = '悬停或点击方格查看当日构成';
-      return;
-    }
-    const view = taState.dataByScope[taActiveScope()]?.view;
-    const day = (view?.daily || []).find((d) => d.date === dk);
-    if (!day) {
-      detailEl.textContent = '悬停或点击方格查看当日构成';
-      return;
-    }
-    detailEl.textContent = `${day.date} · ${taFmtMetric(taMetricVal(day))} · 调用 ${day.calls || 0} 次 · ≈${fmtMoney(day.costUsd)}${day.topProject ? ` · ${day.topProject}` : ''}`;
   }
 
   function taRowOutput(row) {
@@ -1818,7 +1797,8 @@
         `<div class="ta-segmented compact" role="group">` +
         `  <button type="button" class="ta-seg-btn${taState.modelGroup === 'models' ? ' active' : ''}" data-mgroup="models">按模型</button>` +
         `  <button type="button" class="ta-seg-btn${taState.modelGroup === 'pools' ? ' active' : ''}" data-mgroup="pools">按配额池</button>` +
-        `</div>`;
+        `</div>` +
+        `<span id="qh-ta-filter-hint" class="ta-col-hint">点击行可联动筛选 · 悬停查看单价与构成</span>`;
 
       const pools = [...(view.pools || [])].sort((a, b) => taMetricVal(b) - taMetricVal(a));
       const poolsHtml = pools.length
@@ -1850,16 +1830,25 @@
             const val = taMetricVal(r);
             const hit = taCacheRate(r);
             const isSel = isPool ? taState.pool === r.pool : taState.model === r.model;
-            const poolBadge = !isPool && r.pool ? `<span class="ta-pool-tag">${escapeHtml(formalizePlatformPoolTitle(r.pool))}</span>` : '';
-            const rateTag = !isPool && r.rateSummary ? buildRateSummaryTag(r.rateSummary) : '';
-            const rateTagHtml = rateTag
-              ? `<span class="ta-rate-tag qh-num" title="官方 API 单价（每百万 Token，随币种切换）">${rateTag}</span>`
+            const rawPoolTag = !isPool
+              ? r.pool
+                ? formalizePlatformPoolTitle(r.pool)
+                : r.label
+                  ? formalizePlatformPoolTitle(r.label)
+                  : r.tier
+                    ? platformDisplayName(r.tier)
+                    : r.platform
+                      ? platformDisplayName(r.platform)
+                      : ''
               : '';
-            const attr = isPool ? `data-filter-pool="${escapeHtml(r.pool)}"` : `data-filter-model="${escapeHtml(r.model)}"`;
+            const poolBadge = rawPoolTag ? `<span class="ta-pool-tag">${escapeHtml(rawPoolTag)}</span>` : '';
+            const attr = isPool
+              ? `data-filter-pool="${escapeHtml(r.pool)}" data-tip-kind="ta-pool"`
+              : `data-filter-model="${escapeHtml(r.model)}" data-model-platform="${escapeHtml(r.platform || '')}" data-model-tier="${escapeHtml(r.tier || '')}" data-tip-kind="ta-model"`;
             return (
-              `<div class="ta-bar-item clickable${isSel ? ' selected' : ''}" ${attr}>` +
+              `<div class="ta-bar-item clickable${isSel ? ' selected' : ''}" tabindex="0" ${attr}>` +
               `  <div class="ta-bar-head">` +
-              `    <div class="ta-bar-name-wrap"><span class="ta-bar-name">${escapeHtml(name)}</span>${poolBadge}${rateTagHtml}</div>` +
+              `    <div class="ta-bar-name-wrap"><span class="ta-bar-name">${escapeHtml(name)}</span>${poolBadge}</div>` +
               `    <div class="ta-bar-stats qh-num"><strong>${escapeHtml(taFmtMetric(val))}</strong><span class="ta-cost-val">≈${escapeHtml(fmtMoney(r.costUsd))}</span><span>${fmtPct(val / sumVal)}</span></div>` +
               `  </div>` +
               taRenderStackedBar(r, maxVal) +
@@ -1913,7 +1902,8 @@
       tb.dataset.mode = modeKey;
       tb.innerHTML =
         `<div class="ta-search-box"><input id="qh-ta-search-input" class="ta-search-input" type="text" value="${escapeHtml(taState.searchQuery)}" placeholder="${isProj ? '搜索项目名…' : '搜索会话标题、项目或模型…'}" autocomplete="off" /><button type="button" id="qh-ta-search-clear" class="ta-search-clear"${taState.searchQuery ? '' : ' hidden'}>×</button></div>` +
-        `<select id="qh-ta-sort-select" class="diag-select">${sortOpts.map(([v, l]) => `<option value="${v}"${curSort === v ? ' selected' : ''}>${escapeHtml(l)}</option>`).join('')}</select>`;
+        `<select id="qh-ta-sort-select" class="diag-select">${sortOpts.map(([v, l]) => `<option value="${v}"${curSort === v ? ' selected' : ''}>${escapeHtml(l)}</option>`).join('')}</select>` +
+        (isProj ? `<span id="qh-ta-filter-hint" class="ta-col-hint">点击行可联动筛选 · 悬停查看单价与构成</span>` : '');
     } else {
       const inp = document.getElementById('qh-ta-search-input');
       if (inp && inp !== document.activeElement && inp.value !== taState.searchQuery) {
@@ -1951,7 +1941,7 @@
             const hit = taCacheRate(p);
             const isSel = taState.project === key;
             return (
-              `<div class="ta-bar-item clickable${isSel ? ' selected' : ''}" data-filter-project="${escapeHtml(key)}" data-project-name="${escapeHtml(name)}">` +
+              `<div class="ta-bar-item clickable${isSel ? ' selected' : ''}" tabindex="0" data-filter-project="${escapeHtml(key)}" data-project-name="${escapeHtml(name)}" data-tip-kind="ta-project">` +
               `  <div class="ta-bar-head"><span class="ta-bar-name">${escapeHtml(name)}</span><div class="ta-bar-stats qh-num"><strong>${escapeHtml(taFmtMetric(val))}</strong><span class="ta-cost-val">≈${escapeHtml(fmtMoney(p.costUsd))}</span><span>${fmtPct(val / sumVal)}</span></div></div>` +
               taRenderStackedBar(p, maxVal) +
               `  <div class="ta-bar-sub qh-num"><span>${p.conversations || 0} 会话 · ${p.calls || 0} 次调用 · 命中 ${hit !== null ? fmtPct(hit) : '--'}</span></div>` +
@@ -2011,7 +2001,7 @@
             `<div class="ta-bar-item">` +
             `  <div class="ta-bar-head">` +
             `    <div class="ta-bar-name-wrap">` +
-            `      <span class="ta-bar-name" title="${escapeHtml(c.title)}">${escapeHtml(c.title)}</span>` +
+            `      <span class="ta-bar-name" tabindex="0" data-qh-tip="${escapeHtml(c.title)}">${escapeHtml(c.title)}</span>` +
             (c.pool ? `<span class="ta-pool-tag">${escapeHtml(formalizePlatformPoolTitle(c.pool))}</span>` : '') +
             (subs.length > 0 ? `<button type="button" class="ta-sub-toggle qh-num" data-toggle-conv="${escapeHtml(c.id)}">${expanded ? '收起' : `+${subs.length} 子Agent`}</button>` : '') +
             `    </div>` +
@@ -2057,8 +2047,8 @@
 
     taRenderKpis(view?.kpi || null);
     taRenderDailyTrend(view);
-    taRenderDayDetail();
     taRenderBreakdown(view);
+    if (cursorTipState.activeEl && cursorTipState.activeEl.isConnected === false) hideCursorTip();
   }
 
   async function loadTokens({ force = false } = {}) {
@@ -3077,6 +3067,8 @@
   function syncDeepSeekPills() {
     const status = pricingState.data?.deepseekStatus || null;
     const tip = dsTooltip(status);
+    const diagHidden = diagActiveScope() === 'gpt';
+    const taHidden = taActiveScope() === 'gpt';
     for (const id of ['qh-diag-ds-pill', 'qh-ta-ds-pill']) {
       const el = document.getElementById(id);
       if (!el) continue;
@@ -3093,6 +3085,7 @@
       }
       el.textContent = text;
       el.className = cls;
+      el.hidden = id === 'qh-diag-ds-pill' ? diagHidden : taHidden;
       el.removeAttribute?.('title');
       el.setAttribute('data-tip', tip);
       el.setAttribute('aria-label', tip);
@@ -3423,8 +3416,19 @@
       ? `已同步 ${fmtGmt8DateTime(data.holidaySyncedAt)}`
       : '内置基线';
     const ds = data.deepseekStatus && typeof data.deepseekStatus === 'object' ? data.deepseekStatus : null;
+    const hasSearch = String(pricingState.search || '').trim().length > 0;
+    let hideDsBanner = false;
+    if (!hasSearch) {
+      if (pricingState.tab === 'subscriptions') {
+        const plat = String(pricingState.subscriptionPlatform || '').toUpperCase();
+        if (plat === 'AGY' || plat === 'GPT') hideDsBanner = true;
+      } else if (pricingState.tab === 'all') {
+        const prov = String(pricingState.provider || '').toLowerCase();
+        if (prov && prov !== 'deepseek') hideDsBanner = true;
+      }
+    }
     let dsBanner = '';
-    if (ds) {
+    if (ds && !hideDsBanner) {
       const reason = dsReasonLabel(ds.reason, ds.holidayName) || '--';
       const dsOff = dsIsOffPeak(ds);
       dsBanner =
@@ -3459,7 +3463,7 @@
     return (
       `<button type="button" class="qh-pricing-star-btn${favorite ? ' is-fav' : ''}" ` +
       `data-pricing-fav-toggle="${escapeHtml(favoriteKey)}" data-fav-id="${escapeHtml(favoriteKey)}" aria-pressed="${favorite ? 'true' : 'false'}" ` +
-      `title="${favorite ? '取消常用模型' : '加入常用模型'}">${favorite ? '★' : '☆'}</button>`
+      `aria-label="${favorite ? '取消常用模型' : '加入常用模型'}" data-qh-tip="${favorite ? '取消常用模型' : '加入常用模型'}">${favorite ? '★' : '☆'}</button>`
     );
   }
 
@@ -3927,6 +3931,7 @@
   }
 
   function closePricingDrawer({ restoreFocus = true } = {}) {
+    hideCursorTip();
     pricingState.open = false;
     pricingState.tab = 'favorites';
     resetPricingDrilldown();
@@ -3966,6 +3971,7 @@
   }
 
   function renderNav({ resetEmbed = false } = {}) {
+    hideCursorTip();
     if (primaryTabsEl) {
       for (const btn of primaryTabsEl.querySelectorAll('[data-tab]')) {
         const active = btn.dataset.tab === navState.primaryTab;
@@ -4508,15 +4514,6 @@
     }
   });
 
-  document.getElementById('qh-ta-heatmap-wrap')?.addEventListener('mouseover', (e) => {
-    const cell = e.target?.closest?.('[data-hm-date]');
-    if (!cell) return;
-    const dk = cell.dataset.hmDate;
-    if (!dk) return;
-    taState.hoveredDayDate = dk;
-    taRenderDayDetail();
-  });
-
   document.getElementById('qh-ta-tab-toolbar')?.addEventListener('input', (e) => {
     if (e.target?.id === 'qh-ta-search-input') {
       taState.searchQuery = e.target.value || '';
@@ -4697,6 +4694,337 @@
   });
 
   /* ------------------------------------------------------------------ */
+  /* Unified cursor tooltip (#qh-cursor-tip)                             */
+  /* ------------------------------------------------------------------ */
+
+  const cursorTipState = { activeEl: null };
+
+  const TA_METRIC_TIPS = {
+    weighted: {
+      formula: '新输入 × 1 + 缓存读取 × 0.1 + 输出(含思考) × 6',
+      desc: '综合折算缓存省钱（0.1 倍）与生成昂贵（6 倍），最贴近真实额度压力。',
+    },
+    total: {
+      formula: '总 Token = 新输入 + 缓存读取 + 缓存写入 + 输出',
+      desc: '包含全部输入与输出 Token，不做折扣。',
+    },
+    billable: {
+      formula: '净增消耗 = 总 Token − 缓存读取 − 缓存写入',
+      desc: '剔除缓存读取与缓存写入，只统计真正新增的输入与计费输出。',
+    },
+    calls: {
+      formula: '调用次数 = 统计窗口内全部模型请求次数',
+      desc: '按请求条数计数，不受单次 Token 数量影响。',
+    },
+  };
+
+  function qhTipShell(opts = {}) {
+    const titleText = opts.title ? String(opts.title) : '';
+    const formulaText = opts.formula ? String(opts.formula) : '';
+    const descText = opts.desc ? String(opts.desc) : '';
+    const rows = Array.isArray(opts.rows) ? opts.rows : [];
+    return (
+      (titleText ? `<div class="qh-tt-title">${escapeHtml(titleText)}</div>` : '') +
+      (formulaText ? `<div class="qh-tt-formula">${escapeHtml(formulaText)}</div>` : '') +
+      (descText ? `<div class="qh-tt-desc">${escapeHtml(descText)}</div>` : '') +
+      rows
+        .map(
+          ([k, v]) =>
+            `<div class="qh-tt-row"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`,
+        )
+        .join('')
+    );
+  }
+
+  function buildMetricTipHtml(metricKey) {
+    const key = Object.prototype.hasOwnProperty.call(METRIC_META, metricKey) ? metricKey : 'weighted';
+    const meta = METRIC_META[key];
+    const tips = TA_METRIC_TIPS[key];
+    return qhTipShell({
+      title: meta.kpiTitle,
+      formula: tips.formula,
+      desc: tips.desc,
+    });
+  }
+
+  function buildCacheHitTipHtml() {
+    return qhTipShell({
+      title: '平均缓存命中率',
+      formula: '缓存读取 ÷（新输入 + 缓存读取 + 缓存写入）',
+      desc: '缓存读取命中可显著降低等效成本；新输入按全价计费。',
+    });
+  }
+
+  function buildTaModelTipHtml(elOrModelName) {
+    const isEl = elOrModelName && typeof elOrModelName === 'object';
+    const ds = isEl ? elOrModelName.dataset || {} : {};
+    const name = String(isEl ? ds.filterModel || '' : elOrModelName || '').trim();
+    const plat = String(ds.modelPlatform || '').trim();
+    const tier = String(ds.modelTier || '').trim();
+    const view = taState.dataByScope[taActiveScope()]?.view || null;
+    const models = view?.models || [];
+    const row =
+      models.find(
+        (m) =>
+          String(m?.model || '') === name &&
+          (!plat || String(m?.platform || '') === plat) &&
+          (!tier || String(m?.tier || '') === tier),
+      ) ||
+      models.find((m) => String(m?.model || '') === name) ||
+      null;
+    const rs = row?.rateSummary || null;
+    const rate = rs ? buildRateSummaryTag(rs) : '';
+    const sourceDesc =
+      rs?.source === 'override'
+        ? '自定义覆盖单价（每 1M Token，随币种切换）'
+        : rs?.approx
+          ? '估算 API 单价（每 1M Token，随币种切换）'
+          : '官方 API 单价（每 1M Token，随币种切换）';
+    const cur = diagState.currency;
+    const fx = diagState.fxRate;
+    const rows = [];
+    if (rs?.longContextThreshold && rs?.longContextRate) {
+      const lc = rs.longContextRate;
+      rows.push([
+        `${fmtLongContextThresholdK(rs.longContextThreshold)} 阶梯`,
+        `入 ${fmtUnitPrice(lc.in, cur, fx)} / 缓 ${fmtUnitPrice(lc.cache, cur, fx)} / 出 ${fmtUnitPrice(lc.out, cur, fx)}`,
+      ]);
+    }
+    if (row) {
+      rows.push(['新输入', fmtTok(row.input)]);
+      rows.push(['缓存读取', fmtTok(row.cacheRead)]);
+      if (Number(row.cacheWrite) > 0) rows.push(['缓存写入', fmtTok(row.cacheWrite)]);
+      rows.push(['输出', fmtTok(taRowOutput(row))]);
+    } else {
+      rows.push(['新输入', '--'], ['缓存读取', '--'], ['输出', '--']);
+    }
+    const poolLabel = row
+      ? row.pool
+        ? formalizePlatformPoolTitle(row.pool)
+        : row.label
+          ? formalizePlatformPoolTitle(row.label)
+          : row.tier
+            ? platformDisplayName(row.tier)
+            : ''
+      : '';
+    const title = poolLabel && name ? `${name} · ${poolLabel}` : name || '模型';
+    return qhTipShell({
+      title,
+      formula: rate || '暂无官方 API 单价',
+      desc: sourceDesc,
+      rows,
+    });
+  }
+
+  function buildTaPoolTipHtml(poolKey) {
+    const key = String(poolKey || '').trim();
+    const view = taState.dataByScope[taActiveScope()]?.view || null;
+    const row = (view?.pools || []).find((p) => String(p?.pool || '') === key) || null;
+    const title = formalizePlatformPoolTitle(key) || '配额池';
+    if (!row) return qhTipShell({ title, desc: '点击可联动筛选该配额池' });
+    const hit = taCacheRate(row);
+    const rows = [
+      ['新输入', fmtTok(row.input)],
+      ['缓存读取', fmtTok(row.cacheRead)],
+      ...(Number(row.cacheWrite) > 0 ? [['缓存写入', fmtTok(row.cacheWrite)]] : []),
+      ['输出', fmtTok(taRowOutput(row))],
+      ['缓存命中', hit !== null ? fmtPct(hit) : '--'],
+    ];
+    return qhTipShell({
+      title,
+      formula: `${taFmtMetric(taMetricVal(row))} · ≈${fmtMoney(row.costUsd)}`,
+      desc: `${Number(row.calls || 0).toLocaleString()} 次调用 · 点击可联动筛选`,
+      rows,
+    });
+  }
+
+  function buildTaProjectTipHtml(projKey, projName) {
+    const key = String(projKey || '').trim();
+    const view = taState.dataByScope[taActiveScope()]?.view || null;
+    const row = (view?.projects || []).find((p) => String(p?.key || p?.projectKey || p?.name || '') === key) || null;
+    const title = String(projName || row?.name || row?.projectName || key || '项目');
+    if (!row) return qhTipShell({ title, desc: '点击可联动筛选该项目' });
+    const hit = taCacheRate(row);
+    const rows = [
+      ['新输入', fmtTok(row.input)],
+      ['缓存读取', fmtTok(row.cacheRead)],
+      ...(Number(row.cacheWrite) > 0 ? [['缓存写入', fmtTok(row.cacheWrite)]] : []),
+      ['输出', fmtTok(taRowOutput(row))],
+      ['缓存命中', hit !== null ? fmtPct(hit) : '--'],
+    ];
+    return qhTipShell({
+      title,
+      formula: `${taFmtMetric(taMetricVal(row))} · ≈${fmtMoney(row.costUsd)}`,
+      desc: `${Number(row.conversations || 0)} 会话 · ${Number(row.calls || 0).toLocaleString()} 次调用 · 点击可联动筛选`,
+      rows,
+    });
+  }
+
+  function buildDayTipHtml(date) {
+    const dk = String(date || '');
+    const view = taState.dataByScope[taActiveScope()]?.view || null;
+    const day = (view?.daily || []).find((d) => String(d?.date || '') === dk) || null;
+    if (!day) {
+      return qhTipShell({ title: dk || '当日明细', desc: '暂无当日明细' });
+    }
+    const hit = taCacheRate(day);
+    return qhTipShell({
+      title: dk,
+      formula: `${taFmtMetric(taMetricVal(day))} · 调用 ${Number(day.calls || 0).toLocaleString()} 次`,
+      desc: day.topProject ? `主要项目：${day.topProject}` : '',
+      rows: [
+        ['参考估价', `≈${fmtMoney(day.costUsd)}`],
+        ['缓存命中', hit !== null ? fmtPct(hit) : '--'],
+      ],
+    });
+  }
+
+  function buildCursorTipHtml(el) {
+    if (!el) return '';
+    const ds = el.dataset || {};
+    const kind = ds.tipKind || '';
+    if (kind === 'metric') return buildMetricTipHtml(ds.metric || taState.metric);
+    if (kind === 'cache-hit') return buildCacheHitTipHtml();
+    if (kind === 'ta-model') return buildTaModelTipHtml(el);
+    if (kind === 'ta-pool') return buildTaPoolTipHtml(ds.filterPool || '');
+    if (kind === 'ta-project') return buildTaProjectTipHtml(ds.filterProject || '', ds.projectName || '');
+    if (kind === 'diag-cost') {
+      return qhTipShell({
+        title: '本次调用费用',
+        formula: ds.tipPayload || '按公开 API 单价估算（无细分单价元数据）',
+        desc: '单价随币种切换；展开该行可查看完整费用拆解。',
+      });
+    }
+    if (ds.qhTip) {
+      return qhTipShell({ desc: ds.qhTip });
+    }
+    if (ds.tametric) return buildMetricTipHtml(ds.tametric);
+    if (ds.hmDate) return buildDayTipHtml(ds.hmDate);
+    if (ds.filterModel) return buildTaModelTipHtml(el);
+    if (ds.filterPool) return buildTaPoolTipHtml(ds.filterPool);
+    if (ds.filterProject) return buildTaProjectTipHtml(ds.filterProject, ds.projectName || '');
+    return '';
+  }
+
+  function findTipTarget(target) {
+    if (!target || typeof target.closest !== 'function') return null;
+    try {
+      return target.closest('[data-tip-kind],[data-qh-tip],[data-tametric],[data-hm-date],[data-filter-model],[data-filter-pool],[data-filter-project]');
+    } catch {
+      return null;
+    }
+  }
+
+  function isPeerSinglePlatformView(el) {
+    if (pricingState.open) return false;
+    if (el && typeof el.closest === 'function' && el.closest('#qh-pricing-drawer')) return false;
+    return navState.primaryTab === 'tokens' && (taActiveScope() === 'gpt' || taActiveScope() === 'opc');
+  }
+
+  function placeCursorTip(x, y, { mode, targetEl } = {}) {
+    const tip = document.getElementById('qh-cursor-tip');
+    if (!tip) return;
+    const cx = Number.isFinite(Number(x)) ? Number(x) : 0;
+    const cy = Number.isFinite(Number(y)) ? Number(y) : 0;
+    const vw = Number(window.innerWidth) || 1024;
+    const vh = Number(window.innerHeight) || 768;
+    const peer = mode === 'peer' || (mode !== 'enhanced' && isPeerSinglePlatformView(targetEl || cursorTipState.activeEl));
+    if (!peer) {
+      // Reset position to top-left before reading intrinsic width so prior right-edge placement cannot squish width.
+      tip.style.left = '0px';
+      tip.style.top = '0px';
+    }
+    const w = Number(tip.offsetWidth) || 240;
+    const h = Number(tip.offsetHeight) || 80;
+    if (peer) {
+      // 1:1 upstream chuanban-token-analytics single-platform positioning.
+      const left = Math.max(8, Math.min(vw - w - 8, cx + 12));
+      const top = cy - h - 12 >= 8 ? cy - h - 12 : Math.min(vh - h - 8, cy + 14);
+      tip.style.left = `${left}px`;
+      tip.style.top = `${top}px`;
+      return;
+    }
+    // Enhanced views (三端总览 / quota diag / pricing drawer / reset monitor): flip cleanly at viewport edges.
+    const left = cx + 12 + w > vw - 8 ? Math.max(8, cx - w - 12) : Math.max(8, Math.min(vw - w - 8, cx + 12));
+    const top = cy + 14 + h > vh - 8 ? Math.max(8, cy - h - 12) : Math.min(vh - h - 8, cy + 14);
+    tip.style.left = `${left}px`;
+    tip.style.top = `${top}px`;
+  }
+
+  function showCursorTip(el, x, y, options) {
+    const tip = document.getElementById('qh-cursor-tip');
+    if (!tip || !el) return;
+    const html = buildCursorTipHtml(el);
+    if (!html) return;
+    tip.innerHTML = html;
+    tip.hidden = false;
+    cursorTipState.activeEl = el;
+    placeCursorTip(x, y, { ...(options || {}), targetEl: el });
+  }
+
+  function hideCursorTip() {
+    const tip = document.getElementById('qh-cursor-tip');
+    cursorTipState.activeEl = null;
+    if (!tip) return;
+    tip.hidden = true;
+    tip.innerHTML = '';
+  }
+
+  document.addEventListener('mouseover', (event) => {
+    const el = findTipTarget(event?.target);
+    if (!el) return;
+    showCursorTip(el, event?.clientX, event?.clientY, { mode: 'auto' });
+  });
+
+  document.addEventListener('mousemove', (event) => {
+    const el = cursorTipState.activeEl;
+    if (!el) return;
+    if (el.isConnected === false) {
+      hideCursorTip();
+      return;
+    }
+    const tip = document.getElementById('qh-cursor-tip');
+    if (!tip || tip.hidden) return;
+    placeCursorTip(event?.clientX, event?.clientY, { mode: 'auto', targetEl: el });
+  });
+
+  document.addEventListener('mouseout', (event) => {
+    const el = cursorTipState.activeEl;
+    if (!el) return;
+    const target = findTipTarget(event?.target);
+    if (target && target !== el) return;
+    const related = event?.relatedTarget;
+    if (related && typeof el.contains === 'function' && el.contains(related)) return;
+    hideCursorTip();
+  });
+
+  document.addEventListener('focusin', (event) => {
+    const el = findTipTarget(event?.target);
+    if (!el) return;
+    let x = 16;
+    let y = 16;
+    try {
+      const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+      if (rect) {
+        x = Number(rect.left) || 16;
+        y = Number(rect.bottom ?? rect.top) || 16;
+      }
+    } catch {}
+    showCursorTip(el, x, y, { mode: 'auto' });
+  });
+
+  document.addEventListener('focusout', () => {
+    if (!cursorTipState.activeEl) return;
+    hideCursorTip();
+  });
+
+  try {
+    window.addEventListener('scroll', hideCursorTip, true);
+    window.addEventListener('resize', hideCursorTip);
+    window.addEventListener('blur', hideCursorTip);
+  } catch {}
+
+  /* ------------------------------------------------------------------ */
   /* Health check & boot                                                 */
   /* ------------------------------------------------------------------ */
 
@@ -4783,6 +5111,7 @@
     hubWasHidden = false;
     shellWasCollapsed = false;
     try {
+      hideCursorTip();
       if (pricingState.open) closePricingDrawer({ restoreFocus: false });
       closeRmDrawer();
       navState.primaryTab = DEFAULT_PRIMARY_TAB;

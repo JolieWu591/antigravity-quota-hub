@@ -20,6 +20,7 @@ function createMockDom({
   agyWrapStyle = null,
   settingsStyle = null,
   agyRingWidth = 16,
+  sidebarWidth = 260,
 } = {}) {
   const byId = new Map();
   const storage = new Map();
@@ -258,7 +259,7 @@ function createMockDom({
   htmlEl.setAttribute('data-ag-lang', 'zh-CN');
   const sidebarParent = createEl('div');
   sidebarParent.id = 'sidebar-host';
-  sidebarParent._rect = { left: 0, top: 600, right: 260, bottom: 780, width: 260, height: 180 };
+  sidebarParent._rect = { left: 0, top: 600, right: sidebarWidth, bottom: 780, width: sidebarWidth, height: 180 };
   const settingsBtn = createEl('button');
   settingsBtn.setAttribute('data-testid', 'settings-button');
   if (settingsStyle) settingsBtn._computedStyle = settingsStyle;
@@ -364,6 +365,7 @@ function bootBar({
   agyWrapStyle = null,
   settingsStyle = null,
   agyRingWidth = 16,
+  sidebarWidth = 260,
 } = {}) {
   const src = fs.readFileSync(BAR_JS_PATH, 'utf8');
   const { documentObj, windowObj, sidebarParent, storage, winListeners, agyWrap } = createMockDom({
@@ -373,6 +375,7 @@ function bootBar({
     agyWrapStyle,
     settingsStyle,
     agyRingWidth,
+    sidebarWidth,
   });
   if (cachedQuota) {
     const stamped =
@@ -807,14 +810,18 @@ test('GPT temporary reset pill and popover card show when active and hide when e
     const text = collectText(tt);
     assert.ok(text.includes('官方临时重置预告'));
     assert.ok(text.includes('今晚 20:00'));
-    assert.ok(text.includes('今晚将执行一次临时重置。'));
+    // Temp-reset popover is slimmed down to heading + timing line; full details live in Quota Hub Reset Monitor.
+    assert.equal(text.includes('今晚将执行一次临时重置。'), false);
     const card = tt.querySelector('.ag-ext-temp-reset-card');
     assert.ok(card);
-    const link = tt.querySelector('.ag-ext-temp-reset-link');
-    assert.ok(link);
-    assert.equal(link.target, '_blank');
-    assert.equal(link.rel, 'noopener noreferrer');
-    assert.equal(link.href, 'https://x.com/thsottiaux/status/900');
+    assert.equal(card.children.length, 2, 'temp-reset card renders only heading + timing line');
+    assert.ok(card.children[0].className.split(/\s+/).includes('ag-ext-temp-reset-head'));
+    assert.deepEqual(card.children[1].className.split(/\s+/), ['ag-ext-temp-reset-timing']);
+    assert.equal(tt.querySelector('.ag-ext-temp-reset-link'), null);
+    assert.equal(tt.querySelector('.ag-ext-temp-reset-summary'), null);
+    assert.equal(tt.querySelector('.ag-ext-temp-reset-source'), null);
+    assert.equal(tt.querySelector('.ag-ext-temp-reset-scope'), null);
+    assert.equal(card.querySelectorAll('a').length, 0, 'slimmed popover card must not render a source link');
   } finally {
     env.teardown();
   }
@@ -890,9 +897,12 @@ test('AGY companion pill mounts for upcoming direct_reset, opens AGY popover, an
     const text = collectText(tt);
     assert.ok(text.includes('Antigravity 官方临时重置预告'));
     assert.ok(text.includes('明天 16:00'));
-    assert.ok(text.includes('Antigravity 将临时重置额度。'));
+    assert.equal(text.includes('Antigravity 将临时重置额度。'), false);
     assert.equal(text.includes('AGY 官方临时重置预告'), false);
-    assert.ok(tt.querySelector('.ag-ext-temp-reset-link'));
+    assert.equal(tt.querySelector('.ag-ext-temp-reset-link'), null);
+    assert.equal(tt.querySelector('.ag-ext-temp-reset-summary'), null);
+    assert.equal(tt.querySelector('.ag-ext-temp-reset-source'), null);
+    assert.equal(tt.querySelector('.ag-ext-temp-reset-scope'), null);
 
     env.teardown();
     assert.equal(env.documentObj.getElementById('ag-ext-agy-temp-reset-pill'), null);
@@ -983,13 +993,18 @@ test('upcoming reset recomputes GMT+8 relative label across midnight, closes pin
     assert.ok(String(pill.getAttribute('aria-label') || '').includes('Antigravity 官方临时重置预告'));
     assert.ok(String(pill.getAttribute('aria-label') || '').includes('明08:00') || String(pill.getAttribute('aria-label') || '').includes('08:00'));
 
-    // Click to pin AGY popover and verify structured GMT+8 window + scope render
+    // Click to pin AGY popover and verify slim heading + structured GMT+8 timing line (scope/summary removed)
     pill.dispatch('click');
     const tt = env.documentObj.getElementById('ag-ext-quota-tooltip');
     assert.equal(tt.getAttribute('data-open'), '1');
     const ttText = collectText(tt);
     assert.ok(ttText.includes('北京时间 12/20 02:00–08:00'));
-    assert.ok(ttText.includes('适用范围：Pro'));
+    assert.equal(ttText.includes('适用范围：Pro'), false);
+    assert.equal(ttText.includes('跨日预告'), false);
+    assert.equal(tt.querySelector('.ag-ext-temp-reset-scope'), null);
+    assert.equal(tt.querySelector('.ag-ext-temp-reset-summary'), null);
+    assert.equal(tt.querySelector('.ag-ext-temp-reset-source'), null);
+    assert.equal(tt.querySelector('.ag-ext-temp-reset-link'), null);
 
     // Advance clock past GMT+8 midnight (2026-12-20 00:05 GMT+8) -> data-short-label flips live to 今08:00
     env.setNow(Date.parse('2026-12-19T16:05:00.000Z'));
@@ -1207,7 +1222,7 @@ test('regression: compact sidebar rows use vendor SVG icons instead of GPT/OPC t
   assert.ok(compactBlock.length > 0, 'compact text block must exist');
   assert.match(compactBlock, /flex:\s*1 0 auto/);
   assert.match(compactBlock, /min-width:\s*max-content/);
-  assert.match(compactBlock, /gap:\s*4px/);
+  assert.match(compactBlock, /gap:\s*5px/);
   assert.match(compactBlock, /overflow:\s*visible/);
   assert.match(compactBlock, /white-space:\s*nowrap/);
   assert.equal(/text-overflow:\s*ellipsis/.test(compactBlock), false);
@@ -1630,5 +1645,149 @@ test('regression: no native title tooltips on pills, compact ring buttons or com
     }
   } finally {
     env.teardown();
+  }
+});
+
+test('regression: compact rows use 5px text gap and identical 3-slot vertical rhythm without clobbering mirrored horizontal margins', () => {
+  const css = fs.readFileSync(BAR_CSS_PATH, 'utf8');
+  const compactBlock = (css.match(/\.ag-ext-wrap \.ag-ext-compact-text\s*\{[^}]*\}/) || [''])[0];
+  assert.ok(compactBlock.length > 0, 'compact text block must exist');
+  assert.match(compactBlock, /gap:\s*5px/);
+  assert.equal(/gap:\s*4px/.test(compactBlock), false);
+
+  const equalSpacingRule = (
+    css.match(
+      /html body #ag-sidebar-quota-wrap\[data-ag-ext-slot\]\[data-style-mode="compact"\]:not\(\[data-compact="1"\]\),\s*\nhtml body #ag-sidebar-quota-wrap\[data-ag-ext-slot\]:not\(\[data-compact="1"\]\):has\(> #ag-sidebar-quota-btn\[data-style="compact"\]\),\s*\nhtml body \.ag-ext-wrap\[data-ag-ext-slot\]\[data-style-mode="compact"\]:not\(\[data-compact="1"\]\)\s*\{[^}]*\}/,
+    ) || ['']
+  )[0];
+  assert.ok(equalSpacingRule.length > 0, '3-row compact slot spacing rule must exist without requiring data-ag-ext-qb-flex');
+  assert.match(equalSpacingRule, /margin-top:\s*1px !important/);
+  assert.match(equalSpacingRule, /margin-bottom:\s*1px !important/);
+  assert.equal(/(?:^|[\s{;])margin\s*:/.test(equalSpacingRule), false, 'slot spacing rule must never use shorthand margin');
+
+  const lastSlotRule = (
+    css.match(
+      /html body #ag-sidebar-quota-wrap\[data-ag-ext-slot="2"\]\[data-style-mode="compact"\]:not\(\[data-compact="1"\]\),\s*\nhtml body #ag-sidebar-quota-wrap\[data-ag-ext-slot="2"\]:not\(\[data-compact="1"\]\):has\(> #ag-sidebar-quota-btn\[data-style="compact"\]\),\s*\nhtml body \.ag-ext-wrap\[data-ag-ext-slot="2"\]\[data-style-mode="compact"\]:not\(\[data-compact="1"\]\)\s*\{[^}]*\}/,
+    ) || ['']
+  )[0];
+  assert.ok(lastSlotRule.length > 0, 'last slot bottom breathing-space rule must exist for both AGY and companion rows');
+  assert.match(lastSlotRule, /margin-bottom:\s*4px !important/);
+  assert.equal(/(?:^|[\s{;])margin\s*:/.test(lastSlotRule), false, 'last-slot rule must never use shorthand margin');
+
+  // Dead slimmed temp-reset CSS rules must be cleaned up.
+  for (const deadCls of ['.ag-ext-temp-reset-scope', '.ag-ext-temp-reset-summary', '.ag-ext-temp-reset-source', '.ag-ext-temp-reset-link']) {
+    assert.equal(css.includes(deadCls), false, `dead temp-reset CSS rule ${deadCls} must be removed`);
+  }
+
+  const baseCompactRule = (
+    css.match(/\.ag-ext-wrap\[data-style-mode="compact"\]:not\(\[data-compact="1"\]\)\s*\{[^}]*\}/) || ['']
+  )[0];
+  assert.ok(baseCompactRule.length > 0, 'compact wrapper base rule must exist');
+  assert.equal(/(?:^|[\s{;])margin\s*:/.test(baseCompactRule), false, 'compact wrapper rule must use longhand margin-top/margin-bottom only');
+});
+
+test('regression: zero native title attributes across collapsed/expanded sidebar rows, vendor icons, temp-reset pills and popover refresh button', () => {
+  const barJs = fs.readFileSync(BAR_JS_PATH, 'utf8');
+  assert.equal(/\.setAttribute\(\s*['"]title['"]/.test(barJs), false, 'JS must never assign native title via setAttribute');
+  assert.equal(/\.title\s*=(?!=)/.test(barJs), false, 'JS must never assign a native .title property');
+
+  const NOW = Date.parse('2026-12-19T15:50:00.000Z');
+  const upcomingGpt = {
+    id: 'gpt-notitle-1',
+    platform: 'codex',
+    type: 'direct_reset',
+    status: 'announced',
+    timingText: '明天 08:00',
+    summaryZh: '官方临时重置预告',
+    shortLabelZh: '明08:00',
+    shortLabelEn: 'Tmr 08:00',
+    deadlineAt: '2026-12-20T00:00:00.000Z',
+  };
+  const upcomingAgy = {
+    id: 'agy-notitle-1',
+    platform: 'antigravity',
+    type: 'direct_reset',
+    status: 'announced',
+    timingText: '明天 08:00',
+    summaryZh: '官方临时重置预告',
+    shortLabelZh: '明08:00',
+    shortLabelEn: 'Tmr 08:00',
+    deadlineAt: '2026-12-20T00:00:00.000Z',
+  };
+  const quota = {
+    ok: true,
+    gpt: { ok: true, rem5h: 80, rem7d: 60 },
+    opc: { ok: true, rem5h: 40, rem7d: 30 },
+    resetCards: [{ id: 'rc-notitle', status: 'active', expiresAt: new Date(NOW + 5 * 86400_000).toISOString(), label: 'Card' }],
+    upcomingResets: { gpt: upcomingGpt, agy: upcomingAgy },
+  };
+  const collectAll = (node, out = []) => {
+    for (const child of node.children || []) {
+      out.push(child);
+      collectAll(child, out);
+    }
+    return out;
+  };
+  const assertNoNativeTitle = (env, stage) => {
+    for (const el of collectAll(env.documentObj.body)) {
+      assert.equal(el.getAttribute('title'), null, `${stage}: <${el.tagName}> must not carry a native title attribute`);
+    }
+  };
+
+  // Expanded sidebar, bar style: card brand icons, temp-reset pills and popover refresh button.
+  const expandedBarEnv = bootBar({ nowMs: NOW, withAgyWrap: true, cachedQuota: quota });
+  try {
+    assertNoNativeTitle(expandedBarEnv, 'expanded bar');
+    const gptWrap = expandedBarEnv.documentObj.getElementById('ag-ext-quota-gpt');
+    assert.ok(gptWrap.querySelector('.ag-ext-temp-reset-dot'));
+    assert.ok(gptWrap.querySelector('.ag-ext-card-brand .ag-ext-brand-icon'));
+    assert.ok(expandedBarEnv.documentObj.getElementById('ag-ext-agy-temp-reset-pill'));
+
+    gptWrap.querySelector('.ag-ext-btn').dispatch('click');
+    const tt = expandedBarEnv.documentObj.getElementById('ag-ext-quota-tooltip');
+    assert.ok(tt);
+    const refreshBtn = tt.querySelector('.ag-ext-icon-btn');
+    assert.ok(refreshBtn, 'popover header must render refresh button');
+    assert.equal(refreshBtn.getAttribute('title'), null);
+    assert.equal(refreshBtn.getAttribute('aria-label'), '刷新配额');
+    assertNoNativeTitle(expandedBarEnv, 'expanded bar with popover open');
+
+    // Expanded sidebar, compact row style: compact ring buttons, vendor icons and pills.
+    expandedBarEnv.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact' }));
+    expandedBarEnv.runSyncTick();
+    assertNoNativeTitle(expandedBarEnv, 'expanded compact');
+    for (const [wrapId, formal] of [['ag-ext-quota-gpt', 'Codex'], ['ag-ext-quota-opc', 'OpenCode']]) {
+      const wrap = expandedBarEnv.documentObj.getElementById(wrapId);
+      const btn = wrap.querySelector('.ag-ext-btn');
+      const ringBtn = wrap.querySelector('.ag-ext-compact-ring-btn');
+      const icon = wrap.querySelector('.ag-ext-brand-icon');
+      assert.ok(btn && ringBtn && icon);
+      assert.equal(btn.getAttribute('title'), null);
+      assert.equal(ringBtn.getAttribute('title'), null);
+      assert.equal(icon.getAttribute('title'), null);
+      assert.ok(String(btn.getAttribute('aria-label') || '').startsWith(formal));
+      assert.ok(String(ringBtn.getAttribute('aria-label') || '').includes(formal));
+    }
+  } finally {
+    expandedBarEnv.teardown();
+  }
+
+  // Collapsed sidebar (<130px): rows render compact ring-only mode and must still carry zero native titles.
+  const collapsedEnv = bootBar({ nowMs: NOW, sidebarWidth: 100, withAgyWrap: true, cachedQuota: quota });
+  try {
+    const gptWrap = collapsedEnv.documentObj.getElementById('ag-ext-quota-gpt');
+    const opcWrap = collapsedEnv.documentObj.getElementById('ag-ext-quota-opc');
+    assert.equal(gptWrap.getAttribute('data-compact'), '1');
+    assert.equal(opcWrap.getAttribute('data-compact'), '1');
+    for (const [wrapId, formal] of [['ag-ext-quota-gpt', 'Codex'], ['ag-ext-quota-opc', 'OpenCode']]) {
+      const wrap = collapsedEnv.documentObj.getElementById(wrapId);
+      const btn = wrap.querySelector('.ag-ext-btn');
+      assert.ok(btn);
+      assert.equal(btn.getAttribute('title'), null);
+      assert.ok(String(btn.getAttribute('aria-label') || '').startsWith(formal));
+    }
+    assertNoNativeTitle(collapsedEnv, 'collapsed sidebar');
+  } finally {
+    collapsedEnv.teardown();
   }
 });
