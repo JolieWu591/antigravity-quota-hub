@@ -1,0 +1,5 @@
+# Verified false-positive browser localStorage key names in historical commits
+# (PRICING_FAVORITES_STORAGE_KEY was already renamed to STORAGE_ID in 89d56da)
+5986e47f8d239bdf9969870a65a11d4b36561934:sidecar/ui/hub.js:generic-api-key:2618
+74e6bbda73440e08b72cc75283704b01bb12d26e:tests/hub-pricing-ui.test.mjs:generic-api-key:1234
+74e6bbda73440e08b72cc75283704b01bb12d26e:tests/hub-pricing-ui.test.mjs:generic-api-key:1253
