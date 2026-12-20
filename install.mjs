@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { syncBuiltins } from './scripts/sync-builtins.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,6 +27,7 @@ export const QUOTA_BAR_PRO_START = '__AG_PLUGIN_QUOTA_BAR_PRO_START__';
 export const QUOTA_BAR_PRO_END = '__AG_PLUGIN_QUOTA_BAR_PRO_END__';
 
 export const REQUIRED_LIB_FILES = [
+  'builtin-snapshot.json',
   'codex.mjs',
   'embed-proxy.mjs',
   'hub-diag.mjs',
@@ -381,7 +383,9 @@ function readChuanbanCoexistence(pluginsRoot, configJsonPath) {
  *   port?: number,
  *   fetchImpl?: typeof fetch,
  *   recycleDirImpl?: (targetPath: string) => boolean,
- *   waitForSidecarMs?: number
+ *   waitForSidecarMs?: number,
+ *   skipBuiltinSync?: boolean,
+ *   syncBuiltinsImpl?: typeof syncBuiltins
  * }} [options]
  */
 export function createInstaller(options = {}) {
@@ -405,6 +409,7 @@ export function createInstaller(options = {}) {
   const fetchImpl = typeof options.fetchImpl === 'function' ? options.fetchImpl : globalThis.fetch;
   const recycleDirImpl = typeof options.recycleDirImpl === 'function' ? options.recycleDirImpl : moveToRecycleBin;
   const waitForSidecarMs = Number.isFinite(options.waitForSidecarMs) ? options.waitForSidecarMs : 6000;
+  const syncBuiltinsImpl = typeof options.syncBuiltinsImpl === 'function' ? options.syncBuiltinsImpl : syncBuiltins;
 
   let backupSeq = 0;
 
@@ -620,7 +625,7 @@ export function createInstaller(options = {}) {
 
   async function checkHubRouteLoaded() {
     try {
-      const [embedRes, pageRes, diagRes, pricingRes, ignoredRes] = await Promise.all([
+      const [embedRes, pageRes, diagRes, pricingRes, ignoredRes, quotaRes] = await Promise.all([
         fetchImpl(`http://127.0.0.1:${port}/api/embed/status`, {
           signal: AbortSignal.timeout(5000),
         }),
@@ -636,24 +641,39 @@ export function createInstaller(options = {}) {
         fetchImpl(`http://127.0.0.1:${port}/api/hub/ignored-records`, {
           signal: AbortSignal.timeout(5000),
         }),
+        fetchImpl(`http://127.0.0.1:${port}/api/quota`, {
+          signal: AbortSignal.timeout(12000),
+        }),
       ]);
       if (
         !embedRes.ok ||
         !pageRes.ok ||
         !diagRes.ok ||
-        !pricingRes.ok
+        !pricingRes.ok ||
+        !quotaRes.ok
       ) {
         return false;
       }
       // A still-running v1 sidecar exposes the removed ignored-records route:
       // the upgraded server must be restarted to drop it.
       if (ignoredRes.ok || ignoredRes.status === 200) return false;
-      const [embedJson, html, diagJson, pricingJson] = await Promise.all([
+      const [embedJson, html, diagJson, pricingJson, quotaJson] = await Promise.all([
         embedRes.json(),
         pageRes.text(),
         diagRes.json(),
         pricingRes.json(),
+        quotaRes.json(),
       ]);
+      const hasBrandLogos = Boolean(
+        quotaJson?.brandLogos?.agy?.svg &&
+          quotaJson?.brandLogos?.gpt?.svg &&
+          quotaJson?.brandLogos?.opc?.svg &&
+          pricingJson?.brandLogos?.platforms?.agy?.svg &&
+          pricingJson?.brandLogos?.platforms?.gpt?.svg &&
+          pricingJson?.brandLogos?.platforms?.opc?.svg &&
+          pricingJson?.brandLogos?.providers &&
+          typeof pricingJson.brandLogos.providers === 'object',
+      );
       return Boolean(
         embedJson?.ok &&
           embedJson?.targets &&
@@ -669,7 +689,8 @@ export function createInstaller(options = {}) {
           typeof pricingJson.subscriptions?.AGY?.source === 'string' &&
           typeof pricingJson.subscriptions?.GPT?.source === 'string' &&
           typeof pricingJson.subscriptions?.OPC?.source === 'string' &&
-          Array.isArray(pricingJson?.providers),
+          Array.isArray(pricingJson?.providers) &&
+          hasBrandLogos,
       );
     } catch {
       return false;
@@ -683,6 +704,27 @@ export function createInstaller(options = {}) {
     ensureDir(pluginDir);
     ensureDir(sidecarDir);
     ensureDir(dataDir);
+
+    // Best-effort builtin snapshot sync BEFORE deploying any sidecar files so
+    // server.mjs and sidecar/lib/ are never left in a mixed state while waiting.
+    let builtinSnapshotSync = { ok: true, skipped: true, reason: 'disabled', changed: false };
+    if (!(options.skipBuiltinSync === true || process.env.EXT_QUOTA_NO_BUILTIN_SYNC === '1')) {
+      try {
+        const syncRes = await syncBuiltinsImpl({ repoDir, quiet: true, timeoutMs: 3000 });
+        builtinSnapshotSync =
+          syncRes && typeof syncRes === 'object'
+            ? syncRes
+            : { ok: true, skipped: true, changed: false };
+      } catch (err) {
+        builtinSnapshotSync = {
+          ok: true,
+          skipped: true,
+          reason: 'sync_error',
+          changed: false,
+          error: err?.message || String(err),
+        };
+      }
+    }
 
     fs.copyFileSync(
       path.join(repoDir, 'plugin-template', 'plugin.json'),
@@ -739,6 +781,7 @@ export function createInstaller(options = {}) {
       customCssChanged: cssRes.changed,
       quotaBarProByteIdentical: jsRes.quotaBarProByteIdentical && cssRes.quotaBarProByteIdentical,
       externalQuotaByteIdentical: jsRes.externalQuotaByteIdentical && cssRes.externalQuotaByteIdentical,
+      builtinSnapshotSync,
       deployedAssetsComplete: assetsCheck.complete,
       missingAssets: assetsCheck.missing,
       manifestCheck,
@@ -920,9 +963,22 @@ export function createInstaller(options = {}) {
       }
 
       quotaCheck = await probeJson('/api/quota', (parsed) => ({
-        ok: Boolean(parsed?.ok && parsed?.gpt && parsed?.opc && Array.isArray(parsed?.resetCards)),
+        ok: Boolean(
+          parsed?.ok &&
+            parsed?.gpt &&
+            parsed?.opc &&
+            Array.isArray(parsed?.resetCards) &&
+            parsed?.brandLogos?.agy?.svg &&
+            parsed?.brandLogos?.gpt?.svg &&
+            parsed?.brandLogos?.opc?.svg,
+        ),
         gptOk: Boolean(parsed?.gpt?.ok),
         opcOk: Boolean(parsed?.opc?.ok),
+        hasBrandLogos: Boolean(
+          parsed?.brandLogos?.agy?.svg &&
+            parsed?.brandLogos?.gpt?.svg &&
+            parsed?.brandLogos?.opc?.svg,
+        ),
         resetCardsCount: Array.isArray(parsed?.resetCards) ? parsed.resetCards.length : 0,
         hasOpenCodeKey: Boolean(parsed?.meta?.hasOpenCodeKey),
       }));
@@ -974,7 +1030,12 @@ export function createInstaller(options = {}) {
             typeof parsed.subscriptions?.GPT?.source === 'string' &&
             typeof parsed.subscriptions?.OPC?.source === 'string' &&
             Array.isArray(parsed?.allModels) &&
-            Array.isArray(parsed?.providers),
+            Array.isArray(parsed?.providers) &&
+            parsed?.brandLogos?.platforms?.agy?.svg &&
+            parsed?.brandLogos?.platforms?.gpt?.svg &&
+            parsed?.brandLogos?.platforms?.opc?.svg &&
+            parsed?.brandLogos?.providers &&
+            typeof parsed.brandLogos.providers === 'object',
         ),
         v2Schema: Boolean(
           parsed?.ok === true &&
@@ -986,7 +1047,12 @@ export function createInstaller(options = {}) {
             typeof parsed.subscriptions?.AGY?.source === 'string' &&
             typeof parsed.subscriptions?.GPT?.source === 'string' &&
             typeof parsed.subscriptions?.OPC?.source === 'string' &&
-            Array.isArray(parsed?.providers),
+            Array.isArray(parsed?.providers) &&
+            parsed?.brandLogos?.platforms?.agy?.svg &&
+            parsed?.brandLogos?.platforms?.gpt?.svg &&
+            parsed?.brandLogos?.platforms?.opc?.svg &&
+            parsed?.brandLogos?.providers &&
+            typeof parsed.brandLogos.providers === 'object',
         ),
         source: parsed?.source || null,
         modelsCount: Array.isArray(parsed?.allModels) ? parsed.allModels.length : 0,
@@ -1159,6 +1225,7 @@ export function createInstaller(options = {}) {
 function parseCli(argv = []) {
   let command = 'status';
   let port = DEFAULT_PORT;
+  let noSync = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -1169,12 +1236,14 @@ function parseCli(argv = []) {
     } else if (token.startsWith('--port=')) {
       const parsed = Number(token.slice('--port='.length));
       if (Number.isFinite(parsed) && parsed > 0) port = parsed;
+    } else if (token === '--no-sync') {
+      noSync = true;
     } else if (!token.startsWith('-')) {
       command = token;
     }
   }
 
-  return { command, port };
+  return { command, port, noSync };
 }
 
 function isDirectExecution() {
@@ -1190,8 +1259,8 @@ function isDirectExecution() {
 }
 
 if (isDirectExecution()) {
-  const { command, port } = parseCli(process.argv.slice(2));
-  const installer = createInstaller({ port });
+  const { command, port, noSync } = parseCli(process.argv.slice(2));
+  const installer = createInstaller({ port, skipBuiltinSync: noSync });
 
   if (command === 'install') {
     const res = await installer.install();

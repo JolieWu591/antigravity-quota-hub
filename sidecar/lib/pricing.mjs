@@ -121,9 +121,93 @@ const ALLOWED_SVG_TAGS = new Set([
   'feMerge',
   'feMergeNode',
 ]);
+const ALLOWED_SVG_ATTRS = new Set([
+  'aria-hidden',
+  'class',
+  'clip-path',
+  'clip-rule',
+  'color',
+  'color-interpolation-filters',
+  'cx',
+  'cy',
+  'd',
+  'dx',
+  'dy',
+  'fill',
+  'fill-opacity',
+  'fill-rule',
+  'filter',
+  'filterUnits',
+  'flood-color',
+  'flood-opacity',
+  'fr',
+  'fx',
+  'fy',
+  'gradientTransform',
+  'gradientUnits',
+  'height',
+  'href',
+  'id',
+  'in',
+  'in2',
+  'mask',
+  'mask-type',
+  'maskUnits',
+  'mode',
+  'offset',
+  'opacity',
+  'operator',
+  'points',
+  'preserveAspectRatio',
+  'r',
+  'result',
+  'rx',
+  'ry',
+  'shape-rendering',
+  'spreadMethod',
+  'stdDeviation',
+  'stop-color',
+  'stop-opacity',
+  'stroke',
+  'stroke-dasharray',
+  'stroke-dashoffset',
+  'stroke-linecap',
+  'stroke-linejoin',
+  'stroke-miterlimit',
+  'stroke-opacity',
+  'stroke-width',
+  'transform',
+  'type',
+  'values',
+  'viewBox',
+  'width',
+  'x',
+  'x1',
+  'x2',
+  'xlink:href',
+  'xmlns',
+  'xmlns:xlink',
+  'y',
+  'y1',
+  'y2',
+]);
 const SVG_DANGEROUS_TAG_RE =
-  /<\s*(?:script|foreignObject|iframe|object|embed|image|audio|video|use|a|animate|set)\b/i;
+  /<\s*(?:script|style|foreignObject|iframe|object|embed|image|audio|video|use|a|animate|set)\b/i;
 const SVG_DANGEROUS_VALUE_RE = /(?:javascript:|vbscript:|data:|expression\s*\(|@import)/i;
+
+function decodeHtmlEntitiesForSecurityCheck(value) {
+  return String(value ?? '')
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#(\d+);?/g, (_, dec) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&colon;/gi, ':')
+    .replace(/&tab;|&newline;/gi, '');
+}
 
 function parseSvgTagAttributes(rawAttrs) {
   const attrs = [];
@@ -152,16 +236,25 @@ function parseSvgTagAttributes(rawAttrs) {
   return attrs;
 }
 
-function isSafeSvgAttrValue(value) {
-  const v = String(value ?? '');
-  if (SVG_DANGEROUS_VALUE_RE.test(v)) return false;
+function isSafeSvgAttrValue(name, value) {
+  const raw = String(value ?? '');
+  const decoded = decodeHtmlEntitiesForSecurityCheck(raw);
+  const compact = decoded.replace(/[\u0000-\u0020]+/g, '');
+  if (SVG_DANGEROUS_VALUE_RE.test(raw) || SVG_DANGEROUS_VALUE_RE.test(decoded) || SVG_DANGEROUS_VALUE_RE.test(compact)) {
+    return false;
+  }
+  if (name === 'xmlns' || name === 'xmlns:xlink') {
+    const trimmed = decoded.trim();
+    return trimmed === 'http://www.w3.org/2000/svg' || trimmed === 'http://www.w3.org/1999/xlink';
+  }
+  if (/https?:\/\//i.test(decoded) || /https?:\/\//i.test(compact)) return false;
   const urlRe = /url\s*\(\s*(['"]?)([^)'"]*)\1\s*\)/gi;
   let m;
-  while ((m = urlRe.exec(v))) {
+  while ((m = urlRe.exec(decoded))) {
     const target = String(m[2] || '').trim();
-    if (!target.startsWith('#')) return false;
+    if (!target.startsWith('#') || /[\s"'()<>]/.test(target)) return false;
   }
-  const leftover = v.replace(urlRe, '');
+  const leftover = decoded.replace(urlRe, '');
   if (/url\s*\(/i.test(leftover)) return false;
   return true;
 }
@@ -171,13 +264,15 @@ function sanitizeSvgAttributes(rawAttrs, { isRoot = false } = {}) {
   if (!parsed) return null;
   const out = [];
   for (const [name, value] of parsed) {
-    if (/^on[a-z]+$/i.test(name)) continue;
-    if (isRoot && (name === 'width' || name === 'height' || name === 'style')) continue;
-    if (name === 'href' || name === 'xlink:href' || name === 'src') {
-      const target = String(value).trim();
-      if (!target.startsWith('#')) return null;
+    if (/^on[a-z]+$/i.test(name)) return null;
+    if (name === 'style') continue;
+    if (isRoot && (name === 'width' || name === 'height')) continue;
+    if (!ALLOWED_SVG_ATTRS.has(name)) return null;
+    if (name === 'href' || name === 'xlink:href') {
+      const target = decodeHtmlEntitiesForSecurityCheck(value).trim();
+      if (!target.startsWith('#') || /[\s"'()<>]/.test(target)) return null;
     }
-    if (!isSafeSvgAttrValue(value)) return null;
+    if (!isSafeSvgAttrValue(name, value)) return null;
     out.push([name, value]);
   }
   return out;
@@ -1264,11 +1359,21 @@ function compactModelsDev(data) {
       if (!canonical) continue;
       const cost = info.cost && typeof info.cost === 'object' ? info.cost : {};
       const baseline = BASELINE_ENTRIES.get(canonical);
+      // For DeepSeek baselines, rates live inside peak/offPeak (Flash publishes
+      // offPeak base on models.dev; Pro/Chat publishes peak base). Inherit missing
+      // fields from the matching baseline period instead of wiping them to 0.
+      const deepseekBaselineRates =
+        providerId === 'deepseek' && baseline
+          ? DEEPSEEK_FLASH_RE.test(canonical)
+            ? baseline.offPeak || baseline.peak || baseline
+            : baseline.peak || baseline.offPeak || baseline
+          : null;
+      const rateFallback = deepseekBaselineRates || baseline || null;
       const inputRaw = finiteNum(cost.input, null);
       const outputRaw = finiteNum(cost.output, null);
       if (inputRaw === null && outputRaw === null) continue;
-      const inputN = inputRaw !== null ? nonNeg(inputRaw) : nonNeg(baseline?.in ?? 0);
-      const outputN = outputRaw !== null ? nonNeg(outputRaw) : nonNeg(baseline?.out ?? 0);
+      const inputN = inputRaw !== null ? nonNeg(inputRaw) : nonNeg(rateFallback?.in ?? 0);
+      const outputN = outputRaw !== null ? nonNeg(outputRaw) : nonNeg(rateFallback?.out ?? 0);
       if (inputN === 0 && outputN === 0) continue;
       const releaseDate =
         normalizeReleaseDate(info.release_date || info.last_updated) ||
@@ -1281,15 +1386,15 @@ function compactModelsDev(data) {
       const cacheRead =
         cacheRaw !== null
           ? nonNeg(cacheRaw)
-          : baseline && baseline.cache !== undefined
-            ? nonNeg(baseline.cache)
+          : rateFallback && rateFallback.cache !== undefined
+            ? nonNeg(rateFallback.cache)
             : 0;
       const cacheWriteRaw = finiteNum(cost.cache_write ?? cost.cacheWrite, null);
       const cacheWriteVal =
         cacheWriteRaw !== null
           ? nonNeg(cacheWriteRaw)
-          : baseline && baseline.cacheWrite !== undefined
-            ? nonNeg(baseline.cacheWrite)
+          : rateFallback && rateFallback.cacheWrite !== undefined
+            ? nonNeg(rateFallback.cacheWrite)
             : null;
       const displayName = typeof info.name === 'string' && info.name.trim()
         ? info.name.trim()
@@ -2192,12 +2297,18 @@ export function createPricingRegistry(options = {}) {
               liveSubscriptions[key] = dedupeCanonicalIds(list);
               liveSubSources[key] = typeof cached.sources?.[key] === 'string' ? cached.sources[key] : 'cache';
               if (liveSchemaCurrent) {
+                const hasPerMeta =
+                  cached.meta &&
+                  typeof cached.meta === 'object' &&
+                  Object.prototype.hasOwnProperty.call(cached.meta, key);
                 const perSynced = Date.parse(String(cached.meta?.[key]?.syncedAt || ''));
                 liveSubMeta[key].syncedAtMs = Number.isFinite(perSynced)
                   ? perSynced
-                  : Number.isFinite(topSynced)
-                    ? topSynced
-                    : null;
+                  : hasPerMeta
+                    ? null
+                    : Number.isFinite(topSynced)
+                      ? topSynced
+                      : null;
               } else {
                 liveSubMeta[key].syncedAtMs = null;
                 liveSubMeta[key].lastFailedAtMs = null;
@@ -2228,6 +2339,7 @@ export function createPricingRegistry(options = {}) {
             for (const key of ['agy', 'gpt', 'opc']) {
               const raw = cached.platforms[key];
               if (typeof raw !== 'string') continue;
+              if (hashSvgText(raw) === KNOWN_PLACEHOLDER_SVG_SHA256) continue;
               const clean = sanitizeBrandSvg(raw);
               if (clean) {
                 nextPlatforms[key] = clean;
@@ -2238,6 +2350,7 @@ export function createPricingRegistry(options = {}) {
           if (cached.providers && typeof cached.providers === 'object' && !Array.isArray(cached.providers)) {
             for (const [id, raw] of Object.entries(cached.providers)) {
               if (!id || UNSAFE_OBJECT_KEYS.has(id) || typeof raw !== 'string') continue;
+              if (hashSvgText(raw) === KNOWN_PLACEHOLDER_SVG_SHA256) continue;
               const clean = sanitizeBrandSvg(raw);
               if (clean) {
                 nextProviders[id] = clean;
@@ -2249,7 +2362,10 @@ export function createPricingRegistry(options = {}) {
             brandLogosPlatforms = nextPlatforms;
             brandLogosProviders = nextProviders;
             const synced = Date.parse(String(cached.syncedAt || ''));
-            brandLogosSyncedAtMs = Number.isFinite(synced) ? synced : null;
+            const allPlatformsLoaded = ['agy', 'gpt', 'opc'].every(
+              (k) => typeof nextPlatforms[k] === 'string' && nextPlatforms[k].length > 0,
+            );
+            brandLogosSyncedAtMs = allPlatformsLoaded && Number.isFinite(synced) ? synced : null;
             brandLogosSource = 'upstream';
           }
         }
@@ -2912,100 +3028,140 @@ export function createPricingRegistry(options = {}) {
     return crypto.createHash('sha256').update(String(text ?? '').trim(), 'utf8').digest('hex');
   }
 
+  let inflightBrandLogosRefresh = null;
+
   async function fetchBrandLogos(now, force = false) {
     if (!fetchFn) return false;
     if (disableAutoSync && !force) return false;
     if (!force && !brandLogosNeedFetch(now, false)) return false;
+    if (inflightBrandLogosRefresh && !force) return inflightBrandLogosRefresh;
     const gen = ++brandLogosRefreshGen;
-    try {
-      let placeholderHash = KNOWN_PLACEHOLDER_SVG_SHA256;
+    const perReqTimeoutMs = Math.min(fetchTimeoutMs, 4000);
+    const run = (async () => {
       try {
-        const probe = await fetchText(fetchFn, MODELS_DEV_PLACEHOLDER_PROBE_URL, fetchTimeoutMs);
-        if (typeof probe === 'string' && probe.trim()) {
-          placeholderHash = hashSvgText(probe);
+        let placeholderHash = KNOWN_PLACEHOLDER_SVG_SHA256;
+        try {
+          const probe = await fetchText(fetchFn, MODELS_DEV_PLACEHOLDER_PROBE_URL, perReqTimeoutMs);
+          if (typeof probe === 'string' && probe.trim()) {
+            placeholderHash = hashSvgText(probe);
+          }
+        } catch {
+          // Keep the known upstream placeholder hash as fallback.
         }
-      } catch {
-        // Keep the known upstream placeholder hash as fallback.
-      }
-      if (gen !== brandLogosRefreshGen) return false;
+        if (gen !== brandLogosRefreshGen) return false;
 
-      const isPlaceholder = (text) => {
-        const hash = hashSvgText(text);
-        return hash === placeholderHash || hash === KNOWN_PLACEHOLDER_SVG_SHA256;
-      };
+        const isPlaceholder = (text) => {
+          const hash = hashSvgText(text);
+          return hash === placeholderHash || hash === KNOWN_PLACEHOLDER_SVG_SHA256;
+        };
 
-      const nextPlatforms = { ...brandLogosPlatforms };
-      const nextProviders = { ...brandLogosProviders };
-      let anyValid = false;
-      let changed = false;
+        const nextPlatforms = { ...brandLogosPlatforms };
+        const nextProviders = { ...brandLogosProviders };
+        let anyValid = false;
+        let changed = false;
 
-      for (const key of ['agy', 'gpt', 'opc']) {
-        const urls = PLATFORM_LOGO_URLS[key] || [];
-        for (const url of urls) {
+        const fetchOnePlatform = async (key) => {
+          const urls = PLATFORM_LOGO_URLS[key] || [];
+          for (const url of urls) {
+            try {
+              const text = await fetchText(fetchFn, url, perReqTimeoutMs);
+              if (typeof text !== 'string' || !text.trim()) continue;
+              if (isPlaceholder(text)) continue;
+              const clean = sanitizeBrandSvg(text);
+              if (!clean) continue;
+              if (nextPlatforms[key] !== clean) {
+                nextPlatforms[key] = clean;
+                changed = true;
+              }
+              anyValid = true;
+              return true;
+            } catch {
+              // Try next mirror.
+            }
+          }
+          return false;
+        };
+
+        const fetchOneProvider = async (id) => {
           try {
-            const text = await fetchText(fetchFn, url, fetchTimeoutMs);
-            if (typeof text !== 'string' || !text.trim()) continue;
-            if (isPlaceholder(text)) continue;
+            const text = await fetchText(fetchFn, PROVIDER_LOGO_URL(id), perReqTimeoutMs);
+            if (typeof text !== 'string' || !text.trim()) return false;
+            if (isPlaceholder(text)) return false;
             const clean = sanitizeBrandSvg(text);
-            if (!clean) continue;
-            if (nextPlatforms[key] !== clean) {
-              nextPlatforms[key] = clean;
+            if (!clean) return false;
+            if (nextProviders[id] !== clean) {
+              nextProviders[id] = clean;
               changed = true;
             }
             anyValid = true;
-            break;
+            return true;
           } catch {
-            // Try next mirror.
+            // Keep last-known-good or builtin fallback for this provider.
+            return false;
           }
-        }
-      }
+        };
 
-      for (const id of collectActiveProviderIds()) {
-        try {
-          const text = await fetchText(fetchFn, PROVIDER_LOGO_URL(id), fetchTimeoutMs);
-          if (typeof text !== 'string' || !text.trim()) continue;
-          if (isPlaceholder(text)) continue;
-          const clean = sanitizeBrandSvg(text);
-          if (!clean) continue;
-          if (nextProviders[id] !== clean) {
-            nextProviders[id] = clean;
-            changed = true;
+        const activeProviderIds = collectActiveProviderIds();
+        await Promise.all([
+          ...['agy', 'gpt', 'opc'].map((key) => fetchOnePlatform(key)),
+          ...activeProviderIds.map((id) => fetchOneProvider(id)),
+        ]);
+        if (gen !== brandLogosRefreshGen) return false;
+
+        if (!anyValid) {
+          brandLogosLastFailedAtMs = now;
+          return false;
+        }
+        brandLogosPlatforms = nextPlatforms;
+        brandLogosProviders = nextProviders;
+        const allPlatformsPresent = ['agy', 'gpt', 'opc'].every(
+          (k) => typeof brandLogosPlatforms[k] === 'string' && brandLogosPlatforms[k].length > 0,
+        );
+        if (allPlatformsPresent) {
+          brandLogosSyncedAtMs = now;
+          brandLogosLastFailedAtMs = null;
+        } else {
+          // Partial platform failure: persist what succeeded, but retry after backoff.
+          brandLogosSyncedAtMs = null;
+          brandLogosLastFailedAtMs = now;
+        }
+        brandLogosSource = 'upstream';
+        if (changed) bumpPricingVersion();
+        if (brandLogosCachePath) {
+          const platformsPayload = {};
+          for (const key of ['agy', 'gpt', 'opc']) {
+            if (typeof brandLogosPlatforms[key] === 'string' && brandLogosPlatforms[key]) {
+              platformsPayload[key] = brandLogosPlatforms[key];
+            }
           }
-          anyValid = true;
-        } catch {
-          // Keep last-known-good or builtin fallback for this provider.
+          writeJsonAtomic(brandLogosCachePath, {
+            version: BRAND_LOGOS_CACHE_SCHEMA_VERSION,
+            syncedAt: allPlatformsPresent ? new Date(now).toISOString() : null,
+            source: 'upstream',
+            platforms: platformsPayload,
+            providers: brandLogosProviders,
+          });
         }
-      }
-      if (gen !== brandLogosRefreshGen) return false;
-
-      if (!anyValid) {
+        return true;
+      } catch {
         brandLogosLastFailedAtMs = now;
         return false;
+      } finally {
+        if (inflightBrandLogosRefresh === run) inflightBrandLogosRefresh = null;
       }
-      brandLogosPlatforms = nextPlatforms;
-      brandLogosProviders = nextProviders;
-      brandLogosSyncedAtMs = now;
-      brandLogosLastFailedAtMs = null;
-      brandLogosSource = 'upstream';
-      if (changed) bumpPricingVersion();
-      if (brandLogosCachePath) {
-        const platformsPayload = {};
-        for (const key of ['agy', 'gpt', 'opc']) {
-          if (typeof brandLogosPlatforms[key] === 'string' && brandLogosPlatforms[key]) {
-            platformsPayload[key] = brandLogosPlatforms[key];
-          }
-        }
-        writeJsonAtomic(brandLogosCachePath, {
-          version: BRAND_LOGOS_CACHE_SCHEMA_VERSION,
-          syncedAt: new Date(now).toISOString(),
-          source: 'upstream',
-          platforms: platformsPayload,
-          providers: brandLogosProviders,
-        });
-      }
-      return true;
+    })();
+    inflightBrandLogosRefresh = run;
+    return run;
+  }
+
+  async function ensureBrandLogosFresh({ nowMs, force = false } = {}) {
+    if (!fetchFn) return false;
+    if (disableAutoSync && !force) return false;
+    const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : nowFn();
+    if (!force && !brandLogosNeedFetch(now, false)) return false;
+    try {
+      return await fetchBrandLogos(now, force);
     } catch {
-      brandLogosLastFailedAtMs = now;
       return false;
     }
   }
@@ -3362,6 +3518,7 @@ export function createPricingRegistry(options = {}) {
     getCatalogSnapshot,
     getBrandLogos,
     fetchBrandLogos,
+    ensureBrandLogosFresh,
     getPricingVersion,
     get pricingVersion() {
       return pricingVersion;

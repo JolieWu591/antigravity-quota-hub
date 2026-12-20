@@ -39,33 +39,320 @@
     gpt: 'Codex',
     opc: 'OpenCode',
   });
-  // Exact 1:1 vendor SVG paths shared with sidecar/ui/hub.js PRICING_LOGOS.
-  const VENDOR_ICON_SPECS = Object.freeze({
-    agy: {
-      viewBox: '2 2 36 36',
-      paths: [
-        {
-          d: 'M37 20.034C27.8809 20.5837 20.5808 27.8809 20.0326 37H19.966C19.4163 27.8809 12.1177 20.5837 3 20.034V19.9674C12.1191 19.4163 19.4163 12.1191 19.966 3H20.0326C20.5822 12.1191 27.8809 19.4163 37 19.9674V20.034Z',
-        },
-      ],
-    },
-    gpt: {
-      viewBox: '4.5 4.5 31 31',
-      paths: [
-        {
-          d: 'M32.8377 17.282C33.2127 16.25 33.3072 15.218 33.2127 14.1875C33.1197 13.1571 32.7447 12.1251 32.2752 11.1876C31.4322 9.78209 30.2127 8.6571 28.8072 8.0001C27.3072 7.34461 25.7127 7.15711 24.1197 7.53211C23.3698 6.78212 22.5253 6.12512 21.5878 5.65713C20.6503 5.18913 19.5253 5.00013 18.4948 5.00013C16.8851 4.99074 15.3125 5.48246 13.9948 6.40712C12.6824 7.34311 11.7449 8.6571 11.2754 10.1571C10.1504 10.4376 9.21289 10.9071 8.27539 11.4696C7.4324 12.1251 6.77541 12.9696 6.21291 13.8126C5.36992 15.2195 5.08792 16.8125 5.27542 18.407C5.46399 19.9968 6.11605 21.496 7.1504 22.718C6.79608 23.7086 6.66795 24.7659 6.77541 25.8124C6.86991 26.8444 7.2449 27.8749 7.7129 28.8124C8.55739 30.2194 9.77538 31.3444 11.1824 31.9999C12.6824 32.6569 14.2753 32.8444 15.8698 32.4694C16.6198 33.2194 17.4628 33.8749 18.4003 34.3444C19.3378 34.8139 20.4628 34.9999 21.4948 34.9999C23.1043 35.0097 24.6769 34.5185 25.9947 33.5944C27.3072 32.6569 28.2447 31.3444 28.7127 29.8444C29.7719 29.6432 30.7682 29.1934 31.6197 28.5319C32.4627 27.8749 33.2127 27.1249 33.6822 26.1874C34.5251 24.7819 34.8071 23.1875 34.6196 21.5945C34.4322 20 33.8697 18.5015 32.8377 17.282ZM21.5878 33.0304C20.0878 33.0304 18.9628 32.5609 17.9323 31.7179C17.9323 31.7179 18.0253 31.6234 18.1198 31.6234L24.1197 28.1554C24.2862 28.0803 24.4196 27.9469 24.4947 27.7804C24.5698 27.636 24.6021 27.4731 24.5877 27.3109V18.875L27.1197 20.375V27.3124C27.1455 28.0547 27.0215 28.7945 26.755 29.4878C26.4885 30.181 26.085 30.8134 25.5687 31.3473C25.0523 31.8811 24.4337 32.3054 23.7497 32.5949C23.0658 32.8843 22.3305 33.0314 21.5878 33.0304ZM9.49488 27.8749C8.83789 26.7499 8.55739 25.4374 8.83789 24.125C8.83789 24.125 8.93239 24.2195 9.02539 24.2195L15.0253 27.6874C15.1693 27.7638 15.3325 27.7966 15.4948 27.7819C15.6823 27.7819 15.8698 27.7819 15.9628 27.6874L23.2753 23.4695V26.3749L17.1823 29.9374C16.5506 30.3042 15.8527 30.5427 15.1287 30.6393C14.4046 30.7358 13.6686 30.6884 12.9629 30.4999C11.4629 30.1249 10.2449 29.1874 9.49488 27.8749ZM7.9004 14.8445C8.56239 13.7234 9.58826 12.8627 10.8074 12.4056V19.532C10.8074 19.718 10.8074 19.907 10.9004 20C10.9755 20.1665 11.1089 20.2998 11.2754 20.375L18.5878 24.5944L16.0573 26.0944L10.0574 22.625C9.41842 22.2639 8.85742 21.7797 8.40684 21.2004C7.95627 20.6211 7.62506 19.9582 7.4324 19.25C7.05741 17.8445 7.1504 16.157 7.9004 14.8445ZM28.6197 19.625L21.3073 15.407L23.8377 13.9071L29.8377 17.375C30.7752 17.9375 31.5252 18.6875 31.9947 19.625C32.4642 20.5625 32.7447 21.5945 32.6502 22.7195C32.5603 23.7755 32.1699 24.7837 31.5252 25.6249C30.8697 26.4694 30.0252 27.1249 28.9947 27.4999V20.375C28.9947 20.1875 28.9947 20 28.9002 19.907C28.9002 19.907 28.8072 19.718 28.6197 19.625ZM31.1502 15.875C31.1502 15.875 31.0572 15.782 30.9627 15.782L24.9627 12.3126C24.7752 12.2196 24.6822 12.2196 24.4947 12.2196C24.3072 12.2196 24.1197 12.2196 24.0252 12.3126L16.7128 16.532V13.6251L22.8073 10.0626C23.7448 9.50009 24.7752 9.31259 25.9002 9.31259C26.9322 9.31259 27.9627 9.68759 28.9002 10.3446C29.7447 11.0001 30.4947 11.8446 30.8697 12.7821C31.2447 13.7196 31.3377 14.8445 31.1502 15.875ZM15.4003 21.125L12.8699 19.625V12.5946C12.8699 11.5626 13.1503 10.4376 13.7128 9.59459C14.2753 8.6571 15.1198 8.0001 16.0573 7.53211C17.0127 7.05249 18.0956 6.88812 19.1503 7.06261C20.1823 7.15711 21.2128 7.62511 22.0573 8.2821C22.0573 8.2821 21.9628 8.3751 21.8698 8.3751L15.8698 11.8446C15.7033 11.9197 15.57 12.0531 15.4948 12.2196C15.4003 12.4071 15.4003 12.5001 15.4003 12.6876V21.125ZM16.7128 18.125L19.9948 16.25L23.2753 18.125V21.875L19.9948 23.75L16.7128 21.875V18.125Z',
-        },
-      ],
-    },
-    opc: {
-      viewBox: '2.5 2.5 19 19',
-      fill: 'none',
-      paths: [
-        { d: 'M15.6 17.4H8.4V10.2H15.6V17.4Z', fillOpacity: '0.4' },
-        { d: 'M15.6 6.6H8.4V17.4H15.6V6.6ZM19.2 21H4.8V3H19.2V21Z' },
-      ],
-    },
+  // Official brand logos: offline fallback mirrors sidecar/lib/builtin-snapshot.json
+  // logos.platforms; live /api/quota brandLogos override these at runtime.
+  const BRAND_LOGOS_STORAGE_KEY = 'ag_ext_brand_logos_v1';
+  const BRAND_LOGO_MAX_BYTES = 32768;
+  const BRAND_LOGO_KEYS = Object.freeze(['agy', 'gpt', 'opc']);
+  const BRAND_LOGO_FALLBACKS = Object.freeze({
+    agy: Object.freeze({
+      svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><mask height=\"23\" id=\"lobe-icons-antigravity-0-_R_0_\" maskUnits=\"userSpaceOnUse\" width=\"24\" x=\"0\" y=\"1\"><path d=\"M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z\" fill=\"#fff\"></path></mask><g mask=\"url(#lobe-icons-antigravity-0-_R_0_)\"><g filter=\"url(#lobe-icons-antigravity-1-_R_0_)\"><path d=\"M-1.018-3.992c-.408 3.591 2.686 6.89 6.91 7.37 4.225.48 7.98-2.043 8.387-5.633.408-3.59-2.686-6.89-6.91-7.37-4.225-.479-7.98 2.043-8.387 5.633z\" fill=\"#FFE432\"></path></g><g filter=\"url(#lobe-icons-antigravity-2-_R_0_)\"><path d=\"M15.269 7.747c1.058 4.557 5.691 7.374 10.348 6.293 4.657-1.082 7.575-5.653 6.516-10.21-1.058-4.556-5.691-7.374-10.348-6.292-4.657 1.082-7.575 5.653-6.516 10.21z\" fill=\"#FC413D\"></path></g><g filter=\"url(#lobe-icons-antigravity-3-_R_0_)\"><path d=\"M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z\" fill=\"#00B95C\"></path></g><g filter=\"url(#lobe-icons-antigravity-4-_R_0_)\"><path d=\"M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z\" fill=\"#00B95C\"></path></g><g filter=\"url(#lobe-icons-antigravity-5-_R_0_)\"><path d=\"M-7.608 14.703c3.352 3.424 9.126 3.208 12.896-.483 3.77-3.69 4.108-9.459.756-12.883C2.69-2.087-3.083-1.871-6.853 1.82c-3.77 3.69-4.108 9.458-.755 12.883z\" fill=\"#00B95C\"></path></g><g filter=\"url(#lobe-icons-antigravity-6-_R_0_)\"><path d=\"M9.932 27.617c1.04 4.482 5.384 7.303 9.7 6.3 4.316-1.002 6.971-5.448 5.93-9.93-1.04-4.483-5.384-7.304-9.7-6.301-4.316 1.002-6.971 5.448-5.93 9.93z\" fill=\"#3186FF\"></path></g><g filter=\"url(#lobe-icons-antigravity-7-_R_0_)\"><path d=\"M2.572-8.185C.392-3.329 2.778 2.472 7.9 4.771c5.122 2.3 11.042.227 13.222-4.63 2.18-4.855-.205-10.656-5.327-12.955-5.122-2.3-11.042-.227-13.222 4.63z\" fill=\"#FBBC04\"></path></g><g filter=\"url(#lobe-icons-antigravity-8-_R_0_)\"><path d=\"M-3.267 38.686c-5.277-2.072 3.742-19.117 5.984-24.83 2.243-5.712 8.34-8.664 13.616-6.592 5.278 2.071 11.533 13.482 9.29 19.195-2.242 5.713-23.613 14.298-28.89 12.227z\" fill=\"#3186FF\"></path></g><g filter=\"url(#lobe-icons-antigravity-9-_R_0_)\"><path d=\"M28.71 17.471c-1.413 1.649-5.1.808-8.236-1.878-3.135-2.687-4.531-6.201-3.118-7.85 1.412-1.649 5.1-.808 8.235 1.878s4.532 6.2 3.119 7.85z\" fill=\"#749BFF\"></path></g><g filter=\"url(#lobe-icons-antigravity-10-_R_0_)\"><path d=\"M18.163 9.077c5.81 3.93 12.502 4.19 14.946.577 2.443-3.612-.287-9.727-6.098-13.658-5.81-3.931-12.502-4.19-14.946-.577-2.443 3.612.287 9.727 6.098 13.658z\" fill=\"#FC413D\"></path></g><g filter=\"url(#lobe-icons-antigravity-11-_R_0_)\"><path d=\"M-.915 2.684c-1.44 3.473-.97 6.967 1.05 7.804 2.02.837 4.824-1.3 6.264-4.772 1.44-3.473.97-6.967-1.05-7.804-2.02-.837-4.824 1.3-6.264 4.772z\" fill=\"#FFEE48\"></path></g></g><defs><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"17.587\" id=\"lobe-icons-antigravity-1-_R_0_\" width=\"19.838\" x=\"-3.288\" y=\"-11.917\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"1.117\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"38.565\" id=\"lobe-icons-antigravity-2-_R_0_\" width=\"38.9\" x=\"4.251\" y=\"-13.493\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"5.4\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"36.517\" id=\"lobe-icons-antigravity-3-_R_0_\" width=\"40.955\" x=\"-21.889\" y=\"-10.592\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"4.591\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"36.517\" id=\"lobe-icons-antigravity-4-_R_0_\" width=\"40.955\" x=\"-21.889\" y=\"-10.592\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"4.591\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"36.595\" id=\"lobe-icons-antigravity-5-_R_0_\" width=\"36.632\" x=\"-19.099\" y=\"-10.278\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"4.591\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"34.087\" id=\"lobe-icons-antigravity-6-_R_0_\" width=\"33.533\" x=\".981\" y=\"8.758\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"4.363\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"35.276\" id=\"lobe-icons-antigravity-7-_R_0_\" width=\"35.978\" x=\"-6.143\" y=\"-21.659\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"3.954\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"46.523\" id=\"lobe-icons-antigravity-8-_R_0_\" width=\"45.114\" x=\"-11.96\" y=\"-.46\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"3.531\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"24.054\" id=\"lobe-icons-antigravity-9-_R_0_\" width=\"25.094\" x=\"10.485\" y=\".58\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"3.159\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"30.007\" id=\"lobe-icons-antigravity-10-_R_0_\" width=\"33.508\" x=\"5.833\" y=\"-12.467\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"2.669\"></feGaussianBlur></filter><filter color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\" height=\"26.151\" id=\"lobe-icons-antigravity-11-_R_0_\" width=\"22.194\" x=\"-8.355\" y=\"-8.876\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_977_115\" stdDeviation=\"3.303\"></feGaussianBlur></filter></defs></svg>",
+      multicolor: true,
+    }),
+    gpt: Object.freeze({
+      svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M19.503 0H4.496A4.496 4.496 0 000 4.496v15.007A4.496 4.496 0 004.496 24h15.007A4.496 4.496 0 0024 19.503V4.496A4.496 4.496 0 0019.503 0z\" fill=\"#fff\"></path><path d=\"M9.064 3.344a4.578 4.578 0 012.285-.312c1 .115 1.891.54 2.673 1.275.01.01.024.017.037.021a.09.09 0 00.043 0 4.55 4.55 0 013.046.275l.047.022.116.057a4.581 4.581 0 012.188 2.399c.209.51.313 1.041.315 1.595a4.24 4.24 0 01-.134 1.223.123.123 0 00.03.115c.594.607.988 1.33 1.183 2.17.289 1.425-.007 2.71-.887 3.854l-.136.166a4.548 4.548 0 01-2.201 1.388.123.123 0 00-.081.076c-.191.551-.383 1.023-.74 1.494-.9 1.187-2.222 1.846-3.711 1.838-1.187-.006-2.239-.44-3.157-1.302a.107.107 0 00-.105-.024c-.388.125-.78.143-1.204.138a4.441 4.441 0 01-1.945-.466 4.544 4.544 0 01-1.61-1.335c-.152-.202-.303-.392-.414-.617a5.81 5.81 0 01-.37-.961 4.582 4.582 0 01-.014-2.298.124.124 0 00.006-.056.085.085 0 00-.027-.048 4.467 4.467 0 01-1.034-1.651 3.896 3.896 0 01-.251-1.192 5.189 5.189 0 01.141-1.6c.337-1.112.982-1.985 1.933-2.618.212-.141.413-.251.601-.33.215-.089.43-.164.646-.227a.098.098 0 00.065-.066 4.51 4.51 0 01.829-1.615 4.535 4.535 0 011.837-1.388zm3.482 10.565a.637.637 0 000 1.272h3.636a.637.637 0 100-1.272h-3.636zM8.462 9.23a.637.637 0 00-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 101.095.649l1.454-2.455a.636.636 0 00.005-.64L8.462 9.23z\" fill=\"url(#lobe-icons-codex-_R_0_)\"></path><defs><linearGradient gradientUnits=\"userSpaceOnUse\" id=\"lobe-icons-codex-_R_0_\" x1=\"12\" x2=\"12\" y1=\"3\" y2=\"21\"><stop stop-color=\"#B1A7FF\"></stop><stop offset=\".5\" stop-color=\"#7A9DFF\"></stop><stop offset=\"1\" stop-color=\"#3941FF\"></stop></linearGradient></defs></svg>",
+      multicolor: true,
+    }),
+    opc: Object.freeze({
+      svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\"><path d=\"M15.6 17.4H8.4V10.2H15.6V17.4Z\" fill=\"currentColor\" fill-opacity=\"0.4\"/><path d=\"M15.6 6.6H8.4V17.4H15.6V6.6ZM19.2 21H4.8V3H19.2V21Z\" fill=\"currentColor\"/></svg>",
+      multicolor: false,
+    }),
   });
+  const BRAND_SVG_UNSAFE_PATTERNS = [
+    /<\s*script\b/i,
+    /<\s*foreignObject\b/i,
+    /on[a-z]+\s*=/i,
+    /javascript\s*:/i,
+    /vbscript\s*:/i,
+  ];
+
+  function utf8ByteLength(str) {
+    let bytes = 0;
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      if (code < 0x80) bytes += 1;
+      else if (code < 0x800) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    }
+    return bytes;
+  }
+
+  const ALLOWED_BRAND_SVG_TAGS = {
+    svg: 1, g: 1, path: 1, circle: 1, ellipse: 1, rect: 1, polygon: 1, polyline: 1, line: 1,
+    defs: 1, lineargradient: 1, radialgradient: 1, stop: 1, clippath: 1, mask: 1, filter: 1,
+    fegaussianblur: 1, feflood: 1, feblend: 1, fecolormatrix: 1, fecomposite: 1, feoffset: 1,
+    femerge: 1, femergenode: 1,
+  };
+  const ALLOWED_BRAND_SVG_ATTRS = {
+    'aria-hidden': 1, class: 1, 'clip-path': 1, 'clip-rule': 1, color: 1,
+    'color-interpolation-filters': 1, cx: 1, cy: 1, d: 1, dx: 1, dy: 1, fill: 1,
+    'fill-opacity': 1, 'fill-rule': 1, filter: 1, filterunits: 1, 'flood-color': 1,
+    'flood-opacity': 1, fr: 1, fx: 1, fy: 1, gradienttransform: 1, gradientunits: 1,
+    height: 1, href: 1, id: 1, in: 1, in2: 1, mask: 1, 'mask-type': 1, maskunits: 1,
+    mode: 1, offset: 1, opacity: 1, operator: 1, points: 1, preserveaspectratio: 1,
+    r: 1, result: 1, rx: 1, ry: 1, 'shape-rendering': 1, spreadmethod: 1,
+    stddeviation: 1, 'stop-color': 1, 'stop-opacity': 1, stroke: 1, 'stroke-dasharray': 1,
+    'stroke-dashoffset': 1, 'stroke-linecap': 1, 'stroke-linejoin': 1, 'stroke-miterlimit': 1,
+    'stroke-opacity': 1, 'stroke-width': 1, transform: 1, type: 1, values: 1,
+    viewbox: 1, width: 1, x: 1, x1: 1, x2: 1, 'xlink:href': 1, xmlns: 1, 'xmlns:xlink': 1,
+    y: 1, y1: 1, y2: 1,
+  };
+
+  function decodeBrandSvgEntities(value) {
+    return String(value || '')
+      .replace(/&#x([0-9a-f]+);?/gi, function (_, hex) {
+        const cp = parseInt(hex, 16);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+      })
+      .replace(/&#(\d+);?/g, function (_, dec) {
+        const cp = parseInt(dec, 10);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+      })
+      .replace(/&colon;/gi, ':')
+      .replace(/&tab;|&newline;/gi, '');
+  }
+
+  function isMulticolorBrandSvgText(svg) {
+    if (typeof svg !== 'string' || !svg) return false;
+    if (/<(?:linearGradient|radialGradient)\b/i.test(svg)) return true;
+    return /#[0-9a-f]{3,8}\b/i.test(svg) || /\brgba?\s*\(/i.test(svg) || /\bhsla?\s*\(/i.test(svg);
+  }
+
+  function isStrictSafeBrandSvg(svg) {
+    if (typeof svg !== 'string') return false;
+    const text = svg.trim();
+    if (!text || !text.startsWith('<svg') || !text.endsWith('</svg>')) return false;
+    if (utf8ByteLength(text) > BRAND_LOGO_MAX_BYTES) return false;
+    if (/<\?|<!/.test(text)) return false;
+    for (let i = 0; i < BRAND_SVG_UNSAFE_PATTERNS.length; i++) {
+      if (BRAND_SVG_UNSAFE_PATTERNS[i].test(text)) return false;
+    }
+    const tagRe = /<\/?([A-Za-z][A-Za-z0-9:.-]*)([^<>]*)>/g;
+    let m;
+    let lastIndex = 0;
+    let svgOpen = 0;
+    let svgClose = 0;
+    let rootClosed = false;
+    let hasViewBox = false;
+    while ((m = tagRe.exec(text))) {
+      if (text.slice(lastIndex, m.index).trim()) return false;
+      lastIndex = tagRe.lastIndex;
+      const full = m[0];
+      const isClose = full.startsWith('</');
+      const tagLower = m[1].toLowerCase();
+      if (!ALLOWED_BRAND_SVG_TAGS[tagLower]) return false;
+      if (isClose) {
+        if (String(m[2] || '').trim()) return false;
+        if (tagLower === 'svg') {
+          svgClose += 1;
+          if (svgClose > 1) return false;
+          rootClosed = true;
+        }
+        continue;
+      }
+      if (rootClosed) return false;
+      let attrText = String(m[2] || '').replace(/\/\s*$/, '').trim();
+      if (tagLower === 'svg') {
+        svgOpen += 1;
+        if (svgOpen > 1) return false;
+      } else if (svgOpen !== 1) {
+        return false;
+      }
+      let pos = 0;
+      while (pos < attrText.length) {
+        while (pos < attrText.length && /\s/.test(attrText[pos])) pos++;
+        if (pos >= attrText.length) break;
+        const nm = /^([A-Za-z_:][A-Za-z0-9_.:-]*)/.exec(attrText.slice(pos));
+        if (!nm) return false;
+        const attrName = nm[1];
+        const attrLower = attrName.toLowerCase();
+        pos += attrName.length;
+        while (pos < attrText.length && /\s/.test(attrText[pos])) pos++;
+        if (attrText[pos] !== '=') return false;
+        pos++;
+        while (pos < attrText.length && /\s/.test(attrText[pos])) pos++;
+        const q = attrText[pos];
+        if (q !== '"' && q !== "'") return false;
+        pos++;
+        const end = attrText.indexOf(q, pos);
+        if (end === -1) return false;
+        const val = attrText.slice(pos, end);
+        pos = end + 1;
+        if (/^on[a-z]+$/i.test(attrName) || attrLower === 'style' || !ALLOWED_BRAND_SVG_ATTRS[attrLower]) {
+          return false;
+        }
+        const decoded = decodeBrandSvgEntities(val);
+        const compact = decoded.replace(/[\u0000-\u0020]+/g, '');
+        if (/(?:javascript:|vbscript:|data:|expression\s*\(|@import)/i.test(decoded) || /(?:javascript:|vbscript:|data:|expression\s*\(|@import)/i.test(compact)) {
+          return false;
+        }
+        if (attrLower === 'xmlns' || attrLower === 'xmlns:xlink') {
+          const ns = decoded.trim();
+          if (ns !== 'http://www.w3.org/2000/svg' && ns !== 'http://www.w3.org/1999/xlink') return false;
+        } else {
+          if (/https?:\/\//i.test(decoded) || /https?:\/\//i.test(compact)) return false;
+          if (attrLower === 'href' || attrLower === 'xlink:href') {
+            const target = decoded.trim();
+            if (!target.startsWith('#') || /[\s"'()<>]/.test(target)) return false;
+          }
+          const urlRe = /url\s*\(\s*(['"]?)([^)'"]*)\1\s*\)/gi;
+          let um;
+          while ((um = urlRe.exec(decoded))) {
+            const target = String(um[2] || '').trim();
+            if (!target.startsWith('#') || /[\s"'()<>]/.test(target)) return false;
+          }
+          if (/url\s*\(/i.test(decoded.replace(urlRe, ''))) return false;
+        }
+        if (tagLower === 'svg' && attrLower === 'viewbox') hasViewBox = true;
+      }
+    }
+    if (svgOpen !== 1 || svgClose !== 1 || !rootClosed || !hasViewBox) return false;
+    if (text.slice(lastIndex).trim()) return false;
+    return true;
+  }
+
+  function sanitizeBrandLogo(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (typeof raw.svg !== 'string') return null;
+    const svg = raw.svg.trim();
+    if (!isStrictSafeBrandSvg(svg)) return null;
+    // Always recompute multicolor from the validated SVG rather than trusting storage flags.
+    return { svg, multicolor: isMulticolorBrandSvgText(svg) };
+  }
+
+  function loadCachedBrandLogos() {
+    const loaded = {};
+    try {
+      const raw = window.localStorage.getItem(BRAND_LOGOS_STORAGE_KEY);
+      if (!raw) return loaded;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return loaded;
+      for (let i = 0; i < BRAND_LOGO_KEYS.length; i++) {
+        const key = BRAND_LOGO_KEYS[i];
+        const clean = sanitizeBrandLogo(parsed[key]);
+        if (clean) loaded[key] = clean;
+      }
+    } catch (e) {}
+    return loaded;
+  }
+
+  let liveBrandLogos = loadCachedBrandLogos();
+
+  function syncAgyCssLogoVar() {
+    try {
+      const agyLogo = resolveBrandLogo('agy');
+      if (!agyLogo || !agyLogo.svg) return;
+      const rootEl = document.documentElement;
+      if (rootEl && rootEl.style && typeof rootEl.style.setProperty === 'function') {
+        rootEl.style.setProperty(
+          '--ag-ext-agy-logo-url',
+          `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(agyLogo.svg)}")`,
+        );
+      }
+    } catch (e) {}
+  }
+
+  function persistBrandLogos() {
+    try {
+      const out = {};
+      for (let i = 0; i < BRAND_LOGO_KEYS.length; i++) {
+        const key = BRAND_LOGO_KEYS[i];
+        if (liveBrandLogos[key]) out[key] = liveBrandLogos[key];
+      }
+      window.localStorage.setItem(BRAND_LOGOS_STORAGE_KEY, JSON.stringify(out));
+    } catch (e) {}
+  }
+
+  function applyBrandLogosFromPayload(payload) {
+    if (!payload || typeof payload !== 'object') return false;
+    let changed = false;
+    let sawValid = false;
+    for (let i = 0; i < BRAND_LOGO_KEYS.length; i++) {
+      const key = BRAND_LOGO_KEYS[i];
+      const clean = sanitizeBrandLogo(payload[key]);
+      if (!clean) continue;
+      sawValid = true;
+      const prev = liveBrandLogos[key] || BRAND_LOGO_FALLBACKS[key];
+      if (!prev || prev.svg !== clean.svg || prev.multicolor !== clean.multicolor) {
+        changed = true;
+      }
+      liveBrandLogos[key] = clean;
+    }
+    if (sawValid) {
+      persistBrandLogos();
+      syncAgyCssLogoVar();
+    }
+    return changed;
+  }
+
+  function resolveBrandLogo(provider) {
+    const key = String(provider || '').toLowerCase();
+    const live = liveBrandLogos[key];
+    if (live && live.svg) return live;
+    return BRAND_LOGO_FALLBACKS[key] || null;
+  }
+
+  syncAgyCssLogoVar();
+
+  function parseSvgAttributes(attrText) {
+    const attrs = [];
+    const attrRe = /([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+    let m;
+    while ((m = attrRe.exec(String(attrText || '')))) {
+      attrs.push([m[1], m[2] !== undefined ? m[2] : m[3]]);
+    }
+    return attrs;
+  }
+
+  function buildInlineMonochromeSvg(rawSvg) {
+    const svgText = String(rawSvg || '').trim();
+    if (!svgText.startsWith('<svg') || !svgText.endsWith('</svg>')) return null;
+    const root = document.createElementNS(VENDOR_SVG_NS, 'svg');
+    const stack = [root];
+    const tagRe = /<(\/?)([A-Za-z][A-Za-z0-9:.-]*)([^<>]*?)(\/?)>/g;
+    let hasRoot = false;
+    let m;
+    while ((m = tagRe.exec(svgText))) {
+      const isClose = m[1] === '/';
+      const tagName = m[2];
+      const attrText = m[3] || '';
+      const selfClose = m[4] === '/';
+      if (isClose) {
+        if (stack.length > 1) stack.pop();
+        continue;
+      }
+      const parent = stack[stack.length - 1];
+      if (!parent) return null;
+      const node =
+        tagName.toLowerCase() === 'svg' && !hasRoot
+          ? root
+          : document.createElementNS(VENDOR_SVG_NS, tagName);
+      if (node === root) {
+        if (hasRoot) continue;
+        hasRoot = true;
+        node.setAttribute('class', 'ag-ext-brand-svg');
+        node.setAttribute('aria-hidden', 'true');
+      }
+      const attrs = parseSvgAttributes(attrText);
+      for (let i = 0; i < attrs.length; i++) {
+        const name = attrs[i][0];
+        const value = attrs[i][1];
+        if (node === root && (name === 'class' || name === 'aria-hidden' || name === 'xmlns')) continue;
+        node.setAttribute(name, value);
+      }
+      if (node !== root || parent !== root) {
+        parent.appendChild(node);
+      }
+      if (!selfClose) stack.push(node);
+    }
+    if (!hasRoot) return null;
+    return root;
+  }
 
   function buildVendorIconEl(provider, size, titleText) {
     const key = String(provider || '').toLowerCase();
@@ -77,21 +364,23 @@
     icon.style.height = `${dim}px`;
     const label = titleText === null || titleText === undefined ? '' : String(titleText).trim();
     if (label) icon.setAttribute('aria-label', label);
-    const spec = VENDOR_ICON_SPECS[key];
-    if (!spec) return icon;
-    const svg = document.createElementNS(VENDOR_SVG_NS, 'svg');
-    svg.setAttribute('class', 'ag-ext-brand-svg');
-    svg.setAttribute('viewBox', spec.viewBox);
-    svg.setAttribute('aria-hidden', 'true');
-    if (spec.fill) svg.setAttribute('fill', spec.fill);
-    for (const specPath of spec.paths) {
-      const path = document.createElementNS(VENDOR_SVG_NS, 'path');
-      path.setAttribute('d', specPath.d);
-      path.setAttribute('fill', 'currentColor');
-      if (specPath.fillOpacity) path.setAttribute('fill-opacity', specPath.fillOpacity);
-      svg.appendChild(path);
+    const logo = resolveBrandLogo(key);
+    if (!logo || !logo.svg) return icon;
+    if (logo.multicolor === true) {
+      const img = document.createElement('img');
+      img.className = 'ag-ext-brand-img';
+      img.setAttribute('alt', '');
+      img.setAttribute('aria-hidden', 'true');
+      img.setAttribute('src', `data:image/svg+xml;charset=utf-8,${encodeURIComponent(logo.svg)}`);
+      img.style.width = '100%';
+      img.style.height = '100%';
+      img.style.display = 'block';
+      img.style.objectFit = 'contain';
+      icon.appendChild(img);
+      return icon;
     }
-    icon.appendChild(svg);
+    const svgEl = buildInlineMonochromeSvg(logo.svg);
+    if (svgEl) icon.appendChild(svgEl);
     return icon;
   }
 
@@ -853,6 +1142,11 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       if (json && json.ok) {
+        const brandLogosChanged = applyBrandLogosFromPayload(json.brandLogos);
+        if (brandLogosChanged && !disposed) {
+          renderAllRows();
+          if (tooltipOpen && !isEditingAddForm()) renderTooltip();
+        }
         const nowMs = Date.now();
         const hasQuotaData = Boolean(json.gpt?.ok || json.opc?.ok);
         const hasUpcomingData = hasLiveUpcomingResets(json.upcomingResets, nowMs);

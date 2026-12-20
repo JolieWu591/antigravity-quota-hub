@@ -9,6 +9,11 @@ import vm from 'node:vm';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const UI_DIR = path.join(REPO_ROOT, 'sidecar', 'ui');
+const BUILTIN_SNAPSHOT_PATH = path.join(REPO_ROOT, 'sidecar', 'lib', 'builtin-snapshot.json');
+
+function readBuiltinSnapshot() {
+  return JSON.parse(fs.readFileSync(BUILTIN_SNAPSHOT_PATH, 'utf8'));
+}
 
 function readUi() {
   return {
@@ -56,7 +61,7 @@ test('Task Package D UI assets: 3-tab pricing drawer, read-only DeepSeek pills, 
     '我的订阅',
     '全部模型',
     'id="qh-pricing-search"',
-    'placeholder="搜索模型名称、ID 或供应商…"',
+    'placeholder="搜索模型名称、ID 或厂商…"',
     'id="qh-pricing-breadcrumb"',
     'id="qh-pricing-cards"',
     'id="qh-pricing-table-wrap"',
@@ -111,10 +116,20 @@ test('Task Package D UI assets: 3-tab pricing drawer, read-only DeepSeek pills, 
     'data-pricing-platform',
     'data-pricing-provider',
     'data-pricing-back',
-    'PRICING_LOGOS',
+    'BUILTIN_BRAND_LOGOS',
+    'brandLogosState',
+    'qh_brand_logos_v1',
+    'isSafeBrandSvg',
+    'renderBrandLogoMarkup',
+    'hydrateStaticBrandLogos',
+    'platformBaseKey',
+    'platformBaseDisplayName',
+    'platformSubPoolTag',
     'qh-pricing-logo-svg',
     '← 返回订阅平台',
-    '← 返回供应商',
+    '← 返回模型原厂',
+    '该模型原厂下暂无已收录模型',
+    '家模型原厂 · 实时同步自 models.dev',
     'DeepSeek 闲时 5 折',
     'DeepSeek 忙时',
     '非忙时时段',
@@ -207,6 +222,9 @@ test('Task Package D UI assets: 3-tab pricing drawer, read-only DeepSeek pills, 
     '.qh-tt-row',
     '.ta-kpi-help-dot',
     '.diag-price-pill',
+    '.diag-price-pill--tier',
+    '.ta-tier-tag',
+    '.qh-brand-img',
     '.ta-topbar-actions',
   ]) {
     assert.ok(css.includes(selector), `hub.css missing ${selector}`);
@@ -388,12 +406,20 @@ function makeFakeHubEnv({
       sel === '[data-subtab]' ? btns : [];
   }
 
+  const brandLogoEls = [];
+  for (const m of html.matchAll(/<span\b[^>]*\bdata-brand-logo="([^"]+)"[^>]*>/g)) {
+    const el = makeEl('', { brandLogo: m[1] });
+    brandLogoEls.push(el);
+    elementsById.set(`brand-logo-${brandLogoEls.length}`, el);
+  }
+
   function docQuerySelectorAll(sel) {
     if (sel === '.qh-panel') return panels;
     if (sel === '[data-diag-cur]') return currencyButtons.filter((b) => b.dataset.diagCur !== undefined);
     if (sel === '[data-ta-cur]') return currencyButtons.filter((b) => b.dataset.taCur !== undefined);
     if (sel === '[data-pricing-cur]') return currencyButtons.filter((b) => b.dataset.pricingCur !== undefined);
     if (sel === '[data-pricing-tab]') return pricingTabButtons;
+    if (sel === '[data-brand-logo]') return brandLogoEls;
     return [];
   }
 
@@ -513,6 +539,7 @@ function makeFakeHubEnv({
     pricingTabButtons,
     tabButtons,
     subTabButtons,
+    brandLogoEls,
     primaryTabsEl,
     resizeObservers,
     scrollToCalls,
@@ -586,12 +613,12 @@ function samplePricingPayload() {
       { id: 'anthropic', name: 'Anthropic', count: 1 },
       { id: 'google', name: 'Google', count: 3 },
       { id: 'deepseek', name: 'DeepSeek', count: 3 },
-      { id: 'minimax', name: 'MiniMax', count: 1 },
-      { id: 'xai', name: 'xAI', count: 0 },
-      { id: 'alibaba', name: 'Alibaba / Qwen', count: 0 },
-      { id: 'moonshotai', name: 'Moonshot / Kimi', count: 0 },
-      { id: 'zhipuai', name: 'Zhipu / GLM', count: 0 },
-      { id: 'xiaomi', name: 'Xiaomi / MiMo', count: 0 },
+      { id: 'minimax', name: 'MiniMax (minimax.io)', count: 1 },
+      { id: 'xai', name: 'SpaceXSI', count: 0 },
+      { id: 'alibaba', name: 'Alibaba', count: 0 },
+      { id: 'moonshotai', name: 'Moonshot AI', count: 0 },
+      { id: 'zhipuai', name: 'Zhipu AI', count: 0 },
+      { id: 'xiaomi', name: 'Xiaomi', count: 0 },
     ],
   };
 }
@@ -893,8 +920,22 @@ test('hub.js runtime: read-only DeepSeek pill, 3-tab pricing drill-down, favorit
   assert.ok(subCards.includes('Google AI Pro'));
   assert.ok(subCards.includes('ChatGPT Plus'));
   assert.ok(subCards.includes('OpenCode Go / Zen'));
-  assert.ok(subCards.includes('<svg'));
-  assert.equal(subCards.includes('<img'), false, 'platform cards must use inline SVG logos offline');
+  const snapshot = readBuiltinSnapshot();
+  const agyDataUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(snapshot.logos.platforms.agy)}`;
+  const gptDataUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(snapshot.logos.platforms.gpt)}`;
+  assert.equal(
+    (subCards.match(/<img class="qh-brand-img" alt="" aria-hidden="true"/g) || []).length,
+    2,
+    'multicolor AGY/Codex platform logos must render as <img> data URIs',
+  );
+  assert.ok(subCards.includes(`src="${agyDataUri}"`), 'Antigravity card must use official builtin-snapshot arch data URI');
+  assert.ok(subCards.includes(`src="${gptDataUri}"`), 'Codex card must use official builtin-snapshot mark data URI');
+  assert.equal(
+    (subCards.match(/<svg class="qh-brand-svg"/g) || []).length,
+    1,
+    'monochrome OpenCode platform logo must render inline as .qh-brand-svg',
+  );
+  assert.ok(subCards.includes('M15.6 6.6H8.4V17.4H15.6V6.6Z'), 'OpenCode card must use official builtin-snapshot vector');
   assert.equal(/https?:\/\//.test(subCards), false, 'platform cards must not reference network resources');
 
   // Drill into OPC subscription: breadcrumb + all OPC models newest-first + star toggles.
@@ -962,27 +1003,36 @@ test('hub.js runtime: read-only DeepSeek pill, 3-tab pricing drill-down, favorit
     'Anthropic',
     'Google',
     'DeepSeek',
-    'MiniMax',
-    'xAI',
-    'Alibaba / Qwen',
-    'Moonshot / Kimi',
-    'Zhipu / GLM',
-    'Xiaomi / MiMo',
+    'MiniMax (minimax.io)',
+    'SpaceXSI',
+    'Alibaba',
+    'Moonshot AI',
+    'Zhipu AI',
+    'Xiaomi',
   ]) {
     assert.ok(providerCards.includes(label), `provider card grid missing ${label}`);
   }
+  for (const oldLabel of ['Alibaba / Qwen', 'Moonshot / Kimi', 'Zhipu / GLM', 'Xiaomi / MiMo']) {
+    assert.equal(providerCards.includes(oldLabel), false, `provider card grid must not show handmade label ${oldLabel}`);
+  }
   assert.equal((providerCards.match(/data-pricing-provider=/g) || []).length, 10);
-  assert.equal((providerCards.match(/<svg/g) || []).length, 10, 'each provider card needs its own inline SVG logo');
-  assert.equal(providerCards.includes('<img'), false);
+  assert.equal((providerCards.match(/<svg class="qh-brand-svg"/g) || []).length, 10, 'each provider card needs its own inline SVG logo');
+  assert.equal(providerCards.includes('<img'), false, 'monochrome provider logos must stay inline SVG');
+  assert.ok(providerCards.includes('viewBox="0 0 40 40"'), 'provider logo must use builtin-snapshot 40x40 viewBox');
   assert.equal(/https?:\/\//.test(providerCards), false);
+  assert.ok(
+    env.elementsById.get('qh-pricing-foot').textContent.includes('共 10 家模型原厂 · 实时同步自 models.dev'),
+    'all-models provider grid footer must use 模型原厂 terminology',
+  );
 
   // Drill into DeepSeek provider: breadcrumb + models newest-to-oldest.
   clickDataset(env, 'qh-pricing-cards', { pricingProvider: 'deepseek' });
   assert.equal(cards.hidden, true);
   assert.equal(tableWrap.hidden, false);
-  assert.ok(breadcrumb.innerHTML.includes('← 返回供应商'));
+  assert.ok(breadcrumb.innerHTML.includes('← 返回模型原厂'));
   assert.ok(breadcrumb.innerHTML.includes('DeepSeek'));
   assert.ok(breadcrumb.innerHTML.includes('3 个模型'));
+  assert.ok(breadcrumb.innerHTML.includes('<svg class="qh-brand-svg"'), 'provider breadcrumb must reuse provider logo');
   const provBody = tbody.innerHTML;
   assert.ok(provBody.includes('deepseek-v4.1-flash · DeepSeek'));
   assert.ok(provBody.includes('deepseek-v3 · DeepSeek'));
@@ -1488,10 +1538,10 @@ test('provider display-name search matches consistently across all three pricing
   const clearSearch = () => env.elementsById.get('qh-pricing-search-clear').dispatch('click');
 
   const cases = [
-    { id: 'kimi-k3', other: 'qwen-4-max', queries: ['Moonshot / Kimi', 'moonshotai', 'Kimi K3', 'kimi-k3'] },
-    { id: 'qwen-4-max', other: 'glm-5', queries: ['Alibaba / Qwen', 'alibaba', 'Qwen 4 Max', 'qwen-4-max'] },
-    { id: 'glm-5', other: 'mimo-2', queries: ['Zhipu / GLM', 'zhipuai', 'GLM-5', 'glm-5'] },
-    { id: 'mimo-2', other: 'kimi-k3', queries: ['Xiaomi / MiMo', 'xiaomi', 'MiMo 2', 'mimo-2'] },
+    { id: 'kimi-k3', other: 'qwen-4-max', queries: ['Moonshot AI', 'moonshotai', 'Kimi K3', 'kimi-k3'] },
+    { id: 'qwen-4-max', other: 'glm-5', queries: ['Alibaba', 'alibaba', 'Qwen 4 Max', 'qwen-4-max'] },
+    { id: 'glm-5', other: 'mimo-2', queries: ['Zhipu AI', 'zhipuai', 'GLM-5', 'glm-5'] },
+    { id: 'mimo-2', other: 'kimi-k3', queries: ['Xiaomi', 'xiaomi', 'MiMo 2', 'mimo-2'] },
   ];
 
   // 常用模型 tab
@@ -2341,17 +2391,344 @@ test('review regressions: in-flight tokens race invalidated, cross-month RM cale
   assert.equal(pricingTableWrap.scrollLeft, 0, 'independent scroll container scrollLeft must reset');
 });
 
-test('pricing drawer vendor logos tighten all three viewBoxes for AGY, GPT/OpenAI, and OPC', () => {
-  const { js } = readUi();
-
-  const expectEntry = (key, viewBox, extra = '') => {
-    const prefix = `${key}: "<svg class=\\"qh-brand-svg\\" aria-hidden=\\"true\\" viewBox=\\"${viewBox}\\"${extra}`;
-    assert.ok(js.includes(prefix), `PRICING_LOGOS.${key} must use tightened viewBox="${viewBox}"`);
+test('brand logos use authentic builtin-snapshot fallbacks, persist live pricing brandLogos, hydrate static tabs, and keep platform/provider maps separate', async () => {
+  const { html, js } = readUi();
+  const snapshot = readBuiltinSnapshot();
+  const liveAgySvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true"><path id="live-platform-agy" d="M1 1h22v22H1z" fill="#123456"/></svg>';
+  const liveGptSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true"><path id="live-platform-gpt" d="M2 2h20v20H2z" fill="#654321"/></svg>';
+  const liveOpcSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true" fill="none"><path id="live-platform-opc" d="M3 3h18v18H3z" fill="currentColor"/></svg>';
+  const liveOpenaiSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" aria-hidden="true"><path id="live-provider-openai" d="M4 4h32v32H4z" fill="currentColor"/></svg>';
+  const payload = samplePricingPayload();
+  payload.brandLogos = {
+    platforms: {
+      agy: { svg: liveAgySvg, multicolor: true },
+      gpt: { svg: liveGptSvg, multicolor: true },
+      opc: { svg: liveOpcSvg, multicolor: false },
+    },
+    providers: {
+      openai: { svg: liveOpenaiSvg, multicolor: false },
+    },
   };
-  expectEntry('openai', '4.5 4.5 31 31');
-  expectEntry('gpt', '4.5 4.5 31 31');
-  expectEntry('agy', '2 2 36 36');
-  expectEntry('opc', '2.5 2.5 19 19', ' fill=\\"none\\"');
+  const env = makeFakeHubEnv({
+    html,
+    pricingPayload: payload,
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+  });
+  vm.runInNewContext(js, env.context);
+  await waitMs(40);
+
+  // Persisted state contains separated platforms/providers maps with live SVGs and multicolor flags.
+  const persisted = JSON.parse(env.localStorageMap.get('qh_brand_logos_v1'));
+  assert.equal(persisted.platforms.agy.svg, liveAgySvg);
+  assert.equal(persisted.platforms.agy.multicolor, true);
+  assert.equal(persisted.platforms.gpt.svg, liveGptSvg);
+  assert.equal(persisted.platforms.opc.svg, liveOpcSvg);
+  assert.equal(persisted.platforms.opc.multicolor, false);
+  assert.equal(persisted.providers.openai.svg, liveOpenaiSvg);
+  assert.equal(persisted.providers.openai.multicolor, false);
+  assert.equal(persisted.platforms.openai, undefined, 'providers must never be written into platforms');
+  assert.equal(persisted.providers.agy, undefined, 'platforms must never be written into providers');
+
+  // Static subtab spans are hydrated after pricing sync: multicolor -> <img>, monochrome -> inline SVG.
+  const staticByKey = {};
+  for (const el of env.brandLogoEls) staticByKey[el.dataset.brandLogo] = el.innerHTML;
+  assert.equal(
+    staticByKey.agy,
+    `<img class="qh-brand-img" alt="" aria-hidden="true" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(liveAgySvg)}" />`,
+  );
+  assert.equal(
+    staticByKey.gpt,
+    `<img class="qh-brand-img" alt="" aria-hidden="true" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(liveGptSvg)}" />`,
+  );
+  assert.ok(staticByKey.opc.includes('<svg class="qh-brand-svg"'));
+  assert.ok(staticByKey.opc.includes('id="live-platform-opc"'));
+  assert.equal(staticByKey.opc.includes('<img'), false);
+
+  env.elementsById.get('qh-diag-pricing-btn').dispatch('click');
+  await waitMs(30);
+  const cards = env.elementsById.get('qh-pricing-cards');
+  const breadcrumb = env.elementsById.get('qh-pricing-breadcrumb');
+  const tbody = env.elementsById.get('qh-pricing-tbody');
+
+  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'subscriptions' });
+  const subCards = cards.innerHTML;
+  assert.ok(subCards.includes(`src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(liveAgySvg)}"`));
+  assert.ok(subCards.includes(`src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(liveGptSvg)}"`));
+  assert.ok(subCards.includes('id="live-platform-opc"'));
+  assert.equal(subCards.includes('id="live-provider-openai"'), false, 'provider logo must not leak into platform cards');
+
+  clickDataset(env, 'qh-pricing-cards', { pricingPlatform: 'OPC' });
+  assert.ok(breadcrumb.innerHTML.includes('id="live-platform-opc"'), 'subscription breadcrumb uses platform kind');
+  clickDataset(env, 'qh-pricing-breadcrumb', { pricingBack: 'subscriptions' });
+  assert.ok(cards.innerHTML.includes('id="live-platform-opc"'));
+
+  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'all' });
+  const providerCards = cards.innerHTML;
+  assert.ok(providerCards.includes('id="live-provider-openai"'), 'provider card uses provider kind');
+  assert.equal(providerCards.includes('id="live-platform-agy"'), false, 'platform logo must not leak into provider cards');
+  assert.equal(providerCards.includes('id="live-platform-gpt"'), false, 'platform logo must not leak into provider cards');
+  assert.equal(providerCards.includes('id="live-platform-opc"'), false, 'platform logo must not leak into provider cards');
+  // Other providers keep authentic builtin-snapshot offline fallback (inline monochrome SVG).
+  assert.ok(providerCards.includes('M35.6638 9.91965'), 'DeepSeek fallback keeps authentic builtin-snapshot vector');
+
+  clickDataset(env, 'qh-pricing-cards', { pricingProvider: 'openai' });
+  assert.ok(breadcrumb.innerHTML.includes('id="live-provider-openai"'), 'provider breadcrumb uses provider kind');
+  assert.ok(tbody.innerHTML.includes('gpt-6.3-astra'));
+
+  // A fresh boot reads persisted live logos from localStorage even without brandLogos in pricing payload.
+  const persistedAgySvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true"><path id="persisted-agy" d="M5 5h14v14H5z" fill="#abcdef"/></svg>';
+  const env2 = makeFakeHubEnv({
+    html,
+    pricingPayload: samplePricingPayload(),
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+    initialStorage: {
+      qh_brand_logos_v1: JSON.stringify({
+        platforms: { agy: { svg: persistedAgySvg, multicolor: true }, gpt: { svg: snapshot.logos.platforms.gpt, multicolor: true }, opc: { svg: snapshot.logos.platforms.opc, multicolor: false } },
+        providers: {},
+      }),
+    },
+  });
+  vm.runInNewContext(js, env2.context);
+  await waitMs(40);
+  const persistedAgyEl = env2.brandLogoEls.find((el) => el.dataset.brandLogo === 'agy');
+  assert.ok(persistedAgyEl.innerHTML.includes(encodeURIComponent(persistedAgySvg)), 'persisted qh_brand_logos_v1 must hydrate on boot');
+});
+
+test('isSafeBrandSvg rejects dangerous live/persisted brand SVGs and falls back to builtin icons', async () => {
+  const { html, js } = readUi();
+  const snapshot = readBuiltinSnapshot();
+  const payload = samplePricingPayload();
+  payload.brandLogos = {
+    platforms: {
+      agy: { svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><script>alert(1)</script></svg>', multicolor: true },
+      gpt: { svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" onload="alert(1)"></svg>', multicolor: true },
+      opc: { svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><foreignObject></foreignObject></svg>', multicolor: false },
+    },
+    providers: {
+      openai: { svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><a href="javascript:alert(1)"></a></svg>', multicolor: false },
+    },
+  };
+  const unsafePersisted = {
+    platforms: {
+      agy: { svg: '<svg onclick="alert(1)" viewBox="0 0 24 24"></svg>', multicolor: true },
+    },
+    providers: {
+      openai: { svg: '<svg><script>alert(1)</script></svg>', multicolor: false },
+    },
+  };
+  const env = makeFakeHubEnv({
+    html,
+    pricingPayload: payload,
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+    initialStorage: { qh_brand_logos_v1: JSON.stringify(unsafePersisted) },
+  });
+  vm.runInNewContext(js, env.context);
+  await waitMs(40);
+
+  const storedRaw = String(env.localStorageMap.get('qh_brand_logos_v1') || '');
+  assert.equal(/<script|onload=|onclick=|javascript:|foreignObject/i.test(storedRaw), false, 'dangerous SVGs must never persist');
+
+  const agyEl = env.brandLogoEls.find((el) => el.dataset.brandLogo === 'agy');
+  assert.ok(
+    agyEl.innerHTML.includes(encodeURIComponent(snapshot.logos.platforms.agy)),
+    'unsafe live/persisted AGY logo must fall back to authentic builtin-snapshot arch',
+  );
+  const gptEl = env.brandLogoEls.find((el) => el.dataset.brandLogo === 'gpt');
+  assert.ok(gptEl.innerHTML.includes(encodeURIComponent(snapshot.logos.platforms.gpt)));
+  const opcEl = env.brandLogoEls.find((el) => el.dataset.brandLogo === 'opc');
+  assert.ok(opcEl.innerHTML.includes('M15.6 6.6H8.4V17.4H15.6V6.6Z'));
+
+  env.elementsById.get('qh-diag-pricing-btn').dispatch('click');
+  await waitMs(30);
+  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'all' });
+  const providerCards = env.elementsById.get('qh-pricing-cards').innerHTML;
+  assert.ok(providerCards.includes('M32.8377 17.282'), 'unsafe live OpenAI logo must fall back to builtin-snapshot vector');
+  assert.equal(providerCards.includes('javascript:'), false);
+  assert.equal(providerCards.includes('onload='), false);
+});
+
+test('diagnostics rows use unified platform capsule + secondary Go/Zen pill; Token Analytics 按模型 splits platform and tier chips', async () => {
+  const { html, js } = readUi();
+  const diagPayload = sampleDiagPayload();
+  diagPayload.items = [
+    {
+      ...diagPayload.items[0],
+      platform: 'opc-go',
+      title: 'Go 会话',
+      pricingPeriod: 'off_peak',
+      longContextApplied: true,
+      longContextThreshold: 272000,
+    },
+    {
+      ...diagPayload.items[1],
+      platform: 'opc-zen',
+      title: 'Zen 会话',
+      pricingPeriod: 'peak',
+      longContextApplied: false,
+    },
+  ];
+  const tokensPayload = sampleTokensPayload();
+  const baseModel = tokensPayload.view.models[0];
+  const baseRate = baseModel.rateSummary;
+  tokensPayload.view.models = [
+    { ...baseModel, model: 'deepseek-v4.1-flash', platform: 'opc', tier: 'opc-go', pool: 'OPC · Go', label: 'OpenCode · Go', rateSummary: baseRate },
+    { ...baseModel, model: 'deepseek-v4-pro', platform: 'opc', tier: 'opc-zen', pool: 'OPC · Zen', label: 'OpenCode · Zen', rateSummary: baseRate },
+    { ...baseModel, model: 'gpt-6.3-astra', platform: 'gpt', tier: 'gpt', pool: 'GPT', label: 'Codex', rateSummary: null },
+    { ...baseModel, model: 'gemini-4-neon', platform: 'agy', tier: 'agy', pool: 'AGY · Gemini', label: 'Antigravity', rateSummary: null },
+  ];
+  tokensPayload.view.pools = [
+    { ...baseModel, pool: 'OPC · Go', label: 'OpenCode · Go', rateSummary: baseRate },
+    { ...baseModel, pool: 'OPC · Zen', label: 'OpenCode · Zen', rateSummary: baseRate },
+  ];
+
+  const env = makeFakeHubEnv({
+    html,
+    pricingPayload: samplePricingPayload(),
+    diagPayload,
+    tokensPayload,
+  });
+  vm.runInNewContext(js, env.context);
+  await waitMs(40);
+
+  const diagTbody = env.elementsById.get('qh-diag-tbody').innerHTML;
+  assert.equal(diagTbody.includes('OpenCode · Go'), false, 'diagnostics title capsule must never show OpenCode · Go');
+  assert.equal(diagTbody.includes('OpenCode · Zen'), false, 'diagnostics title capsule must never show OpenCode · Zen');
+  assert.equal(
+    (diagTbody.match(/<span class="diag-src-tag">[\s\S]*?<span>OpenCode<\/span><\/span>/g) || []).length,
+    2,
+    'both OpenCode deliveries must share the unified OpenCode primary capsule',
+  );
+  assert.ok(
+    diagTbody.includes('<span class="diag-price-pill diag-price-pill--tier">Go</span><span class="diag-price-pill diag-price-pill--offpeak"'),
+    'Go sub-pool pill must precede the off-peak pricing pill on the second line',
+  );
+  assert.ok(
+    diagTbody.includes('<span class="diag-price-pill diag-price-pill--tier">Zen</span><span class="diag-price-pill diag-price-pill--peak"'),
+    'Zen sub-pool pill must precede the peak pricing pill on the second line',
+  );
+  assert.equal(/<span class="diag-price-pill diag-price-pill--tier"[^>]*title=/.test(diagTbody), false, 'tier pills must not use native title');
+
+  // Token Analytics 按模型: primary platform tag stays pure, tier chip renders right after it.
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(40);
+  const taPanel = env.elementsById.get('qh-ta-tab-panel').innerHTML;
+  const modelListHtml = taPanel.slice(taPanel.indexOf('<div class="ta-bar-list">'));
+  assert.match(
+    modelListHtml,
+    /<span class="ta-pool-tag"><span class="qh-inline-brand-icon qh-inline-brand-icon--sm qh-logo-opc"[^>]*>[\s\S]*?<\/span><span>OpenCode<\/span><\/span><span class="ta-tier-tag">Go<\/span>/,
+  );
+  assert.match(
+    modelListHtml,
+    /<span class="ta-pool-tag"><span class="qh-inline-brand-icon qh-inline-brand-icon--sm qh-logo-opc"[^>]*>[\s\S]*?<\/span><span>OpenCode<\/span><\/span><span class="ta-tier-tag">Zen<\/span>/,
+  );
+  assert.match(
+    modelListHtml,
+    /<span class="ta-pool-tag"><span class="qh-inline-brand-icon qh-inline-brand-icon--sm qh-logo-gpt"[^>]*>[\s\S]*?<\/span><span>Codex<\/span><\/span>/,
+  );
+  assert.match(
+    modelListHtml,
+    /<span class="ta-pool-tag"><span class="qh-inline-brand-icon qh-inline-brand-icon--sm qh-logo-agy"[^>]*>[\s\S]*?<\/span><span>Antigravity<\/span><\/span>/,
+  );
+  assert.equal(modelListHtml.includes('OpenCode · Go'), false, '按模型 rows must not merge tier into the primary platform badge');
+  assert.equal(modelListHtml.includes('OpenCode · Zen'), false, '按模型 rows must not merge tier into the primary platform badge');
+  assert.equal(/<span class="ta-pool-tag">[^<]*·/.test(modelListHtml), false, 'ta-pool-tag must always be a pure platform name');
+  assert.equal(/<span class="ta-tier-tag"[^>]*title=/.test(modelListHtml), false, 'tier chips must not use native title');
+
+  // Pool summary chips remain explicit pool dimension (untouched).
+  const poolsPrefix = taPanel.slice(0, taPanel.indexOf('<div class="ta-bar-list">'));
+  assert.ok(poolsPrefix.includes('OpenCode · Go') && poolsPrefix.includes('OpenCode · Zen'), 'pool summary chips keep explicit pool labels');
+
+  // 按配额池 view remains untouched and shows explicit Go / Zen pools.
+  clickDataset(env, 'qh-ta-tab-panel', { mgroup: 'pools' });
+  const poolsPanel = env.elementsById.get('qh-ta-tab-panel').innerHTML;
+  assert.ok(poolsPanel.includes('OpenCode · Go'));
+  assert.ok(poolsPanel.includes('OpenCode · Zen'));
+});
+
+test('pricing drawer uses models.dev provider terminology, prefers live provider names, and shows 模型原厂 footer/empty copy', async () => {
+  const { html, js } = readUi();
+  for (const gone of [
+    'Alibaba / Qwen',
+    'Moonshot / Kimi',
+    'Zhipu / GLM',
+    'Xiaomi / MiMo',
+    '← 返回供应商',
+    '该供应商下暂无已收录模型',
+    '个供应商',
+    '家供应商',
+  ]) {
+    assert.equal(js.includes(gone), false, `hub.js must remove legacy terminology ${gone}`);
+  }
+  for (const required of [
+    "minimax: 'MiniMax (minimax.io)'",
+    "xai: 'SpaceXSI'",
+    "alibaba: 'Alibaba'",
+    "moonshotai: 'Moonshot AI'",
+    "zhipuai: 'Zhipu AI'",
+    "xiaomi: 'Xiaomi'",
+    '← 返回模型原厂',
+    '该模型原厂下暂无已收录模型',
+    '家模型原厂 · 实时同步自 models.dev',
+  ]) {
+    assert.ok(js.includes(required), `hub.js must include ${required}`);
+  }
+
+  // Live data.providers[].name always wins over fallback labels.
+  const livePayload = samplePricingPayload();
+  livePayload.providers = livePayload.providers.map((p) =>
+    p.id === 'alibaba' ? { ...p, name: 'Alibaba Cloud Live' } : p,
+  );
+  const env = makeFakeHubEnv({
+    html,
+    pricingPayload: livePayload,
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+  });
+  vm.runInNewContext(js, env.context);
+  await waitMs(40);
+  env.elementsById.get('qh-diag-pricing-btn').dispatch('click');
+  await waitMs(30);
+  clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'all' });
+  const cards = env.elementsById.get('qh-pricing-cards');
+  const breadcrumb = env.elementsById.get('qh-pricing-breadcrumb');
+  const tbody = env.elementsById.get('qh-pricing-tbody');
+  const foot = env.elementsById.get('qh-pricing-foot');
+  assert.ok(cards.innerHTML.includes('Alibaba Cloud Live'), 'provider card must prefer live data.providers[].name');
+  assert.ok(foot.textContent.includes(`共 10 家模型原厂 · 实时同步自 models.dev`), `footer must say 模型原厂: ${foot.textContent}`);
+
+  // Drill into zero-model provider: empty copy uses 模型原厂 + back button label updated.
+  clickDataset(env, 'qh-pricing-cards', { pricingProvider: 'xai' });
+  assert.ok(breadcrumb.innerHTML.includes('← 返回模型原厂'));
+  assert.ok(breadcrumb.innerHTML.includes('SpaceXSI'), 'breadcrumb uses live provider name');
+  assert.ok(tbody.innerHTML.includes('该模型原厂下暂无已收录模型'));
+
+  // Missing live providers falls back to real models.dev names (no handmade A / B slash labels).
+  const fallbackPayload = samplePricingPayload();
+  fallbackPayload.providers = [];
+  const env2 = makeFakeHubEnv({
+    html,
+    pricingPayload: fallbackPayload,
+    diagPayload: sampleDiagPayload(),
+    tokensPayload: sampleTokensPayload(),
+  });
+  vm.runInNewContext(js, env2.context);
+  await waitMs(40);
+  env2.elementsById.get('qh-diag-pricing-btn').dispatch('click');
+  await waitMs(30);
+  clickDataset(env2, 'qh-pricing-tabs', { pricingTab: 'all' });
+  const fallbackCards = env2.elementsById.get('qh-pricing-cards').innerHTML;
+  for (const label of ['MiniMax (minimax.io)', 'SpaceXSI', 'Alibaba', 'Moonshot AI', 'Zhipu AI', 'Xiaomi']) {
+    assert.ok(fallbackCards.includes(label), `fallback provider label missing ${label}`);
+  }
+  assert.equal(fallbackCards.includes(' / '), false, 'provider labels must not contain handmade A / B slash strings');
 });
 
 test('DeepSeek status pills hide on Codex single-platform scope and stay visible on 三端总览 / OpenCode', async () => {

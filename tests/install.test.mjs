@@ -28,8 +28,9 @@ const NOW = Date.parse('2026-07-01T08:00:00.000Z');
 const HOUR = 3600 * 1000;
 const TEST_SECRET = 'oc_sk_test_install_verify_secret_987654';
 
-test('REQUIRED_LIB_FILES includes pricing.mjs and no longer includes ignored-records.mjs', () => {
+test('REQUIRED_LIB_FILES includes pricing.mjs and builtin-snapshot.json and no longer includes ignored-records.mjs', () => {
   assert.ok(REQUIRED_LIB_FILES.includes('pricing.mjs'));
+  assert.ok(REQUIRED_LIB_FILES.includes('builtin-snapshot.json'));
   assert.equal(REQUIRED_LIB_FILES.includes('ignored-records.mjs'), false);
 });
 
@@ -281,6 +282,7 @@ test('install deploys all Quota Hub files idempotently, preserves QUOTA_BAR_PRO 
 
   const installer = createInstaller({
     repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
     homeDir: env.homeDir,
     geminiDir: env.geminiDir,
     pluginsRoot: env.pluginsRoot,
@@ -362,6 +364,7 @@ test('uninstall removes only EXTERNAL_QUOTA blocks, recycles only external-quota
   const recycledPaths = [];
   const installer = createInstaller({
     repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
     homeDir: env.homeDir,
     geminiDir: env.geminiDir,
     pluginsRoot: env.pluginsRoot,
@@ -421,6 +424,7 @@ test('uninstall removes only EXTERNAL_QUOTA blocks, recycles only external-quota
   const cssBeforeGuarded = fs.readFileSync(path.join(env.themeUserDir, 'custom.css'), 'utf8');
   const guarded = createInstaller({
     repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
     homeDir: env.homeDir,
     geminiDir: env.geminiDir,
     pluginsRoot: env.pluginsRoot,
@@ -446,6 +450,7 @@ test('verify passes end-to-end against real Quota Hub server and fails on broken
   const port = await startVerifyServer(t, env);
   const installer = createInstaller({
     repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
     homeDir: env.homeDir,
     geminiDir: env.geminiDir,
     pluginsRoot: env.pluginsRoot,
@@ -492,10 +497,29 @@ test('verify passes end-to-end against real Quota Hub server and fails on broken
   assert.equal(truncatedRes.status.deployedAssetsComplete, false);
   fs.writeFileSync(deployedServerPath, origServerText, 'utf8');
 
+  // Missing/empty deployed builtin-snapshot.json -> verify must FAIL as a required lib file
+  const deployedSnapshotPath = path.join(
+    env.pluginDir,
+    'sidecars',
+    'quota_bridge',
+    'lib',
+    'builtin-snapshot.json',
+  );
+  const origSnapshotText = fs.readFileSync(deployedSnapshotPath, 'utf8');
+  fs.writeFileSync(deployedSnapshotPath, '', 'utf8');
+  const emptySnapshotRes = await installer.verify();
+  assert.equal(emptySnapshotRes.verify, 'FAIL');
+  assert.equal(emptySnapshotRes.status.deployedAssetsComplete, false);
+  assert.ok(
+    emptySnapshotRes.status.missingAssets.includes('sidecars/quota_bridge/lib/builtin-snapshot.json'),
+  );
+  fs.writeFileSync(deployedSnapshotPath, origSnapshotText, 'utf8');
+
   // Chuanban present on disk yet embed/status reports unavailable -> verify must FAIL
   const unreadyPort = await startVerifyServer(t, env, { embedBackends: { diag: null, token: null } });
   const unreadyInstaller = createInstaller({
     repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
     homeDir: env.homeDir,
     geminiDir: env.geminiDir,
     pluginsRoot: env.pluginsRoot,
@@ -534,6 +558,7 @@ test('verify passes end-to-end against real Quota Hub server and fails on broken
 
   const partialInstaller = createInstaller({
     repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
     homeDir: env.homeDir,
     geminiDir: env.geminiDir,
     pluginsRoot: env.pluginsRoot,
@@ -595,6 +620,7 @@ test('verify passes end-to-end against real Quota Hub server and fails on broken
 
   const leakyInstaller = createInstaller({
     repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
     homeDir: env.homeDir,
     geminiDir: env.geminiDir,
     pluginsRoot: env.pluginsRoot,
@@ -660,6 +686,7 @@ test('verify passes end-to-end against real Quota Hub server and fails on broken
 
   const leakyHealthInstaller = createInstaller({
     repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
     homeDir: env.homeDir,
     geminiDir: env.geminiDir,
     pluginsRoot: env.pluginsRoot,
@@ -682,6 +709,7 @@ test('install seeds empty reset-cards.json, rejects corrupt markers, rolls back 
   const env1 = createIsolatedEnv(t);
   const inst1 = createInstaller({
     repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
     homeDir: env1.homeDir,
     geminiDir: env1.geminiDir,
     pluginsRoot: env1.pluginsRoot,
@@ -716,6 +744,7 @@ test('install seeds empty reset-cards.json, rejects corrupt markers, rolls back 
   fs.writeFileSync(path.join(env2.themeUserDir, 'custom.css'), brokenCss, 'utf8');
   const inst2 = createInstaller({
     repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
     homeDir: env2.homeDir,
     geminiDir: env2.geminiDir,
     pluginsRoot: env2.pluginsRoot,
@@ -756,6 +785,7 @@ test('install seeds empty reset-cards.json, rejects corrupt markers, rolls back 
 
   const inst3 = createInstaller({
     repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
     homeDir: env3.homeDir,
     geminiDir: env3.geminiDir,
     pluginsRoot: env3.pluginsRoot,
@@ -806,6 +836,7 @@ test('install seeds empty reset-cards.json, rejects corrupt markers, rolls back 
   fs.writeFileSync(path.join(dataDir4, 'secrets.local.json'), JSON.stringify({ opencodeGoApiKey: TEST_SECRET }), 'utf8');
   const inst4 = createInstaller({
     repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
     homeDir: env4.homeDir,
     geminiDir: env4.geminiDir,
     pluginsRoot: env4.pluginsRoot,
@@ -828,6 +859,7 @@ test('install seeds empty reset-cards.json, rejects corrupt markers, rolls back 
   fs.writeFileSync(path.join(env6.themeUserDir, 'custom.css'), `${BLOCK_START}\n/* broken */`, 'utf8');
   const inst6 = createInstaller({
     repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
     homeDir: env6.homeDir,
     geminiDir: env6.geminiDir,
     pluginsRoot: env6.pluginsRoot,
@@ -854,6 +886,7 @@ test('install deploys sidebar assets/logo.svg matching plugin.json and status de
   const env = createIsolatedEnv(t);
   const installer = createInstaller({
     repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
     homeDir: env.homeDir,
     geminiDir: env.geminiDir,
     pluginsRoot: env.pluginsRoot,
@@ -914,6 +947,7 @@ test('install detects an old running sidecar missing /api/hub/pricing as restart
 
   const installer = createInstaller({
     repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
     homeDir: env.homeDir,
     geminiDir: env.geminiDir,
     pluginsRoot: env.pluginsRoot,
@@ -940,6 +974,7 @@ test('install marks v1 sidecar restartRequired when pricing lacks v2 schema or i
   const makeInstaller = (env, port) =>
     createInstaller({
       repoDir: REPO_ROOT,
+      skipBuiltinSync: true,
       homeDir: env.homeDir,
       geminiDir: env.geminiDir,
       pluginsRoot: env.pluginsRoot,
@@ -1031,4 +1066,135 @@ test('install marks v1 sidecar restartRequired when pricing lacks v2 schema or i
     true,
     'sidecar lacking subscriptionsSyncedAt and per-subscription source must require restart',
   );
+});
+
+test('install invokes injected syncBuiltinsImpl before deploying lib and never fails when sync throws or is skipped', async (t) => {
+  // 1. Default path calls injected sync with repoDir/quiet/timeoutMs and deploys snapshot
+  const env1 = createIsolatedEnv(t);
+  const calls1 = [];
+  const inst1 = createInstaller({
+    repoDir: REPO_ROOT,
+    homeDir: env1.homeDir,
+    geminiDir: env1.geminiDir,
+    pluginsRoot: env1.pluginsRoot,
+    pluginDir: env1.pluginDir,
+    themeUserDir: env1.themeUserDir,
+    themeBackupRoot: env1.themeBackupRoot,
+    configJsonPath: env1.configJsonPath,
+    port: 1,
+    waitForSidecarMs: 0,
+    fetchImpl: async () => {
+      throw new Error('offline');
+    },
+    syncBuiltinsImpl: async (opts) => {
+      calls1.push(opts);
+      return { ok: true, skipped: false, changed: false };
+    },
+  });
+  const res1 = await inst1.install();
+  assert.equal(res1.ok, true);
+  assert.equal(calls1.length, 1);
+  assert.deepEqual(calls1[0], { repoDir: REPO_ROOT, quiet: true, timeoutMs: 3000 });
+  assert.equal(res1.builtinSnapshotSync.skipped, false);
+  const deployedSnapshot = path.join(
+    env1.pluginDir,
+    'sidecars',
+    'quota_bridge',
+    'lib',
+    'builtin-snapshot.json',
+  );
+  assert.ok(fs.existsSync(deployedSnapshot), 'builtin-snapshot.json must be deployed');
+  assert.equal(
+    fs.readFileSync(deployedSnapshot, 'utf8'),
+    fs.readFileSync(path.join(REPO_ROOT, 'sidecar', 'lib', 'builtin-snapshot.json'), 'utf8'),
+  );
+
+  // 2. skipBuiltinSync: true bypasses sync entirely
+  const env2 = createIsolatedEnv(t);
+  let skippedCalls = 0;
+  const inst2 = createInstaller({
+    repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
+    homeDir: env2.homeDir,
+    geminiDir: env2.geminiDir,
+    pluginsRoot: env2.pluginsRoot,
+    pluginDir: env2.pluginDir,
+    themeUserDir: env2.themeUserDir,
+    themeBackupRoot: env2.themeBackupRoot,
+    configJsonPath: env2.configJsonPath,
+    port: 1,
+    waitForSidecarMs: 0,
+    fetchImpl: async () => {
+      throw new Error('offline');
+    },
+    syncBuiltinsImpl: async () => {
+      skippedCalls += 1;
+      throw new Error('must not be called');
+    },
+  });
+  const res2 = await inst2.install();
+  assert.equal(res2.ok, true);
+  assert.equal(skippedCalls, 0);
+
+  // 3. Thrown sync error is swallowed; install still succeeds
+  const env3 = createIsolatedEnv(t);
+  let errorCalls = 0;
+  const inst3 = createInstaller({
+    repoDir: REPO_ROOT,
+    homeDir: env3.homeDir,
+    geminiDir: env3.geminiDir,
+    pluginsRoot: env3.pluginsRoot,
+    pluginDir: env3.pluginDir,
+    themeUserDir: env3.themeUserDir,
+    themeBackupRoot: env3.themeBackupRoot,
+    configJsonPath: env3.configJsonPath,
+    port: 1,
+    waitForSidecarMs: 0,
+    fetchImpl: async () => {
+      throw new Error('offline');
+    },
+    syncBuiltinsImpl: async () => {
+      errorCalls += 1;
+      throw new Error('network exploded');
+    },
+  });
+  const res3 = await inst3.install();
+  assert.equal(res3.ok, true);
+  assert.equal(errorCalls, 1);
+  assert.equal(res3.builtinSnapshotSync.skipped, true);
+  assert.equal(res3.builtinSnapshotSync.changed, false);
+  assert.ok(fs.existsSync(path.join(env3.pluginDir, 'sidecars', 'quota_bridge', 'lib', 'builtin-snapshot.json')));
+
+  // 4. EXT_QUOTA_NO_BUILTIN_SYNC=1 skips sync even without explicit option
+  const env4 = createIsolatedEnv(t);
+  const prevEnv = process.env.EXT_QUOTA_NO_BUILTIN_SYNC;
+  process.env.EXT_QUOTA_NO_BUILTIN_SYNC = '1';
+  try {
+    let envSkippedCalls = 0;
+    const inst4 = createInstaller({
+      repoDir: REPO_ROOT,
+      homeDir: env4.homeDir,
+      geminiDir: env4.geminiDir,
+      pluginsRoot: env4.pluginsRoot,
+      pluginDir: env4.pluginDir,
+      themeUserDir: env4.themeUserDir,
+      themeBackupRoot: env4.themeBackupRoot,
+      configJsonPath: env4.configJsonPath,
+      port: 1,
+      waitForSidecarMs: 0,
+      fetchImpl: async () => {
+        throw new Error('offline');
+      },
+      syncBuiltinsImpl: async () => {
+        envSkippedCalls += 1;
+        throw new Error('must not be called when env disables sync');
+      },
+    });
+    const res4 = await inst4.install();
+    assert.equal(res4.ok, true);
+    assert.equal(envSkippedCalls, 0);
+  } finally {
+    if (prevEnv === undefined) delete process.env.EXT_QUOTA_NO_BUILTIN_SYNC;
+    else process.env.EXT_QUOTA_NO_BUILTIN_SYNC = prevEnv;
+  }
 });

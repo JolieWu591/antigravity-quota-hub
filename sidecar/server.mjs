@@ -135,21 +135,31 @@ function capitalizePlanLabel(text) {
 export function formatOfficialPlanSubtitle(platformKey, rawPlanType, { hasOpenCodeKey } = {}) {
   const key = String(platformKey ?? '').trim().toUpperCase();
   if (key === 'GPT') {
-    const raw = String(rawPlanType ?? '').trim().toLowerCase();
+    const trimmed = String(rawPlanType ?? '').trim();
+    const raw = trimmed.toLowerCase();
     if (!raw) return null;
     if (Object.prototype.hasOwnProperty.call(GPT_PLAN_SUBTITLES, raw)) {
       return GPT_PLAN_SUBTITLES[raw];
     }
-    return capitalizePlanLabel(raw);
+    if (raw.startsWith('chatgpt ')) {
+      const rest = trimmed.slice('chatgpt '.length).trim();
+      const restLower = rest.toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(GPT_PLAN_SUBTITLES, restLower)) {
+        return GPT_PLAN_SUBTITLES[restLower];
+      }
+      return rest ? `ChatGPT ${capitalizePlanLabel(rest)}` : 'ChatGPT';
+    }
+    return capitalizePlanLabel(trimmed);
   }
   if (key === 'AGY') {
-    const raw = String(rawPlanType ?? '').trim().toLowerCase();
+    const trimmed = String(rawPlanType ?? '').trim();
+    const raw = trimmed.toLowerCase();
     if (!raw) return null;
     if (raw.startsWith('google ai ')) {
-      const rest = raw.slice('google ai '.length).trim();
+      const rest = trimmed.slice('google ai '.length).trim();
       return rest ? `Google AI ${capitalizePlanLabel(rest)}` : null;
     }
-    return `Google AI ${capitalizePlanLabel(raw)}`;
+    return `Google AI ${capitalizePlanLabel(trimmed)}`;
   }
   if (key === 'OPC') {
     return hasOpenCodeKey === false ? 'OpenCode Zen' : 'OpenCode Go / Zen';
@@ -758,6 +768,18 @@ function createQuotaRuntime(options = {}) {
       upcomingResets = { gpt: null, agy: null };
     }
 
+    // Trigger non-blocking real-time brand logo refresh for sidebar-only users
+    // (respects 24h TTL & 15m backoff when force=false; refreshes on manual force).
+    if (
+      !disablePricingSync &&
+      pricingRegistry &&
+      typeof pricingRegistry.ensureBrandLogosFresh === 'function'
+    ) {
+      void Promise.resolve(pricingRegistry.ensureBrandLogosFresh({ nowMs: now, force }))
+        .then(() => syncPricingMutationVersion())
+        .catch(() => {});
+    }
+
     return {
       ok: true,
       fetchedAt: new Date(core.at).toISOString(),
@@ -1090,9 +1112,35 @@ function createQuotaRuntime(options = {}) {
       }
     }
 
+    let liveGptPlanType = cache?.gpt?.planType ?? null;
+    if (!liveGptPlanType) {
+      try {
+        const codexSnap = await probeCodex({ codexDir, nowMs: now });
+        liveGptPlanType = codexSnap?.planType ?? null;
+      } catch {
+        liveGptPlanType = null;
+      }
+    }
+    let liveAgyTier = agyOverviewCache?.payload?.tier ?? null;
+    if (!liveAgyTier && agyQuotaCachePath) {
+      try {
+        if (fs.existsSync(agyQuotaCachePath)) {
+          const parsedAgy = JSON.parse(fs.readFileSync(agyQuotaCachePath, 'utf8'));
+          liveAgyTier =
+            parsedAgy?.tier ??
+            parsedAgy?.user?.tier ??
+            parsedAgy?.planType ??
+            parsedAgy?.plan ??
+            null;
+        }
+      } catch {
+        liveAgyTier = null;
+      }
+    }
+
     const planSubtitles = {
-      GPT: formatOfficialPlanSubtitle('GPT', cache?.gpt?.planType ?? null),
-      AGY: formatOfficialPlanSubtitle('AGY', cache?.agy?.planType ?? null),
+      GPT: formatOfficialPlanSubtitle('GPT', liveGptPlanType),
+      AGY: formatOfficialPlanSubtitle('AGY', liveAgyTier),
       OPC: formatOfficialPlanSubtitle('OPC', null, { hasOpenCodeKey: Boolean(readApiKey()) }),
     };
     const snapshot = pricingRegistry.getCatalogSnapshot({

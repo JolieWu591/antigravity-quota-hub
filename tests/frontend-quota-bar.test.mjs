@@ -1194,8 +1194,8 @@ test('regression: compact sidebar rows use vendor SVG icons instead of GPT/OPC t
     },
   });
   try {
-    // Default bar style renders a card brand with a 13px vendor SVG icon + formal name.
-    const expectedViewBox = { gpt: '4.5 4.5 31 31', opc: '2.5 2.5 19 19' };
+    // Default bar style renders a card brand with a 13px official platform icon + formal name.
+    // Codex uses multicolor data:image/svg+xml <img>; OpenCode uses monochrome inline <svg>.
     for (const [wrapId, brand, formal] of [
       ['ag-ext-quota-gpt', 'gpt', 'Codex'],
       ['ag-ext-quota-opc', 'opc', 'OpenCode'],
@@ -1209,9 +1209,16 @@ test('regression: compact sidebar rows use vendor SVG icons instead of GPT/OPC t
       assert.equal(brandIcon.getAttribute('title'), null);
       assert.equal(brandIcon.style.width, '13px');
       assert.equal(brandIcon.style.height, '13px');
-      const cardSvg = brandIcon.children.find((c) => c.tagName === 'SVG');
-      assert.ok(cardSvg);
-      assert.equal(cardSvg.getAttribute('viewBox'), expectedViewBox[brand]);
+      if (brand === 'gpt') {
+        const cardImg = brandIcon.children.find((c) => c.tagName === 'IMG');
+        assert.ok(cardImg, 'Codex multicolor platform icon must render as data-URI <img>');
+        assert.equal(cardImg.className, 'ag-ext-brand-img');
+        assert.ok(String(cardImg.getAttribute('src') || '').startsWith('data:image/svg+xml;charset=utf-8,'));
+      } else {
+        const cardSvg = brandIcon.children.find((c) => c.tagName === 'SVG');
+        assert.ok(cardSvg);
+        assert.equal(cardSvg.getAttribute('viewBox'), '0 0 24 24');
+      }
       assert.ok(collectText(cardBrand).includes(formal));
       assert.equal(wrap.querySelector('.ag-ext-code-label'), null);
     }
@@ -1235,11 +1242,18 @@ test('regression: compact sidebar rows use vendor SVG icons instead of GPT/OPC t
       assert.equal(icon.getAttribute('title'), null, 'compact vendor icon must never set native title');
       assert.equal(icon.style.width, '16px');
       assert.equal(icon.style.height, '16px');
-      const svg = icon.children.find((c) => c.tagName === 'SVG');
-      assert.ok(svg, 'vendor icon must contain an inline SVG');
-      assert.equal(svg.getAttribute('class'), 'ag-ext-brand-svg');
-      assert.equal(svg.getAttribute('viewBox'), expectedViewBox[brand]);
-      assert.ok(svg.children.some((c) => c.tagName === 'PATH'));
+      if (brand === 'gpt') {
+        const img = icon.children.find((c) => c.tagName === 'IMG');
+        assert.ok(img, 'Codex compact icon must render as multicolor <img>');
+        assert.equal(img.className, 'ag-ext-brand-img');
+        assert.ok(String(img.getAttribute('src') || '').startsWith('data:image/svg+xml;charset=utf-8,'));
+      } else {
+        const svg = icon.children.find((c) => c.tagName === 'SVG');
+        assert.ok(svg, 'OpenCode compact icon must contain an inline SVG');
+        assert.equal(svg.getAttribute('class'), 'ag-ext-brand-svg');
+        assert.equal(svg.getAttribute('viewBox'), '0 0 24 24');
+        assert.ok(svg.children.some((c) => c.tagName === 'PATH'));
+      }
       assert.ok(String(btn.getAttribute('aria-label')).startsWith(formal));
       assert.equal(wrap.querySelector('.ag-ext-code-label'), null);
       const rowText = collectText(wrap);
@@ -1277,9 +1291,9 @@ test('regression: compact sidebar rows use vendor SVG icons instead of GPT/OPC t
   assert.match(css, /\.ag-ext-wrap \.ag-ext-rc-mini-dot\s*\{[^}]*padding:\s*0 3\.5px/);
 
   const barJs = fs.readFileSync(BAR_JS_PATH, 'utf8');
-  assert.match(barJs, /agy:\s*\{\s*viewBox:\s*'2 2 36 36'/);
-  assert.match(barJs, /gpt:\s*\{\s*viewBox:\s*'4\.5 4\.5 31 31'/);
-  assert.match(barJs, /opc:\s*\{\s*viewBox:\s*'2\.5 2\.5 19 19'/);
+  assert.match(barJs, /BRAND_LOGO_FALLBACKS/);
+  assert.match(barJs, /ag_ext_brand_logos_v1/);
+  assert.match(barJs, /--ag-ext-agy-logo-url/);
 
   const agyAfterBlock = (css.match(/html body #ag-sidebar-quota-wrap:not\(\[data-compact="1"\]\) #ag-sidebar-quota-btn\[data-style="compact"\]::after[\s\S]*?\n\}/) || [''])[0];
   assert.ok(agyAfterBlock.length > 0, 'AGY compact ::after rule must exist');
@@ -1288,11 +1302,11 @@ test('regression: compact sidebar rows use vendor SVG icons instead of GPT/OPC t
   assert.match(agyAfterBlock, /min-width:\s*16px !important/);
   assert.match(agyAfterBlock, /max-width:\s*16px !important/);
   assert.match(agyAfterBlock, /height:\s*16px !important/);
-  assert.match(agyAfterBlock, /viewBox%3D'2%202%2036%2036'/);
+  assert.match(agyAfterBlock, /var\(--ag-ext-agy-logo-url,\s*url\("data:image\/svg\+xml;charset=utf-8,/);
   assert.match(agyAfterBlock, /center \/ 16px 16px no-repeat !important/);
-  assert.match(agyAfterBlock, /%234285f4/);
   assert.match(agyAfterBlock, /opacity:\s*1 !important/);
   assert.equal(/background:\s*transparent !important/.test(agyAfterBlock), false);
+  assert.equal(/viewBox%3D'2%202%2036%2036'/.test(agyAfterBlock), false, 'AGY ::after must not use legacy Gemini sparkle SVG');
 
   const agyBeforeBlock = (css.match(/html body #ag-sidebar-quota-wrap:not\(\[data-compact="1"\]\) #ag-sidebar-quota-btn:not\(\[data-style="compact"\]\)::before[\s\S]*?\n\}/) || [''])[0];
   assert.ok(agyBeforeBlock.length > 0, 'AGY non-compact ::before rule must exist');
@@ -1301,7 +1315,8 @@ test('regression: compact sidebar rows use vendor SVG icons instead of GPT/OPC t
   assert.match(agyBeforeBlock, /align-items:\s*center !important/);
   assert.match(agyBeforeBlock, /padding-left:\s*17px !important/);
   assert.match(agyBeforeBlock, /min-height:\s*14px !important/);
-  assert.match(agyBeforeBlock, /viewBox%3D'2%202%2036%2036'/);
+  assert.match(agyBeforeBlock, /var\(--ag-ext-agy-logo-url,\s*url\("data:image\/svg\+xml;charset=utf-8,/);
+  assert.equal(/viewBox%3D'2%202%2036%2036'/.test(agyBeforeBlock), false, 'AGY ::before must not use legacy Gemini sparkle SVG');
   assert.match(agyBeforeBlock, /left center \/ 13px 13px no-repeat !important/);
   assert.equal(/background:\s*transparent !important/.test(agyBeforeBlock), false);
 

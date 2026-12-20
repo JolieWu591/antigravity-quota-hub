@@ -2220,7 +2220,7 @@ test('builtin-snapshot.json is the deterministic pure-data SSOT for baseline, su
 });
 
 test('sanitizeBrandSvg normalizes legitimate SVGs and rejects unsafe or malformed payloads', () => {
-  const raw = `<?xml version="1.0"?><!-- comment --><!DOCTYPE svg><svg width="24" height="24" style="flex:none;line-height:1" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>Brand</title><desc>Desc</desc><defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/></linearGradient><radialGradient id="r"><stop offset="0" stop-color="rgb(1,2,3)"/></radialGradient></defs><mask id="m"><path d="M0 0h24v24z" fill="#fff"/></mask><g mask="url(#m)" filter="url(#f)" onclick="evil()"><path d="M0 0h24v24z" fill="url(#g)"/></g></svg>`;
+  const raw = `<?xml version="1.0"?><!-- comment --><!DOCTYPE svg><svg width="24" height="24" style="flex:none;line-height:1" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>Brand</title><desc>Desc</desc><defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/></linearGradient><radialGradient id="r"><stop offset="0" stop-color="rgb(1,2,3)"/></radialGradient></defs><mask id="m"><path d="M0 0h24v24z" fill="#fff"/></mask><g mask="url(#m)" filter="url(#f)"><path d="M0 0h24v24z" fill="url(#g)" style="fill:red"/></g></svg>`;
   const clean = sanitizeBrandSvg(raw);
   assert.ok(clean);
   assert.match(clean, /^<svg[^>]*xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
@@ -2237,11 +2237,23 @@ test('sanitizeBrandSvg normalizes legitimate SVGs and rejects unsafe or malforme
   assert.match(clean, /url\(#g\)/);
   assert.equal(sanitizeBrandSvg(clean), clean);
 
-  const stripped = sanitizeBrandSvg(
-    '<svg viewBox="0 0 24 24" onload="alert(1)"><path d="M0 0" onmouseover="x()"/></svg>',
+  // Strict fail-closed whitelist: event handlers, unknown attrs, and entity-encoded URLs are rejected.
+  assert.equal(
+    sanitizeBrandSvg('<svg viewBox="0 0 24 24" onload="alert(1)"><path d="M0 0"/></svg>'),
+    null,
   );
-  assert.ok(stripped);
-  assert.equal(/onload|onmouseover/i.test(stripped), false);
+  assert.equal(
+    sanitizeBrandSvg('<svg viewBox="0 0 24 24"><path d="M0 0" onmouseover="x()"/></svg>'),
+    null,
+  );
+  assert.equal(
+    sanitizeBrandSvg('<svg viewBox="0 0 24 24"><path d="M0 0" href="&#x6a;avascript:alert(1)"/></svg>'),
+    null,
+  );
+  assert.equal(
+    sanitizeBrandSvg('<svg viewBox="0 0 24 24"><path d="M0 0" data-x="1"/></svg>'),
+    null,
+  );
 
   const localHref = sanitizeBrandSvg(
     '<svg viewBox="0 0 24 24" xmlns:xlink="http://www.w3.org/1999/xlink"><path d="M0 0" href="#local"/></svg>',
@@ -2634,7 +2646,8 @@ test('fetchBrandLogos caches real-time SVGs, rejects placeholders/dangerous payl
 
   const logos = registry.getBrandLogos();
   assert.equal(logos.source, 'upstream');
-  assert.equal(logos.syncedAt, new Date(NOW).toISOString());
+  // Partial platform success (gpt failed & opc returned placeholder) keeps syncedAt null so missing logos retry after backoff.
+  assert.equal(logos.syncedAt, null);
   assert.equal(logos.platforms.agy.svg, sanitizeBrandSvg(GOOD_AGY));
   assert.equal(logos.platforms.agy.multicolor, true);
   assert.equal(logos.platforms.gpt.svg, BUILTIN_BRAND_LOGOS.platforms.gpt);
@@ -2674,7 +2687,7 @@ test('fetchBrandLogos caches real-time SVGs, rejects placeholders/dangerous payl
   });
   const restoredLogos = restored.getBrandLogos();
   assert.equal(restoredLogos.source, 'upstream');
-  assert.equal(restoredLogos.syncedAt, new Date(NOW).toISOString());
+  assert.equal(restoredLogos.syncedAt, null, 'partial platform cache keeps syncedAt null so missing logos retry');
   assert.equal(restoredLogos.platforms.agy.svg, sanitizeBrandSvg(GOOD_AGY));
   assert.equal(restoredLogos.platforms.gpt.svg, BUILTIN_BRAND_LOGOS.platforms.gpt);
   assert.equal(restoredLogos.platforms.opc.svg, BUILTIN_BRAND_LOGOS.platforms.opc);
@@ -2785,4 +2798,70 @@ test('getCatalogSnapshot applies live planSubtitles overrides and falls back to 
   assert.equal(snap2.subscriptions.GPT.subtitle, 'ChatGPT Plus');
   assert.equal(snap2.subscriptions.AGY.subtitle, 'Google AI Pro');
   assert.equal(snap2.subscriptions.OPC.subtitle, 'OpenCode Go / Zen');
+});
+
+test('Codex review regressions: DeepSeek missing cache_read inherits baseline, v3 partial failure does not lock AGY, disk placeholder SVG is rejected', async (t) => {
+  // 1. DeepSeek Flash with omitted cache_read on models.dev inherits offPeak baseline cache (0.003), never wipes to 0.
+  const compacted = __internals.compactModelsDev({
+    deepseek: {
+      name: 'DeepSeek',
+      models: {
+        'deepseek-v4.1-flash': {
+          name: 'DeepSeek V4.1 Flash',
+          cost: { input: 0.15, output: 0.6 },
+        },
+      },
+    },
+  });
+  assert.equal(compacted['deepseek-v4.1-flash'].offPeak.cache, 0.003);
+  assert.equal(compacted['deepseek-v4.1-flash'].peak.cache, 0.006);
+
+  // 2. v3 subscription cache with partial platform failure (AGY syncedAt=null, OPC synced) must re-fetch AGY after restart.
+  const dir = makeTempDir(t);
+  fs.writeFileSync(
+    path.join(dir, 'subscription-models-cache.json'),
+    JSON.stringify({
+      version: 3,
+      syncedAt: new Date(NOW - 5 * 60 * 1000).toISOString(),
+      subscriptions: { AGY: ['gemini-4-neon'], OPC: ['deepseek-v4.1-flash'] },
+      sources: { AGY: 'cli', OPC: 'cli' },
+      displayNamesByPlatform: { AGY: {}, GPT: {}, OPC: {} },
+      meta: {
+        AGY: { syncedAt: null },
+        GPT: { syncedAt: null },
+        OPC: { syncedAt: new Date(NOW - 5 * 60 * 1000).toISOString() },
+      },
+    }),
+  );
+  const cliCalls = [];
+  const reg = createPricingRegistry({
+    dataDir: dir,
+    codexDir: null,
+    nowFn: () => NOW,
+    fetchFn: null,
+    disableAutoSync: false,
+    liveSubExec: async (cmd, args) => {
+      cliCalls.push(`${cmd} ${args.join(' ')}`);
+      if (cmd === 'agy') return 'gemini-4-neon-high\tGemini Neon (High)\n';
+      return '';
+    },
+  });
+  await reg.ensureFresh({ nowMs: NOW });
+  assert.ok(cliCalls.includes('agy models'), 'AGY with meta.AGY.syncedAt=null must not inherit top-level syncedAt');
+  assert.equal(reg.formatModelDisplayName('Gemini 4 Neon (High)'), 'Gemini Neon (High)');
+
+  // 3. Disk brand-logos-cache containing KNOWN_PLACEHOLDER_SVG_SHA256 is rejected on reload.
+  const dir2 = makeTempDir(t);
+  fs.writeFileSync(
+    path.join(dir2, 'brand-logos-cache.json'),
+    JSON.stringify({
+      version: 1,
+      syncedAt: new Date(NOW).toISOString(),
+      source: 'upstream',
+      platforms: { agy: BUILTIN_BRAND_LOGOS.platforms.agy },
+      providers: {},
+    }),
+  );
+  const reg2 = createPricingRegistry({ dataDir: dir2, nowFn: () => NOW, fetchFn: null, disableAutoSync: true });
+  assert.equal(reg2.getBrandLogos().syncedAt, null, 'incomplete platform logo cache must not lock 24h TTL');
 });

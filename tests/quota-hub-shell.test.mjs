@@ -665,7 +665,7 @@ test('hub.js renders Reset Monitor with null calendar without ReferenceError and
   assert.equal(elementsById.get('qh-rm-drawer-list').innerHTML.includes('Stale'), false);
 });
 
-test('Quota Hub subtab and inline brand icons use optically balanced tightened viewBoxes and enlarged sizes', () => {
+test('Quota Hub subtab and inline brand icons use decoupled official platform logos and enlarged sizes', () => {
   const uiDir = path.join(REPO_ROOT, 'sidecar', 'ui');
   const hubCss = fs.readFileSync(path.join(uiDir, 'hub.css'), 'utf8');
   const html = fs.readFileSync(path.join(uiDir, 'index.html'), 'utf8');
@@ -676,21 +676,26 @@ test('Quota Hub subtab and inline brand icons use optically balanced tightened v
   assert.match(hubCss, /\.qh-inline-brand-icon \.qh-brand-svg\s*\{[^}]*width:\s*15px[^}]*height:\s*15px/);
   assert.match(hubCss, /\.qh-inline-brand-icon--sm\s*\{[^}]*width:\s*13px[^}]*height:\s*13px/);
   assert.match(hubCss, /\.qh-inline-brand-icon--sm \.qh-brand-svg\s*\{[^}]*width:\s*13px[^}]*height:\s*13px/);
+  assert.match(hubCss, /\.qh-brand-img\s*\{[^}]*width:\s*100%[^}]*height:\s*100%/);
 
-  const expected = { agy: '2 2 36 36', gpt: '4.5 4.5 31 31', opc: '2.5 2.5 19 19' };
-  const found = { agy: [], gpt: [], opc: [] };
-  const re = /<span class="qh-subtab-icon qh-logo-(agy|gpt|opc)"[^>]*><svg[^>]*viewBox="([^"]+)"/g;
-  let m;
-  while ((m = re.exec(html))) found[m[1]].push(m[2]);
-  for (const key of Object.keys(expected)) {
-    assert.ok(found[key].length > 0, `index.html must include qh-logo-${key} subtab SVG icons`);
-    for (const vb of found[key]) {
-      assert.equal(vb, expected[key], `qh-logo-${key} subtab icon must use viewBox ${expected[key]}`);
-    }
+  // Multicolor official platform marks (Antigravity & Codex) render via sanitized data-URI <img>.
+  for (const key of ['agy', 'gpt']) {
+    const imgRe = new RegExp(
+      `<span class="qh-subtab-icon qh-logo-${key}" data-brand-logo="${key}"[^>]*><img class="qh-brand-img"[^>]*src="data:image/svg\\+xml;charset=utf-8,[^"]+"`,
+      'g',
+    );
+    const matches = [...html.matchAll(imgRe)];
+    assert.ok(matches.length >= 2, `index.html must include data-brand-logo="${key}" multicolor <img> subtab icons`);
   }
-  // No vendor subtab icon may keep any un-tightened legacy viewBox.
-  assert.equal(/qh-subtab-icon qh-logo-(?:agy|gpt)"[^>]*><svg[^>]*viewBox="0 0 40 40"/.test(html), false);
-  assert.equal(/qh-subtab-icon qh-logo-opc"[^>]*><svg[^>]*viewBox="0 0 24 24"/.test(html), false);
+  // Monochrome official OpenCode mark renders as inline <svg> with data-brand-logo="opc".
+  const opcMatches = [
+    ...html.matchAll(
+      /<span class="qh-subtab-icon qh-logo-opc" data-brand-logo="opc"[^>]*><svg[^>]*class="qh-brand-svg"[^>]*viewBox="0 0 24 24"/g,
+    ),
+  ];
+  assert.ok(opcMatches.length >= 2, 'index.html must include data-brand-logo="opc" inline <svg> subtab icons');
+  // Legacy provider-reused viewBoxes must never return on platform subtabs.
+  assert.equal(/qh-subtab-icon qh-logo-(?:agy|gpt)"[^>]*><svg[^>]*viewBox="(?:0 0 40 40|2 2 36 36|4\.5 4\.5 31 31)"/.test(html), false);
 });
 
 test('Quota Hub markup has zero native title attributes, shared #qh-cursor-tip, and 1:1 token analytics layout', () => {
