@@ -167,6 +167,7 @@ export function buildEmbedPreloadScript(targetId) {
   var THEME_KEYS = CFG.themeVarKeys;
   var DEFAULT_TAB = TARGET_ID === 'token' ? 'tokens' : 'quota';
   var DEFAULT_SUB = TARGET_ID === 'token' ? 'agy-token' : 'agy-diag';
+  var targetOrigin = (typeof window !== 'undefined' && window.location && typeof window.location.origin === 'string' && window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
 
   function getSearchString() {
     if (typeof window.__ANTIGRAVITY_SIDECAR_SEARCH__ === 'string' && window.__ANTIGRAVITY_SIDECAR_SEARCH__) {
@@ -350,6 +351,29 @@ export function buildEmbedPreloadScript(targetId) {
       }
       var mode = inferThemeMode(body) || inferThemeMode(data);
       if (mode) applyThemeMode(mode);
+    }
+  });
+
+  var embedHeightReporter = null;
+
+  function requestEmbedHeightReport() {
+    if (typeof embedHeightReporter !== 'function') return;
+    try {
+      embedHeightReporter();
+    } catch {}
+  }
+
+  window.addEventListener('message', function (event) {
+    var data = event && event.data;
+    if (!data || typeof data !== 'object') return;
+    if (data.type !== 'qh-embed-height-request' && data.type !== 'qh-embed-scroll-mode') return;
+    var parentWin = getParentSafe();
+    if (!parentWin || event.source !== parentWin) return;
+    if (!(targetOrigin === '*' || !event.origin || event.origin === targetOrigin)) return;
+    if (data.type === 'qh-embed-height-request') {
+      requestEmbedHeightReport();
+    } else if (document && document.documentElement && document.documentElement.classList && typeof document.documentElement.classList.toggle === 'function') {
+      document.documentElement.classList.toggle('qh-embed-allow-scroll', Boolean(data.scroll));
     }
   });
 
@@ -583,11 +607,243 @@ export function buildEmbedPreloadScript(targetId) {
     } catch {}
   }
 
+  function mountSeamlessEmbedStyle() {
+    if (isShellMode() || typeof document === 'undefined') return;
+    try {
+      var styleParent = document.head || document.documentElement;
+      if (!styleParent || typeof styleParent.appendChild !== 'function') return;
+      var existingStyle =
+        typeof document.getElementById === 'function' ? document.getElementById('qh-embed-seam-style') : null;
+      if (existingStyle) {
+        // Re-append at the end of head so the seam stylesheet wins the cascade after
+        // late <link rel="stylesheet"> tags (styles.css / app.css).
+        styleParent.appendChild(existingStyle);
+        return;
+      }
+      if (typeof document.createElement !== 'function') return;
+      var rules = [
+        'html:root, html:root body { height: auto !important; min-height: 0 !important; overflow-y: hidden !important; background: transparent !important; background-color: transparent !important; }',
+        'html.qh-embed-allow-scroll, html.qh-embed-allow-scroll body { overflow-y: auto !important; }',
+      ];
+      if (TARGET_ID === 'diag') {
+        rules = rules.concat([
+          '.diag-shell { max-width: none !important; min-height: 0 !important; width: 100% !important; margin: 0 !important; }',
+          '.diag-topbar { position: static !important; padding: 0 !important; min-height: 40px !important; align-items: center !important; border-bottom: 0 !important; background: transparent !important; backdrop-filter: none !important; margin-bottom: 12px !important; }',
+          '.diag-logo { width: 22px !important; height: 22px !important; }',
+          '.diag-brand-copy { gap: 2px !important; }',
+          '.diag-brand-title { font-size: 14px !important; font-weight: 650 !important; line-height: 1.3 !important; }',
+          '.diag-brand-sub { font-size: 11.5px !important; line-height: 1.4 !important; }',
+          '.diag-top-left { flex: 1 1 220px !important; min-width: 0 !important; }',
+          '.diag-top-right { flex: 0 1 auto !important; max-width: 100% !important; gap: 6px !important; }',
+          '.diag-brand-sub { display: block !important; white-space: normal !important; overflow: visible !important; text-overflow: clip !important; }',
+          '.diag-root { padding: 0 !important; }',
+        ]);
+      } else if (TARGET_ID === 'token') {
+        rules = rules.concat([
+          '.shell { min-height: 0 !important; height: auto !important; }',
+          '.topbar { position: static !important; padding: 0 !important; border-bottom: 0 !important; background: transparent !important; backdrop-filter: none !important; gap: 8px !important; margin-bottom: 12px !important; }',
+          '.topbar-row { min-height: 40px !important; align-items: center !important; gap: 8px 12px !important; }',
+          '.topbar-row { flex-wrap: wrap !important; }',
+          '.brand { align-items: center !important; gap: 9px !important; }',
+          '.brand { flex: 1 1 220px !important; min-width: 0 !important; }',
+          '.topbar-actions { flex: 0 1 auto !important; flex-wrap: wrap !important; max-width: 100% !important; justify-content: flex-end !important; gap: 6px !important; }',
+          '.controls-row { gap: 8px !important; }',
+          '.seg-btn { padding: 4px 8px !important; }',
+          '.brand-logo { width: 22px !important; height: 22px !important; margin-top: 0 !important; }',
+          '.brand-copy { gap: 2px !important; }',
+          '.brand-title { font-size: 14px !important; font-weight: 650 !important; line-height: 1.3 !important; }',
+          '.brand-sub { font-size: 11.5px !important; line-height: 1.4 !important; }',
+          '.content { padding: 0 !important; }',
+        ]);
+      }
+      var styleEl = document.createElement('style');
+      styleEl.id = 'qh-embed-seam-style';
+      styleEl.textContent = rules.join('\\n');
+      styleParent.appendChild(styleEl);
+    } catch {}
+  }
+
+  function mountTokenCursorTipClamp() {
+    if (isShellMode() || TARGET_ID !== 'token') return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    if (window.__qhTokenCursorTipClampActive) return;
+    var parentWin = getParentSafe();
+    if (!parentWin) return;
+    if (typeof document.addEventListener !== 'function') return;
+    window.__qhTokenCursorTipClampActive = true;
+    document.addEventListener('mousemove', function (ev) {
+      try {
+        var tip = typeof document.getElementById === 'function' ? document.getElementById('cursor-tip') : null;
+        if (!tip || !tip.style) return;
+        if (tip.style.display === 'none') return;
+        if (tip.classList && typeof tip.classList.contains === 'function' && tip.classList.contains('hidden')) return;
+        var tipHeight = typeof tip.offsetHeight === 'number' ? tip.offsetHeight : 0;
+        if (!(tipHeight > 0)) return;
+        var frameEl = window.frameElement;
+        if (!frameEl || typeof frameEl.getBoundingClientRect !== 'function') return;
+        var frameRect = frameEl.getBoundingClientRect();
+        if (!frameRect || typeof frameRect.top !== 'number' || !Number.isFinite(frameRect.top)) return;
+        var parentHeight = typeof parentWin.innerHeight === 'number' ? parentWin.innerHeight : 0;
+        var viewportHeight = typeof window.innerHeight === 'number' ? window.innerHeight : 0;
+        if (!(parentHeight > 0) || !(viewportHeight > 0)) return;
+        var headerBottom = 0;
+        try {
+          var topbar =
+            parentWin.document && typeof parentWin.document.querySelector === 'function'
+              ? parentWin.document.querySelector('.qh-topbar')
+              : null;
+          if (topbar && typeof topbar.getBoundingClientRect === 'function') {
+            var topbarRect = topbar.getBoundingClientRect();
+            if (topbarRect && typeof topbarRect.bottom === 'number' && Number.isFinite(topbarRect.bottom)) {
+              headerBottom = topbarRect.bottom;
+            }
+          }
+        } catch {
+          headerBottom = 0;
+        }
+        var minTop = Math.max(8, Math.ceil(headerBottom - frameRect.top) + 8);
+        var maxBottom = Math.min(viewportHeight - 8, Math.floor(parentHeight - frameRect.top) - 8);
+        if (!Number.isFinite(minTop) || !Number.isFinite(maxBottom)) return;
+        var tipTop = parseFloat(tip.style.top);
+        if (!Number.isFinite(tipTop)) return;
+        var nextTop = tipTop;
+        if (tipTop < minTop) {
+          var pointerY = ev && typeof ev.clientY === 'number' ? ev.clientY : NaN;
+          var below = pointerY + 14;
+          var candidate = Math.max(minTop, below);
+          if (Number.isFinite(below) && candidate + tipHeight <= maxBottom) {
+            nextTop = candidate;
+          } else {
+            nextTop = minTop;
+          }
+        } else if (tipTop + tipHeight > maxBottom) {
+          nextTop = Math.max(minTop, maxBottom - tipHeight);
+        }
+        if (nextTop !== tipTop) {
+          tip.style.top = nextTop + 'px';
+        }
+      } catch {}
+    }, { passive: true });
+  }
+
+  function mountEmbedAutoHeight() {
+    if (isShellMode() || typeof window === 'undefined') return;
+    if (window.__qhEmbedAutoHeightActive) return;
+    var parentWin = getParentSafe();
+    if (!parentWin || typeof parentWin.postMessage !== 'function') return;
+    var root = null;
+    try {
+      if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+        root =
+          document.querySelector('.diag-shell') ||
+          document.querySelector('.shell') ||
+          document.body ||
+          null;
+      } else if (typeof document !== 'undefined') {
+        root = document.body || null;
+      }
+    } catch {
+      root = (typeof document !== 'undefined' && document.body) || null;
+    }
+    if (!root) return;
+
+    window.__qhEmbedAutoHeightActive = true;
+
+    var lastHeight = null;
+    var scheduled = false;
+    var pendingForce = false;
+    var timer = null;
+
+    function measure() {
+      try {
+        var rect = typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
+        var rectHeight = rect && typeof rect.height === 'number' ? rect.height : 0;
+        var scrollHeight = typeof root.scrollHeight === 'number' ? root.scrollHeight : 0;
+        var contentHeight = Math.ceil(Math.max(rectHeight || 0, scrollHeight || 0));
+        return contentHeight > 0 ? contentHeight + 28 : 0;
+      } catch {
+        return 0;
+      }
+    }
+
+    function report(force) {
+      var height = measure();
+      if (!(height > 0)) return;
+      if (!force && lastHeight !== null && Math.abs(height - lastHeight) < 2) return;
+      lastHeight = height;
+      try {
+        parentWin.postMessage({ type: 'qh-embed-height', target: TARGET_ID, height: height }, targetOrigin);
+      } catch {}
+    }
+
+    function schedule(force) {
+      if (force) pendingForce = true;
+      if (scheduled) return;
+      scheduled = true;
+      var flush = function () {
+        scheduled = false;
+        var shouldForce = pendingForce;
+        pendingForce = false;
+        report(shouldForce);
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        try {
+          requestAnimationFrame(flush);
+          return;
+        } catch {}
+      }
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+      timer = setTimeout(function () {
+        timer = null;
+        flush();
+      }, 0);
+    }
+
+    if (typeof ResizeObserver === 'function') {
+      try {
+        var resizeObs = new ResizeObserver(function () {
+          schedule(false);
+        });
+        resizeObs.observe(root);
+      } catch {}
+    }
+
+    if (typeof MutationObserver === 'function') {
+      try {
+        var mutationObs = new MutationObserver(function () {
+          schedule(false);
+        });
+        mutationObs.observe(root, { childList: true, subtree: true, attributes: true });
+      } catch {}
+    }
+
+    try {
+      window.addEventListener('load', function () {
+        schedule(true);
+      });
+    } catch {}
+
+    embedHeightReporter = function () {
+      schedule(true);
+    };
+
+    schedule(true);
+  }
+
+  mountSeamlessEmbedStyle();
+  mountEmbedAutoHeight();
+  mountTokenCursorTipClamp();
+
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function () {
       syncFromParentDocument();
       notifyParentReady();
       mountShellFallbackBar();
+      mountSeamlessEmbedStyle();
+      mountEmbedAutoHeight();
+      mountTokenCursorTipClamp();
       mountDiagSourceChipTooltip();
     });
   } else {

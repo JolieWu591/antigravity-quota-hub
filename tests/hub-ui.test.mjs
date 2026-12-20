@@ -658,3 +658,420 @@ test('Option B removes .qh-embed-bar from Antigravity panels while keeping borde
     'unavailable iframe path must render outer diagnostic card with retry and shell link',
   );
 });
+
+test('embedTargetOrigin falls back to * for opaque or missing window.location.origin', () => {
+  const { js } = readHubUi();
+  const helperMatch = js.match(/const embedTargetOrigin = \(\) =>[\s\S]*?;\n/);
+  assert.ok(helperMatch, 'hub.js must define embedTargetOrigin helper');
+
+  const runWith = (location) => {
+    const context = { window: { location } };
+    vm.runInNewContext(`${helperMatch[0]}\nthis.embedTargetOrigin = embedTargetOrigin;`, context);
+    return context.embedTargetOrigin();
+  };
+
+  assert.equal(runWith({ origin: 'http://127.0.0.1:4321' }), 'http://127.0.0.1:4321');
+  assert.equal(runWith({ origin: 'null' }), '*');
+  assert.equal(runWith({}), '*');
+  assert.equal(runWith(undefined), '*');
+});
+
+test('hub.js validates qh-embed-height by source and origin, clamps [320, 60000], dedupes unclamped deltas, and toggles scroll fallback', () => {
+  const { js } = readHubUi();
+  const match = js.match(/window\.addEventListener\('message', \(event\) => \{[\s\S]*?\n  \}\);/);
+  assert.ok(match, 'hub.js must keep the window message handler');
+
+  const helperMatch = js.match(/const embedTargetOrigin = \(\) =>[\s\S]*?;\n/);
+  assert.ok(helperMatch, 'hub.js must define embedTargetOrigin helper');
+  const clearFallbackMatch = js.match(/function clearEmbedHeightFallback\(target\)\s*\{[\s\S]*?\n  \}/);
+  assert.ok(clearFallbackMatch, 'hub.js must define clearEmbedHeightFallback');
+  const maxHeightMatch = js.match(/const MAX_EMBED_HEIGHT = \d+;/);
+  assert.equal(maxHeightMatch?.[0], 'const MAX_EMBED_HEIGHT = 60000;', 'hub.js must raise MAX_EMBED_HEIGHT to 60000');
+
+  let listener = null;
+  const posted = [];
+  const attrs = new Map();
+  const origin = 'http://127.0.0.1:4321';
+  const frame = {
+    style: { height: '', overflow: '' },
+    contentWindow: {
+      postMessage(msg, targetOrigin) {
+        posted.push({ msg, targetOrigin });
+      },
+    },
+    setAttribute(k, v) {
+      attrs.set(k, String(v));
+    },
+    getAttribute(k) {
+      return attrs.has(k) ? attrs.get(k) : null;
+    },
+  };
+  const spoofedWindow = { postMessage() {} };
+  const clearedTimers = [];
+  const embedRuntime = {
+    diag: { status: 'ready', frame, lastHeight: null, heightFallbackTimer: 77, overflowed: false },
+  };
+  const context = {
+    window: {
+      location: { origin },
+      addEventListener(type, fn) {
+        if (type === 'message') listener = fn;
+      },
+    },
+    embedRuntime,
+    broadcastThemeToEmbeds: () => {},
+    applyHostVarsFromPayload: () => {},
+    inferThemeFromMessage: () => null,
+    syncHostTheme: () => {},
+    clearTimeout: (id) => clearedTimers.push(id),
+  };
+  vm.runInNewContext(
+    [
+      'const embedRuntime = this.embedRuntime;',
+      'const window = this.window;',
+      'const clearTimeout = this.clearTimeout;',
+      helperMatch[0],
+      maxHeightMatch[0],
+      clearFallbackMatch[0],
+      match[0],
+    ].join('\n'),
+    context,
+  );
+  assert.equal(typeof listener, 'function', 'message listener must register');
+
+  const send = (data, source = frame.contentWindow, eventOrigin = origin) =>
+    listener({ data, source, origin: eventOrigin });
+
+  send({ type: 'qh-embed-height', target: 'diag', height: 500.4 });
+  assert.equal(frame.style.height, '501px', 'height must be ceiled and applied');
+  assert.equal(embedRuntime.diag.lastHeight, 501);
+  assert.deepEqual(clearedTimers, [77], 'valid height must clear pending fallback timer');
+  assert.equal(embedRuntime.diag.heightFallbackTimer, null);
+  assert.equal(attrs.get('scrolling'), 'no');
+  assert.equal(frame.style.overflow, 'hidden');
+
+  // Spoofed / stale source is ignored even with valid target and height.
+  send({ type: 'qh-embed-height', target: 'diag', height: 900 }, spoofedWindow);
+  assert.equal(frame.style.height, '501px', 'spoofed event.source must be ignored');
+  assert.equal(embedRuntime.diag.lastHeight, 501);
+
+  // Cross-origin messages are rejected when the host has a concrete origin.
+  send({ type: 'qh-embed-height', target: 'diag', height: 900 }, frame.contentWindow, 'https://evil.example');
+  assert.equal(frame.style.height, '501px', 'cross-origin event.origin must be ignored');
+  assert.equal(embedRuntime.diag.lastHeight, 501);
+
+  // Missing event.origin still passes source + same-origin checks, and <2px deltas are ignored.
+  send({ type: 'qh-embed-height', target: 'diag', height: 500.2 }, frame.contentWindow, '');
+  assert.equal(frame.style.height, '501px');
+  assert.equal(embedRuntime.diag.lastHeight, 501);
+
+  // Unknown or missing target is ignored.
+  send({ type: 'qh-embed-height', target: 'unknown', height: 900 });
+  send({ type: 'qh-embed-height', height: 900 });
+  assert.equal(frame.style.height, '501px');
+
+  // Invalid heights are ignored.
+  for (const bad of [0, -1, NaN, 'abc', undefined, null, Infinity, -Infinity]) {
+    send({ type: 'qh-embed-height', target: 'diag', height: bad });
+  }
+  assert.equal(frame.style.height, '501px', 'invalid heights must be ignored');
+  assert.equal(embedRuntime.diag.lastHeight, 501);
+
+  // Low clamp.
+  send({ type: 'qh-embed-height', target: 'diag', height: 10 });
+  assert.equal(frame.style.height, '320px');
+  assert.equal(embedRuntime.diag.lastHeight, 320);
+
+  // Unclamped 1px delta is deduped; 2px delta updates.
+  send({ type: 'qh-embed-height', target: 'diag', height: 800 });
+  assert.equal(frame.style.height, '800px');
+  assert.equal(embedRuntime.diag.lastHeight, 800);
+
+  send({ type: 'qh-embed-height', target: 'diag', height: 801 });
+  assert.equal(frame.style.height, '800px', '1px delta must be deduped');
+  assert.equal(embedRuntime.diag.lastHeight, 800);
+
+  send({ type: 'qh-embed-height', target: 'diag', height: 802 });
+  assert.equal(frame.style.height, '802px', '2px delta must update');
+  assert.equal(embedRuntime.diag.lastHeight, 802);
+
+  // Exact 60000px fits without overflow mode.
+  send({ type: 'qh-embed-height', target: 'diag', height: 60000 });
+  assert.equal(frame.style.height, '60000px');
+  assert.equal(embedRuntime.diag.lastHeight, 60000);
+  assert.equal(attrs.get('scrolling'), 'no');
+  assert.equal(frame.style.overflow, 'hidden');
+  assert.equal(posted.filter((p) => p.msg?.type === 'qh-embed-scroll-mode').length, 0);
+
+  // Above 60000px clamps to cap and enables iframe-internal scrolling.
+  send({ type: 'qh-embed-height', target: 'diag', height: 80000 });
+  assert.equal(frame.style.height, '60000px');
+  assert.equal(embedRuntime.diag.lastHeight, 60000);
+  assert.equal(attrs.get('scrolling'), 'auto');
+  assert.equal(frame.style.overflow, 'auto');
+  let scrollMsgs = posted.filter((p) => p.msg?.type === 'qh-embed-scroll-mode');
+  assert.equal(scrollMsgs.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(scrollMsgs[0])), {
+    msg: { type: 'qh-embed-scroll-mode', scroll: true },
+    targetOrigin: origin,
+  });
+
+  // Returning below the cap restores hidden overflow and notifies the iframe once.
+  send({ type: 'qh-embed-height', target: 'diag', height: 700 });
+  assert.equal(frame.style.height, '700px');
+  assert.equal(embedRuntime.diag.lastHeight, 700);
+  assert.equal(attrs.get('scrolling'), 'no');
+  assert.equal(frame.style.overflow, 'hidden');
+  scrollMsgs = posted.filter((p) => p.msg?.type === 'qh-embed-scroll-mode');
+  assert.equal(scrollMsgs.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(scrollMsgs[1])), {
+    msg: { type: 'qh-embed-scroll-mode', scroll: false },
+    targetOrigin: origin,
+  });
+
+  // Normal updates do not re-post scroll:false when not previously overflowed.
+  send({ type: 'qh-embed-height', target: 'diag', height: 702 });
+  assert.equal(frame.style.height, '702px');
+  assert.equal(posted.filter((p) => p.msg?.type === 'qh-embed-scroll-mode').length, 2);
+});
+
+function createEnsureEmbedMountedHarness({ pageOrigin = 'http://127.0.0.1:4321' } = {}) {
+  const { js } = readHubUi();
+  const fnMatch = js.match(/async function ensureEmbedMounted\([^)]*\)\s*\{[\s\S]*?\n  \}/);
+  assert.ok(fnMatch, 'ensureEmbedMounted must exist in hub.js');
+  const helperMatch = js.match(/const embedTargetOrigin = \(\) =>[\s\S]*?;\n/);
+  const clearWatchdogMatch = js.match(/function clearEmbedWatchdog\(target\)\s*\{[\s\S]*?\n  \}/);
+  const clearFallbackMatch = js.match(/function clearEmbedHeightFallback\(target\)\s*\{[\s\S]*?\n  \}/);
+  const scheduleFallbackMatch = js.match(/function scheduleEmbedHeightFallback\(target\)\s*\{[\s\S]*?\n  \}/);
+  assert.ok(
+    helperMatch && clearWatchdogMatch && clearFallbackMatch && scheduleFallbackMatch,
+    'embed height origin/clamp/fallback helpers must exist in hub.js'
+  );
+
+  const posted = [];
+  const attrs = new Map();
+  const frameListeners = new Map();
+  const frame = {
+    className: '',
+    title: '',
+    src: '',
+    style: {},
+    contentWindow: {
+      postMessage(msg, targetOrigin) {
+        posted.push({ msg, targetOrigin });
+      },
+    },
+    contentDocument: {
+      body: {},
+      location: { href: 'http://127.0.0.1/embed/diag' },
+      querySelector: () => null,
+    },
+    setAttribute(k, v) {
+      attrs.set(k, String(v));
+    },
+    getAttribute(k) {
+      return attrs.has(k) ? attrs.get(k) : null;
+    },
+    addEventListener(type, fn) {
+      frameListeners.set(type, fn);
+    },
+  };
+  const stageEl = {
+    hidden: true,
+    innerHTML: 'stale',
+    children: [],
+    appendChild(node) {
+      this.children.push(node);
+    },
+  };
+  const stateEl = { hidden: false, innerHTML: '' };
+  const embedRuntime = {
+    diag: {
+      status: 'idle',
+      mountPromise: null,
+      frame: null,
+      watchdogTimer: null,
+      needsReset: false,
+      lastHeight: null,
+      heightFallbackTimer: null,
+      overflowed: false,
+    },
+  };
+  const timers = new Map();
+  const clearedTimers = [];
+  let timerSeq = 1;
+  const setTimeoutMock = (fn, delay) => {
+    const id = timerSeq++;
+    timers.set(id, { fn, delay });
+    return id;
+  };
+  const clearTimeoutMock = (id) => {
+    clearedTimers.push(id);
+    timers.delete(id);
+  };
+  const context = {
+    window: { location: { origin: pageOrigin } },
+    embedRuntime,
+    EMBED_META: { diag: { title: 'Antigravity 原版诊断', pluginName: 'chuanban-diag' } },
+    buildEmbedUrl: (target, { shell = false } = {}) => `/embed/${target}${shell ? '/shell' : ''}?entrypoint=global`,
+    apiFetch: async () => ({ status: 200, ok: true, text: async () => JSON.stringify({ ok: true }) }),
+    setEmbedBadge: () => {},
+    renderEmbedMessageCard: () => {},
+    handleEmbedCspFallback: () => {
+      throw new Error('unexpected CSP fallback');
+    },
+    broadcastThemeToEmbeds: () => {},
+    escapeHtml: (v) => String(v ?? ''),
+    document: {
+      querySelector: (sel) => {
+        if (sel === '[data-embed-state="diag"]') return stateEl;
+        if (sel === '[data-embed-stage="diag"]') return stageEl;
+        return null;
+      },
+      createElement: (tag) => {
+        assert.equal(tag, 'iframe');
+        return frame;
+      },
+    },
+    setTimeout: setTimeoutMock,
+    clearTimeout: clearTimeoutMock,
+  };
+  vm.runInNewContext(
+    [
+      'const embedRuntime = this.embedRuntime;',
+      'const window = this.window;',
+      'const setTimeout = this.setTimeout;',
+      'const clearTimeout = this.clearTimeout;',
+      helperMatch[0],
+      clearFallbackMatch[0],
+      clearWatchdogMatch[0],
+      scheduleFallbackMatch[0],
+      fnMatch[0],
+      'this.ensureEmbedMounted = ensureEmbedMounted;',
+    ].join('\n'),
+    context
+  );
+
+  return { context, frame, frameListeners, stageEl, stateEl, embedRuntime, posted, timers, clearedTimers };
+}
+
+test('ensureEmbedMounted sets scrolling="no", resets lastHeight, and requests height on load and when re-showing ready embeds', async () => {
+  const {
+    context,
+    frame,
+    frameListeners,
+    stageEl,
+    embedRuntime,
+    posted,
+    timers,
+  } = createEnsureEmbedMountedHarness();
+
+  await context.ensureEmbedMounted('diag');
+  assert.equal(frame.getAttribute('scrolling'), 'no', 'iframe must disable native inner scrolling');
+  assert.equal(frame.getAttribute('loading'), 'eager');
+  assert.equal(embedRuntime.diag.frame, frame);
+  assert.equal(embedRuntime.diag.lastHeight, null, 'new iframe must reset cached lastHeight');
+  assert.equal(stageEl.children[0], frame);
+  assert.equal(posted.length, 0, 'height request must wait until the iframe load event reports ready');
+
+  frameListeners.get('load')();
+  assert.equal(embedRuntime.diag.status, 'ready');
+  assert.equal(posted.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(posted[0])), {
+    msg: { type: 'qh-embed-height-request' },
+    targetOrigin: 'http://127.0.0.1:4321',
+  });
+  const fallbackTimerId = embedRuntime.diag.heightFallbackTimer;
+  assert.ok(fallbackTimerId !== null, 'load must schedule a height fallback timer');
+  assert.equal(timers.get(fallbackTimerId)?.delay, 1800, 'fallback timer must be 1800ms');
+
+  // Re-showing an already-ready embed immediately requests a fresh height report.
+  await context.ensureEmbedMounted('diag');
+  assert.equal(posted.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(posted[1])), {
+    msg: { type: 'qh-embed-height-request' },
+    targetOrigin: 'http://127.0.0.1:4321',
+  });
+});
+
+test('ensureEmbedMounted reset: true clears lastHeight and pending fallback timer, skips immediate request, and fallback restores scrollable min(72vh, 680px)', async () => {
+  const {
+    context,
+    frame,
+    frameListeners,
+    embedRuntime,
+    posted,
+    timers,
+    clearedTimers,
+  } = createEnsureEmbedMountedHarness();
+
+  await context.ensureEmbedMounted('diag');
+  frameListeners.get('load')();
+  assert.equal(embedRuntime.diag.status, 'ready');
+  assert.equal(posted.length, 1);
+  const firstFallbackId = embedRuntime.diag.heightFallbackTimer;
+  assert.ok(firstFallbackId !== null, 'first load must schedule fallback timer');
+
+  // Simulate a prior reported height so reset must explicitly clear it.
+  embedRuntime.diag.lastHeight = 912;
+  frame.style.height = '912px';
+  frame.style.overflow = 'hidden';
+  assert.ok(!clearedTimers.includes(firstFallbackId), 'fallback timer should still be pending before reset');
+
+  await context.ensureEmbedMounted('diag', { reset: true });
+  assert.equal(embedRuntime.diag.needsReset, false);
+  assert.equal(embedRuntime.diag.lastHeight, null, 'reset must clear cached lastHeight before reloading src');
+  assert.equal(embedRuntime.diag.heightFallbackTimer, null, 'reset must clear pending fallback timer');
+  assert.ok(clearedTimers.includes(firstFallbackId), 'reset must cancel the old fallback timeout');
+  assert.equal(posted.length, 1, 'reset must not send an immediate height request; new document load will request');
+
+  // Reloaded document requests height on load and schedules a fresh fallback timer.
+  frameListeners.get('load')();
+  assert.equal(posted.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(posted[1])), {
+    msg: { type: 'qh-embed-height-request' },
+    targetOrigin: 'http://127.0.0.1:4321',
+  });
+  const secondFallbackId = embedRuntime.diag.heightFallbackTimer;
+  assert.ok(secondFallbackId !== null && secondFallbackId !== firstFallbackId);
+  const fallbackTimer = timers.get(secondFallbackId);
+  assert.equal(fallbackTimer.delay, 1800);
+
+  // Preload never reports height: fallback restores full iframe scrollability.
+  fallbackTimer.fn();
+  assert.equal(embedRuntime.diag.heightFallbackTimer, null);
+  assert.equal(frame.getAttribute('scrolling'), 'auto');
+  assert.equal(frame.style.overflow, 'auto');
+  assert.equal(frame.style.height, 'min(72vh, 680px)');
+});
+
+test('hub.css embed stage/frame use content-driven height flow without rigid 72vh boxes', () => {
+  const { css } = readHubUi();
+  const stageRule = cssRuleBlock(css, '.qh-embed-stage');
+  assertCssDeclarations(
+    stageRule,
+    [
+      ['min-height', '360px'],
+      ['overflow', 'visible'],
+      ['border', '0'],
+      ['border-radius', '0'],
+      ['background', 'transparent'],
+    ],
+    '.qh-embed-stage',
+  );
+  const frameRule = cssRuleBlock(css, '.qh-embed-frame');
+  assertCssDeclarations(
+    frameRule,
+    [
+      ['min-height', '360px'],
+      ['overflow', 'hidden'],
+      ['width', '100%'],
+    ],
+    '.qh-embed-frame',
+  );
+  assert.equal(css.includes('min(72vh, 680px)'), false, 'rigid 72vh/680px embed box must be removed');
+  assert.equal(css.includes('min(70vh, 560px)'), false, 'rigid pane 70vh/560px embed box must be removed');
+  const paneBlock = css.match(/html\.is-pane\s+\.qh-embed-stage,\s*html\.is-pane\s+\.qh-embed-frame\s*\{([^}]*)\}/);
+  assert.ok(paneBlock, 'pane embed rule must exist');
+  assert.match(paneBlock[1], /min-height:\s*320px\s*;/);
+});

@@ -4,6 +4,8 @@
   const urlParams = new URLSearchParams(window.location.search);
   const sidecarToken = urlParams.get('token') || '';
   const isPane = window.location.pathname === '/pane';
+  const embedTargetOrigin = () => (window.location?.origin && window.location.origin !== 'null' ? window.location.origin : '*');
+  const MAX_EMBED_HEIGHT = 60000;
 
   const rootEl = document.documentElement;
   rootEl.dataset.entrypoint = isPane ? 'pane' : 'global';
@@ -228,6 +230,61 @@
   window.addEventListener('message', (event) => {
     const data = event?.data;
     if (!data || typeof data !== 'object') return;
+    if (data.type === 'qh-embed-height') {
+      if (
+        window.location?.origin &&
+        window.location.origin !== 'null' &&
+        event.origin &&
+        event.origin !== window.location.origin
+      ) {
+        return;
+      }
+      const target = typeof data.target === 'string' ? data.target : '';
+      const embedState = embedRuntime[target];
+      if (
+        !embedState ||
+        !embedState.frame ||
+        !embedState.frame.contentWindow ||
+        event.source !== embedState.frame.contentWindow
+      ) {
+        return;
+      }
+      const rawH = Number(data.height);
+      if (!Number.isFinite(rawH) || rawH <= 0) return;
+      clearEmbedHeightFallback(target);
+      const roundedH = Math.ceil(rawH);
+      const overflow = roundedH > MAX_EMBED_HEIGHT;
+      const clamped = Math.max(320, Math.min(MAX_EMBED_HEIGHT, roundedH));
+      const frame = embedState.frame;
+      if (overflow) {
+        frame.setAttribute('scrolling', 'auto');
+        frame.style.overflow = 'auto';
+        embedState.overflowed = true;
+        try {
+          const win = frame.contentWindow;
+          if (win && typeof win.postMessage === 'function') {
+            win.postMessage({ type: 'qh-embed-scroll-mode', scroll: true }, embedTargetOrigin());
+          }
+        } catch {}
+      } else {
+        frame.setAttribute('scrolling', 'no');
+        frame.style.overflow = 'hidden';
+        if (embedState.overflowed) {
+          embedState.overflowed = false;
+          try {
+            const win = frame.contentWindow;
+            if (win && typeof win.postMessage === 'function') {
+              win.postMessage({ type: 'qh-embed-scroll-mode', scroll: false }, embedTargetOrigin());
+            }
+          } catch {}
+        }
+      }
+      if (!Number.isFinite(embedState.lastHeight) || Math.abs(clamped - embedState.lastHeight) >= 2) {
+        frame.style.height = `${clamped}px`;
+        embedState.lastHeight = clamped;
+      }
+      return;
+    }
     if (data.type === 'ag-sidecar-theme-request' || data.type === 'qh-embed-ready') {
       broadcastThemeToEmbeds();
       return;
@@ -464,8 +521,26 @@
   };
 
   const embedRuntime = {
-    diag: { status: 'idle', mountPromise: null, frame: null, watchdogTimer: null, needsReset: false },
-    token: { status: 'idle', mountPromise: null, frame: null, watchdogTimer: null, needsReset: false },
+    diag: {
+      status: 'idle',
+      mountPromise: null,
+      frame: null,
+      watchdogTimer: null,
+      needsReset: false,
+      lastHeight: null,
+      heightFallbackTimer: null,
+      overflowed: false,
+    },
+    token: {
+      status: 'idle',
+      mountPromise: null,
+      frame: null,
+      watchdogTimer: null,
+      needsReset: false,
+      lastHeight: null,
+      heightFallbackTimer: null,
+      overflowed: false,
+    },
   };
 
   function buildEmbedUrl(target, { shell = false } = {}) {
@@ -483,12 +558,36 @@
     badge.className = `qh-pill qh-pill-${tone} qh-num`;
   }
 
+  function clearEmbedHeightFallback(target) {
+    const embedState = embedRuntime[target];
+    if (embedState?.heightFallbackTimer) {
+      clearTimeout(embedState.heightFallbackTimer);
+      embedState.heightFallbackTimer = null;
+    }
+  }
+
+  function scheduleEmbedHeightFallback(target) {
+    const embedState = embedRuntime[target];
+    if (!embedState) return;
+    clearEmbedHeightFallback(target);
+    embedState.heightFallbackTimer = setTimeout(() => {
+      embedState.heightFallbackTimer = null;
+      if (!embedState.frame || embedState.status !== 'ready' || embedState.lastHeight !== null) return;
+      try {
+        embedState.frame.setAttribute('scrolling', 'auto');
+        embedState.frame.style.overflow = 'auto';
+        embedState.frame.style.height = 'min(72vh, 680px)';
+      } catch {}
+    }, 1800);
+  }
+
   function clearEmbedWatchdog(target) {
     const embedState = embedRuntime[target];
     if (embedState?.watchdogTimer) {
       clearTimeout(embedState.watchdogTimer);
       embedState.watchdogTimer = null;
     }
+    clearEmbedHeightFallback(target);
   }
 
   function renderEmbedMessageCard(target, { title, message, meta = '', showShellLink = false, showRetry = true }) {
@@ -542,10 +641,22 @@
     const embedState = embedRuntime[target];
     if (!embedState) return;
     if (!force && embedState.status === 'ready') {
+      let reloading = false;
       if ((reset || embedState.needsReset) && embedState.frame) {
         embedState.needsReset = false;
+        embedState.lastHeight = null;
+        clearEmbedHeightFallback(target);
         try {
           embedState.frame.src = buildEmbedUrl(target, { shell: false });
+          reloading = true;
+        } catch {}
+      }
+      if (!reloading) {
+        try {
+          const win = embedState.frame?.contentWindow;
+          if (win && typeof win.postMessage === 'function') {
+            win.postMessage({ type: 'qh-embed-height-request' }, embedTargetOrigin());
+          }
         } catch {}
       }
       return;
@@ -596,8 +707,12 @@
         frame.className = 'qh-embed-frame';
         frame.title = EMBED_META[target]?.title || target;
         frame.setAttribute('loading', 'eager');
+        frame.setAttribute('scrolling', 'no');
         frame.src = buildEmbedUrl(target, { shell: false });
         embedState.frame = frame;
+        embedState.lastHeight = null;
+        embedState.overflowed = false;
+        embedState.heightFallbackTimer = null;
 
         frame.addEventListener('load', () => {
           clearEmbedWatchdog(target);
@@ -637,6 +752,13 @@
           if (stateEl) stateEl.hidden = true;
           stageEl.hidden = false;
           broadcastThemeToEmbeds();
+          scheduleEmbedHeightFallback(target);
+          try {
+            const win = frame.contentWindow;
+            if (win && typeof win.postMessage === 'function') {
+              win.postMessage({ type: 'qh-embed-height-request' }, embedTargetOrigin());
+            }
+          } catch {}
         });
 
         frame.addEventListener('error', () => {

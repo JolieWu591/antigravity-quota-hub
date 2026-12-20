@@ -596,26 +596,27 @@ html.is-pane .qh-subtitle {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
-  min-height: min(72vh, 680px);
+  min-height: 360px;
   border: 0;
   border-radius: 0;
   background: transparent;
-  overflow: hidden;
+  overflow: visible;
   min-width: 0;
 }
 
 .qh-embed-frame {
   width: 100%;
   flex: 1 1 auto;
-  min-height: min(72vh, 680px);
+  min-height: 360px;
   border: 0;
   display: block;
   background: transparent;
+  overflow: hidden;
 }
 
 html.is-pane .qh-embed-stage,
 html.is-pane .qh-embed-frame {
-  min-height: min(70vh, 560px);
+  min-height: 320px;
 }
 
 /* ===================================================================== */

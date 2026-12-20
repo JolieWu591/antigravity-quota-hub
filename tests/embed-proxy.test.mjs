@@ -861,3 +861,619 @@ server.listen(0, '127.0.0.1', () => {
     fs.rmSync(pluginsRoot, { recursive: true, force: true });
   }
 });
+
+function createEmbedPreloadHarness({
+  targetId = 'diag',
+  search = '?entrypoint=global',
+  rootHeight = 500,
+  shell = false,
+  hasRoot = true,
+  pageOrigin,
+  readyState = 'complete',
+  parentInnerHeight = 900,
+  frameTop = 0,
+  topbarBottom = 0,
+  windowInnerHeight = 800,
+} = {}) {
+  const styleNodes = new Map();
+  const headChildren = [];
+  const parentMessages = [];
+  const windowListeners = new Map();
+  const documentListeners = new Map();
+  const rafQueue = [];
+  const resizeObservers = [];
+  const mutationObservers = [];
+  const docClasses = new Set();
+  let currentFrameTop = frameTop;
+
+  const makeNode = (tag) => ({
+    tagName: String(tag).toUpperCase(),
+    id: '',
+    textContent: '',
+    style: {},
+    children: [],
+    appendChild(child) {
+      this.children.push(child);
+    },
+  });
+
+  const root = {
+    height: rootHeight,
+    getBoundingClientRect() {
+      return { height: this.height };
+    },
+    scrollHeight: rootHeight,
+    _setHeight(h) {
+      this.height = h;
+      this.scrollHeight = h;
+    },
+  };
+  const body = {
+    scrollHeight: 99999,
+    firstChild: null,
+    className: '',
+    insertBefore() {},
+  };
+  const docEl = {
+    scrollHeight: 99999,
+    style: { setProperty() {}, getPropertyValue: () => '' },
+    dataset: {},
+    classList: {
+      add(name) {
+        docClasses.add(name);
+      },
+      remove(name) {
+        docClasses.delete(name);
+      },
+      contains(name) {
+        return docClasses.has(name);
+      },
+      toggle(name, force) {
+        if (force === undefined) {
+          if (docClasses.has(name)) docClasses.delete(name);
+          else docClasses.add(name);
+        } else if (force) {
+          docClasses.add(name);
+        } else {
+          docClasses.delete(name);
+        }
+        return docClasses.has(name);
+      },
+    },
+    appendChild() {},
+  };
+
+  const appendHead = (node) => {
+    const existingIdx = headChildren.indexOf(node);
+    if (existingIdx >= 0) headChildren.splice(existingIdx, 1);
+    headChildren.push(node);
+    if (node?.id) styleNodes.set(node.id, node);
+  };
+
+  const documentObj = {
+    documentElement: docEl,
+    head: {
+      appendChild: appendHead,
+      children: headChildren,
+    },
+    body,
+    readyState,
+    getElementById: (id) => styleNodes.get(id) || null,
+    createElement: (tag) => makeNode(tag),
+    querySelector(sel) {
+      if (sel === '.diag-shell') return targetId === 'diag' && hasRoot ? root : null;
+      if (sel === '.shell') return targetId === 'token' && hasRoot ? root : null;
+      if (String(sel).includes('qh-embed-shell')) return shell ? {} : null;
+      return null;
+    },
+    querySelectorAll: () => [],
+    addEventListener(type, fn, options) {
+      if (!documentListeners.has(type)) documentListeners.set(type, []);
+      documentListeners.get(type).push({ fn, options });
+    },
+  };
+
+  const topbar =
+    topbarBottom > 0 ? { getBoundingClientRect: () => ({ bottom: topbarBottom }) } : null;
+  const parentWin = {
+    innerHeight: parentInnerHeight,
+    document: {
+      documentElement: { dataset: {}, style: { getPropertyValue: () => '' } },
+      querySelector: (sel) => (sel === '.qh-topbar' ? topbar : null),
+    },
+    postMessage(msg, messageOrigin) {
+      parentMessages.push({ msg, origin: messageOrigin });
+    },
+  };
+  const frameElement = {
+    getBoundingClientRect: () => ({
+      top: currentFrameTop,
+      left: 0,
+      width: 1200,
+      height: windowInnerHeight,
+      bottom: currentFrameTop + windowInnerHeight,
+      right: 1200,
+    }),
+  };
+  const windowObj = {
+    location: {
+      search,
+      pathname: `/embed/${targetId}`,
+      ...(pageOrigin !== undefined ? { origin: pageOrigin } : {}),
+    },
+    innerHeight: windowInnerHeight,
+    frameElement,
+    document: documentObj,
+    parent: parentWin,
+    addEventListener(type, fn) {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(fn);
+    },
+    postMessage() {},
+  };
+  windowObj.window = windowObj;
+
+  class MockResizeObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.targets = [];
+      resizeObservers.push(this);
+    }
+    observe(target, opts) {
+      this.targets.push({ target, opts });
+    }
+    disconnect() {}
+  }
+  class MockMutationObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.calls = [];
+      mutationObservers.push(this);
+    }
+    observe(target, opts) {
+      this.calls.push({ target, opts });
+    }
+    disconnect() {}
+  }
+
+  const sandbox = {
+    window: windowObj,
+    document: documentObj,
+    URLSearchParams,
+    Headers,
+    Response,
+    fetch: async () => ({ ok: true }),
+    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    ResizeObserver: MockResizeObserver,
+    MutationObserver: MockMutationObserver,
+    requestAnimationFrame: (fn) => {
+      rafQueue.push(fn);
+      return rafQueue.length;
+    },
+    setTimeout,
+    clearTimeout,
+  };
+
+  vm.runInNewContext(buildEmbedPreloadScript(targetId), sandbox);
+
+  const flushRaf = () => {
+    const queued = rafQueue.splice(0);
+    for (const fn of queued) fn();
+  };
+  const heightMessages = () =>
+    parentMessages
+      .filter((entry) => entry.msg?.type === 'qh-embed-height')
+      .map((entry) => JSON.parse(JSON.stringify(entry.msg)));
+  const triggerResize = () => {
+    for (const ro of resizeObservers) {
+      if (ro.targets.some((t) => t.target === root)) ro.cb();
+    }
+  };
+  const triggerMutation = () => {
+    for (const mo of mutationObservers) {
+      if (mo.calls.some((c) => c.target === root)) mo.cb();
+    }
+  };
+  const requestHeight = ({ source = parentWin, eventOrigin = pageOrigin || '' } = {}) => {
+    for (const fn of windowListeners.get('message') || []) {
+      fn({ data: { type: 'qh-embed-height-request' }, source, origin: eventOrigin });
+    }
+  };
+  const dispatchWindowMessage = (data, { source = parentWin, eventOrigin = pageOrigin || '' } = {}) => {
+    for (const fn of windowListeners.get('message') || []) {
+      fn({ data, source, origin: eventOrigin });
+    }
+  };
+  const dispatchDomContentLoaded = () => {
+    for (const entry of documentListeners.get('DOMContentLoaded') || []) {
+      entry.fn();
+    }
+  };
+
+  return {
+    targetId,
+    root,
+    body,
+    docEl,
+    docClasses,
+    documentObj,
+    documentListeners,
+    parentMessages,
+    parentWin,
+    windowObj,
+    styleNodes,
+    headChildren,
+    resizeObservers,
+    mutationObservers,
+    windowListeners,
+    rafQueue,
+    heightMessages,
+    flushRaf,
+    triggerResize,
+    triggerMutation,
+    requestHeight,
+    dispatchWindowMessage,
+    dispatchDomContentLoaded,
+    setFrameTop(top) {
+      currentFrameTop = top;
+    },
+  };
+}
+
+test('buildEmbedPreloadScript injects seamless embed style only when not in shell mode', () => {
+  const rootRule =
+    'html:root, html:root body { height: auto !important; min-height: 0 !important; overflow-y: hidden !important; background: transparent !important; background-color: transparent !important; }';
+  const allowScrollRule =
+    'html.qh-embed-allow-scroll, html.qh-embed-allow-scroll body { overflow-y: auto !important; }';
+
+  const diagRun = createEmbedPreloadHarness({ targetId: 'diag' });
+  const diagStyle = diagRun.styleNodes.get('qh-embed-seam-style');
+  assert.ok(diagStyle, 'diag embed must inject #qh-embed-seam-style');
+  for (const rule of [
+    rootRule,
+    allowScrollRule,
+    '.diag-shell { max-width: none !important; min-height: 0 !important; width: 100% !important; margin: 0 !important; }',
+    '.diag-topbar { position: static !important; padding: 0 !important; min-height: 40px !important; align-items: center !important; border-bottom: 0 !important; background: transparent !important; backdrop-filter: none !important; margin-bottom: 12px !important; }',
+    '.diag-logo { width: 22px !important; height: 22px !important; }',
+    '.diag-brand-copy { gap: 2px !important; }',
+    '.diag-brand-title { font-size: 14px !important; font-weight: 650 !important; line-height: 1.3 !important; }',
+    '.diag-brand-sub { font-size: 11.5px !important; line-height: 1.4 !important; }',
+    '.diag-top-left { flex: 1 1 220px !important; min-width: 0 !important; }',
+    '.diag-top-right { flex: 0 1 auto !important; max-width: 100% !important; gap: 6px !important; }',
+    '.diag-brand-sub { display: block !important; white-space: normal !important; overflow: visible !important; text-overflow: clip !important; }',
+    '.diag-root { padding: 0 !important; }',
+  ]) {
+    assert.ok(diagStyle.textContent.includes(rule), `diag seamless style must include ${rule}`);
+  }
+  assert.equal(
+    diagStyle.textContent.includes('.topbar-actions { flex: 0 1 auto !important;'),
+    false,
+    'diag seamless style must not carry token responsive rules'
+  );
+
+  const tokenRun = createEmbedPreloadHarness({ targetId: 'token' });
+  const tokenStyle = tokenRun.styleNodes.get('qh-embed-seam-style');
+  assert.ok(tokenStyle, 'token embed must inject #qh-embed-seam-style');
+  for (const rule of [
+    rootRule,
+    allowScrollRule,
+    '.shell { min-height: 0 !important; height: auto !important; }',
+    '.topbar { position: static !important; padding: 0 !important; border-bottom: 0 !important; background: transparent !important; backdrop-filter: none !important; gap: 8px !important; margin-bottom: 12px !important; }',
+    '.topbar-row { min-height: 40px !important; align-items: center !important; gap: 8px 12px !important; }',
+    '.brand { align-items: center !important; gap: 9px !important; }',
+    '.brand-logo { width: 22px !important; height: 22px !important; margin-top: 0 !important; }',
+    '.brand-copy { gap: 2px !important; }',
+    '.brand-title { font-size: 14px !important; font-weight: 650 !important; line-height: 1.3 !important; }',
+    '.brand-sub { font-size: 11.5px !important; line-height: 1.4 !important; }',
+    '.content { padding: 0 !important; }',
+    '.topbar-row { flex-wrap: wrap !important; }',
+    '.brand { flex: 1 1 220px !important; min-width: 0 !important; }',
+    '.topbar-actions { flex: 0 1 auto !important; flex-wrap: wrap !important; max-width: 100% !important; justify-content: flex-end !important; gap: 6px !important; }',
+    '.controls-row { gap: 8px !important; }',
+    '.seg-btn { padding: 4px 8px !important; }',
+  ]) {
+    assert.ok(tokenStyle.textContent.includes(rule), `token seamless style must include ${rule}`);
+  }
+  assert.equal(tokenStyle.textContent.includes('.diag-topbar'), false, 'token seamless style must not carry diag rules');
+
+  for (const [targetId, search] of [
+    ['diag', '?entrypoint=global&shell=1'],
+    ['token', '?entrypoint=global&shell=1'],
+  ]) {
+    const shellRun = createEmbedPreloadHarness({ targetId, search, shell: true });
+    assert.equal(
+      shellRun.styleNodes.has('qh-embed-seam-style'),
+      false,
+      `${targetId} shell mode must not inject #qh-embed-seam-style`
+    );
+    assert.equal(
+      shellRun.resizeObservers.length,
+      0,
+      `${targetId} shell mode must not start auto-height observers`
+    );
+    shellRun.requestHeight();
+    shellRun.flushRaf();
+    assert.equal(shellRun.heightMessages().length, 0, `${targetId} shell mode must never post qh-embed-height`);
+  }
+});
+
+test('buildEmbedPreloadScript auto-height posts content-root height with safety pad, dedupes <2px, and responds to height requests', () => {
+  const run = createEmbedPreloadHarness({ targetId: 'diag', rootHeight: 500 });
+  const seamObserver = run.mutationObservers.find((mo) => mo.calls.some((c) => c.target === run.root));
+  assert.ok(seamObserver, 'auto-height must observe the content root via MutationObserver');
+  const rootObserveCall = seamObserver.calls.find((c) => c.target === run.root);
+  assert.equal(rootObserveCall.opts.childList, true);
+  assert.equal(rootObserveCall.opts.subtree, true);
+  assert.equal(rootObserveCall.opts.attributes, true);
+
+  const resizeObserver = run.resizeObservers.find((ro) => ro.targets.some((t) => t.target === run.root));
+  assert.ok(resizeObserver, 'auto-height must observe the content root via ResizeObserver');
+  assert.ok(run.windowListeners.has('load'), 'auto-height must listen for window load');
+
+  // Initial measurement is scheduled on rAF, not posted synchronously.
+  assert.equal(run.heightMessages().length, 0, 'initial height report must be coalesced via rAF');
+  assert.equal(run.rafQueue.length, 1, 'only one rAF callback may be queued at a time');
+  run.flushRaf();
+
+  let msgs = run.heightMessages();
+  assert.equal(msgs.length, 1, 'expected one height report after flush');
+  assert.deepEqual(msgs[0], { type: 'qh-embed-height', target: 'diag', height: 528 });
+  assert.equal(run.parentMessages.at(-1).origin, '*');
+  assert.equal(msgs[0].height, 500 + 28, 'height must be content root + 28px safety pad (never 100vh/document scrollHeight)');
+
+  // < 2px deltas are deduplicated.
+  run.root._setHeight(501);
+  run.triggerResize();
+  run.flushRaf();
+  assert.equal(run.heightMessages().length, 1, '1px delta must be deduplicated');
+
+  // >= 2px delta posts the new content-root height.
+  run.root._setHeight(520);
+  run.triggerResize();
+  run.flushRaf();
+  msgs = run.heightMessages();
+  assert.equal(msgs.length, 2);
+  assert.equal(msgs[1].height, 548);
+
+  // Rapid triggers coalesce into one queued frame and one report.
+  run.root._setHeight(600);
+  run.triggerResize();
+  run.triggerResize();
+  run.triggerMutation();
+  run.triggerResize();
+  assert.equal(run.rafQueue.length, 1, 'rapid triggers must coalesce into a single rAF');
+  run.flushRaf();
+  msgs = run.heightMessages();
+  assert.equal(msgs.length, 3);
+  assert.equal(msgs[2].height, 628);
+
+  // Incoming height request forces a fresh measurement + report even when unchanged.
+  run.requestHeight();
+  assert.equal(run.rafQueue.length, 1, 'height request must coalesce through rAF');
+  run.flushRaf();
+  msgs = run.heightMessages();
+  assert.equal(msgs.length, 4, 'height request must force a postMessage even if cached height matches');
+  assert.equal(msgs[3].height, 628);
+  assert.ok(msgs.every((m) => m.height < 10000), 'never ratchets from body/document scrollHeight');
+
+  const tokenRun = createEmbedPreloadHarness({ targetId: 'token', rootHeight: 410 });
+  tokenRun.flushRaf();
+  assert.deepEqual(tokenRun.heightMessages(), [{ type: 'qh-embed-height', target: 'token', height: 438 }]);
+});
+
+test('buildEmbedPreloadScript re-appends #qh-embed-seam-style to end of head on DOMContentLoaded to beat late stylesheets', () => {
+  for (const targetId of ['diag', 'token']) {
+    const run = createEmbedPreloadHarness({ targetId, readyState: 'loading' });
+    const styleNode = run.styleNodes.get('qh-embed-seam-style');
+    assert.ok(styleNode, `${targetId} must inject #qh-embed-seam-style before DOMContentLoaded`);
+    const dclListeners = run.documentListeners.get('DOMContentLoaded') || [];
+    assert.equal(dclListeners.length, 1, `${targetId} must register a DOMContentLoaded listener`);
+
+    const lateLink = { id: 'late-stylesheet', tagName: 'LINK' };
+    run.headChildren.push(lateLink);
+    assert.ok(
+      run.headChildren.indexOf(styleNode) < run.headChildren.indexOf(lateLink),
+      'precondition: late stylesheet is appended after the initial seam style'
+    );
+
+    run.dispatchDomContentLoaded();
+
+    assert.equal(
+      run.headChildren.filter((node) => node.id === 'qh-embed-seam-style').length,
+      1,
+      `${targetId} must reuse the existing seam style node without duplicating it`
+    );
+    assert.ok(
+      run.headChildren.indexOf(styleNode) > run.headChildren.indexOf(lateLink),
+      `${targetId} seamless style must be re-appended after late <link rel="stylesheet"> nodes`
+    );
+    if (targetId === 'token') {
+      assert.equal(run.headChildren.at(-1), styleNode, 'token seam style must end up at the very end of head');
+    }
+  }
+});
+
+test('buildEmbedPreloadScript auto-height handles shrinking, ignores hidden 0 height, and recovers when re-shown', () => {
+  const run = createEmbedPreloadHarness({ targetId: 'diag', rootHeight: 1200 });
+  run.flushRaf();
+  assert.deepEqual(run.heightMessages().at(-1), { type: 'qh-embed-height', target: 'diag', height: 1228 });
+
+  // Shrinking content must report the smaller height (no ratchet).
+  run.root._setHeight(600);
+  run.triggerResize();
+  run.flushRaf();
+  assert.equal(run.heightMessages().length, 2);
+  assert.equal(run.heightMessages().at(-1).height, 628);
+
+  // Hidden/display:none root reports 0 -> must be ignored.
+  run.root._setHeight(0);
+  run.triggerResize();
+  run.flushRaf();
+  assert.equal(run.heightMessages().length, 2, 'hidden root with 0 height must not post a bogus height');
+
+  // Re-shown at a new height recovers and reports again.
+  run.root._setHeight(640);
+  run.triggerResize();
+  run.flushRaf();
+  assert.equal(run.heightMessages().length, 3, 're-shown root must recover and report');
+  assert.equal(run.heightMessages().at(-1).height, 668);
+
+  // Re-shown at the last reported height is deduped, yet forced requests still report.
+  run.root._setHeight(0);
+  run.triggerResize();
+  run.flushRaf();
+  assert.equal(run.heightMessages().length, 3);
+  run.root._setHeight(640);
+  run.triggerResize();
+  run.flushRaf();
+  assert.equal(run.heightMessages().length, 3);
+  run.requestHeight();
+  run.flushRaf();
+  assert.equal(run.heightMessages().length, 4);
+  assert.equal(run.heightMessages().at(-1).height, 668);
+});
+
+test('buildEmbedPreloadScript restricts height postMessage to same origin and validates height-request and scroll-mode senders', () => {
+  const pageOrigin = 'http://127.0.0.1:4321';
+  const run = createEmbedPreloadHarness({ targetId: 'diag', rootHeight: 500, pageOrigin });
+  run.flushRaf();
+  const heightReports = () => run.parentMessages.filter((entry) => entry.msg?.type === 'qh-embed-height');
+  assert.equal(heightReports().length, 1);
+  assert.equal(heightReports().at(-1).origin, pageOrigin, 'qh-embed-height must target same-origin parent');
+
+  // Trusted parent request forces a report.
+  run.requestHeight({ source: run.parentWin, eventOrigin: pageOrigin });
+  assert.equal(run.rafQueue.length, 1);
+  run.flushRaf();
+  assert.equal(run.heightMessages().length, 2);
+
+  // Wrong source or wrong origin is ignored.
+  run.requestHeight({ source: { postMessage() {} }, eventOrigin: pageOrigin });
+  run.requestHeight({ source: run.parentWin, eventOrigin: 'https://evil.example' });
+  run.requestHeight({ source: null, eventOrigin: pageOrigin });
+  assert.equal(run.rafQueue.length, 0, 'untrusted height requests must be ignored');
+  run.flushRaf();
+  assert.equal(run.heightMessages().length, 2);
+
+  // Scroll-mode toggles qh-embed-allow-scroll only for trusted parent messages.
+  run.dispatchWindowMessage(
+    { type: 'qh-embed-scroll-mode', scroll: true },
+    { source: run.parentWin, eventOrigin: pageOrigin }
+  );
+  assert.equal(run.docEl.classList.contains('qh-embed-allow-scroll'), true);
+
+  run.dispatchWindowMessage(
+    { type: 'qh-embed-scroll-mode', scroll: false },
+    { source: { postMessage() {} }, eventOrigin: pageOrigin }
+  );
+  assert.equal(run.docEl.classList.contains('qh-embed-allow-scroll'), true, 'wrong source must not toggle scroll mode');
+
+  run.dispatchWindowMessage(
+    { type: 'qh-embed-scroll-mode', scroll: false },
+    { source: run.parentWin, eventOrigin: 'https://evil.example' }
+  );
+  assert.equal(run.docEl.classList.contains('qh-embed-allow-scroll'), true, 'cross-origin scroll mode must be ignored');
+
+  run.dispatchWindowMessage(
+    { type: 'qh-embed-scroll-mode', scroll: false },
+    { source: run.parentWin, eventOrigin: pageOrigin }
+  );
+  assert.equal(run.docEl.classList.contains('qh-embed-allow-scroll'), false);
+
+  // Opaque origin falls back to '*'.
+  const opaqueRun = createEmbedPreloadHarness({ targetId: 'diag', rootHeight: 500, pageOrigin: 'null' });
+  opaqueRun.flushRaf();
+  const opaqueReports = opaqueRun.parentMessages.filter((entry) => entry.msg?.type === 'qh-embed-height');
+  assert.equal(opaqueReports.at(-1).origin, '*');
+  opaqueRun.requestHeight({ source: opaqueRun.parentWin, eventOrigin: 'http://anything.example' });
+  opaqueRun.flushRaf();
+  assert.equal(opaqueRun.heightMessages().length, 2, 'opaque origin fallback accepts trusted parent requests');
+});
+
+test('buildEmbedPreloadScript clamps token #cursor-tip inside visible iframe viewport below parent sticky topbar', () => {
+  const pageOrigin = 'http://127.0.0.1:4321';
+  const run = createEmbedPreloadHarness({
+    targetId: 'token',
+    rootHeight: 2200,
+    pageOrigin,
+    parentInnerHeight: 800,
+    frameTop: -200,
+    topbarBottom: 50,
+    windowInnerHeight: 2000,
+  });
+
+  const listeners = run.documentListeners.get('mousemove') || [];
+  assert.equal(listeners.length, 1, 'token embed must register one document mousemove listener');
+  assert.equal(listeners[0].options?.passive, true, 'mousemove listener must be passive');
+  assert.notEqual(listeners[0].options?.capture, true, 'listener must run in bubble phase');
+
+  let hasHiddenClass = false;
+  const tip = {
+    style: { display: 'block', top: '20px' },
+    offsetHeight: 100,
+    classList: { contains: (cls) => cls === 'hidden' && hasHiddenClass },
+  };
+  run.documentObj.getElementById = (id) => (id === 'cursor-tip' ? tip : null);
+  const move = (clientY) => listeners[0].fn({ clientY });
+
+  // Visible bounds in iframe coordinates with frameTop=-200, topbarBottom=50:
+  // minTop = max(8, ceil(50 - (-200)) + 8) = 258
+  // maxBottom = min(2000 - 8, floor(800 - (-200)) - 8) = 992
+  move(700);
+  assert.equal(tip.style.top, '714px', 'tip above visible bound moves below cursor when it fits');
+
+  tip.style.top = '20px';
+  move(890);
+  assert.equal(tip.style.top, '258px', 'below-cursor placement overflowing maxBottom clamps to minTop');
+
+  tip.style.top = '950px';
+  move(950);
+  assert.equal(tip.style.top, '892px', 'tip overflowing bottom clamps to maxBottom - offsetHeight');
+
+  // Hidden tip states are ignored.
+  hasHiddenClass = true;
+  tip.style.top = '20px';
+  move(700);
+  assert.equal(tip.style.top, '20px', 'hidden class must skip clamp');
+  hasHiddenClass = false;
+  tip.style.display = 'none';
+  move(700);
+  assert.equal(tip.style.top, '20px', 'display:none must skip clamp');
+  tip.style.display = 'block';
+  tip.offsetHeight = 0;
+  move(700);
+  assert.equal(tip.style.top, '20px', 'zero-height tip must skip clamp');
+  tip.offsetHeight = 100;
+
+  // Non-numeric top is left untouched.
+  tip.style.top = '';
+  move(700);
+  assert.equal(tip.style.top, '', 'non-numeric style.top must be left untouched');
+
+  // Scrolling further recalculates bounds.
+  run.setFrameTop(-400);
+  tip.style.top = '10px';
+  move(500);
+  assert.equal(tip.style.top, '514px', 'new frame offset recalculates visible bounds');
+
+  // Never throws when DOM/parent measurements fail.
+  const originalGetRect = run.windowObj.frameElement.getBoundingClientRect;
+  run.windowObj.frameElement.getBoundingClientRect = () => {
+    throw new Error('boom');
+  };
+  assert.doesNotThrow(() => move(700));
+  run.windowObj.frameElement.getBoundingClientRect = originalGetRect;
+
+  // Does not run in shell mode or for diag.
+  for (const scenario of [
+    { targetId: 'token', search: '?entrypoint=global&shell=1', shell: true },
+    { targetId: 'diag' },
+  ]) {
+    const other = createEmbedPreloadHarness(scenario);
+    assert.equal(
+      (other.documentListeners.get('mousemove') || []).length,
+      0,
+      `${scenario.targetId}${scenario.shell ? ' shell' : ''} must not register token cursor-tip clamp`
+    );
+  }
+});
