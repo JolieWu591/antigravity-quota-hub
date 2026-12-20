@@ -21,3 +21,5 @@
 - **Platform / Tool**: `Antigravity` · `Codex` · `OpenCode` (keep internal API/storage keys `agy`/`gpt`/`opc` backward-compatible).
 - **Official Subscription Plan**: `Google AI Pro` · `ChatGPT Plus` / `ChatGPT Pro` · `OpenCode Go` / `OpenCode Zen` (never invent hybrid labels like `Codex Plus`).
 - **Model**: Always sync live official display names from official public sources (`agy usage --json` / `agy models` / `models.dev`), e.g. `Gemini Neon`, `GPT-6.3 Astra`, `DeepSeek V4.1 Flash` (never rely on private chat history or stale hardcoded numbers).
+- **Chinese UI Terminology (Singular Technical Nouns)**: Mirror third-party `chuanban-token-analytics` — use singular English technical nouns in Chinese copy (`Token`, `Step`, e.g., `今日 Step`, `今日 Token`, `7 天 Step`, `30 天 Token`), and plural only in English copy (`Today Steps`, `Today Tokens`).
+- **Data-Driven Model Resolution**: Resolve model pricing and live official display names via generic live bidirectional catalog indexes (`models.dev` + local official CLI catalogs) instead of vendor-specific naming heuristics (e.g., hardcoded digit-stripping rules).

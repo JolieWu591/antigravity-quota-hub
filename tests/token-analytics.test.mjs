@@ -1719,11 +1719,11 @@ test('v2 view supports scope (all/gpt/opc), 4 metrics, scenarios, subagents, and
     nowMs: NOW,
   });
   assert.equal(dateFiltered.view.kpi.calls, 1);
-  assert.equal(dateFiltered.view.models[0].model, 'deepseek-v4.1-flash-free');
+  assert.equal(dateFiltered.view.models[0].model, 'DeepSeek V4.1 Flash (Free)');
   for (const [pool, calls, models, upstreamPool] of [
-    ['GPT', 1, ['gpt-6.3-astra'], null],
-    ['OPC · Go', 1, ['deepseek-v4.1-flash'], null],
-    ['AGY · Gemini', 4, ['Gemini 4 Neon'], 'Gemini'],
+    ['GPT', 1, ['GPT-6.3 Astra'], null],
+    ['OPC · Go', 1, ['DeepSeek V4.1 Flash'], null],
+    ['AGY · Gemini', 4, ['Gemini Neon'], 'Gemini'],
   ]) {
     const result = await collectHubTokenAnalytics({
       codexDir, openCodeDbPath: dbPath, embedManager, scope: 'all', range: '30d',
@@ -2003,7 +2003,7 @@ test('all OpenCode records are included in KPIs, heatmaps, models, projects and 
     8575,
   );
 
-  const modelEntry = result.view.models.find((m) => m.model === 'deepseek-v4.1-flash-free');
+  const modelEntry = result.view.models.find((m) => m.model === 'DeepSeek V4.1 Flash (Free)');
   assert.ok(modelEntry);
   assert.ok(modelEntry.rateSummary);
   assert.equal(modelEntry.rateSummary.source, 'baseline');
@@ -2205,4 +2205,299 @@ test('sub-micro-dollar call costs accumulate with full precision and round only 
   assert.equal(day.costUsd, 0.000002);
 });
 
+test('AGY model ranking merges historical and renamed aliases into one official row and normalizes topModel', async (t) => {
+  const root = makeTempDir(t);
+  const payload = {
+    kpi: { totalTokens: 3000, inputTokens: 900, cacheReadTokens: 1800, outputTokens: 300, billableTokens: 1200, calls: 6, costUsd: 0.07 },
+    heatmap: [{ date: TODAY_KEY, total: 3000, billable: 1200, calls: 6, costUsd: 0.07 }],
+    models: [
+      { model: 'Gemini 4 Neon (High)', pool: 'Gemini', weighted: 1000, totalTokens: 2000, billable: 800, input: 600, cacheRead: 1200, output: 200, calls: 4, costUsd: 0.05 },
+      { model: 'Gemini Neon (High)', pool: 'Gemini', weighted: 3000, totalTokens: 1000, billable: 400, input: 300, cacheRead: 600, output: 100, calls: 2, costUsd: 0.02 },
+    ],
+    topConversations: [
+      { id: 'agy-old', title: 'Old Neon', project: 'agy-app', topModel: 'Gemini 4 Neon (High)', weighted: 1000, totalTokens: 2000, billable: 800, calls: 4, costUsd: 0.05 },
+      { id: 'agy-new', title: 'New Neon', project: 'agy-app', topModel: 'Gemini Neon (High)', weighted: 3000, totalTokens: 1000, billable: 400, calls: 2, costUsd: 0.02 },
+    ],
+  };
+  const { embedManager } = makeAgyEmbedManager(null, { payload });
+  const result = await collectHubTokenAnalytics({
+    codexDir: path.join(root, 'empty-codex'),
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: path.join(root, 'missing.db'),
+    embedManager,
+    scope: 'all',
+    range: '30d',
+    nowMs: NOW,
+    execImpl: () => '{"models":[]}',
+  });
 
+  const neonRows = result.view.models.filter((m) => m.model.includes('Neon'));
+  assert.equal(neonRows.length, 1);
+  assert.equal(neonRows[0].model, 'Gemini Neon (High)');
+  assert.equal(result.view.models.some((m) => m.model === 'Gemini 4 Neon (High)'), false);
+  assert.equal(neonRows[0].totalTokens, 3000);
+  assert.equal(neonRows[0].netTokens, 1200);
+  assert.equal(neonRows[0].weighted, 4000);
+  assert.equal(neonRows[0].input, 900);
+  assert.equal(neonRows[0].cacheRead, 1800);
+  assert.equal(neonRows[0].output, 300);
+  assert.equal(neonRows[0].calls, 6);
+  assert.equal(neonRows[0].costUsd, 0.07);
+  assert.ok(Math.abs(neonRows[0].cacheHitRate - 1800 / 2700) < 1e-9);
+  const agyConvs = result.view.topConversations.filter((c) => c.platform === 'agy');
+  assert.equal(agyConvs.length, 2);
+  assert.deepEqual(agyConvs.map((c) => c.topModel), ['Gemini Neon (High)', 'Gemini Neon (High)']);
+});
+
+test('clicking a normalized AGY model fans out concurrent raw upstream queries and merges KPIs; local model filters skip AGY', async (t) => {
+  const root = makeTempDir(t);
+  const catalogPayload = {
+    models: [
+      { model: 'Gemini 4 Neon (High)', pool: 'Gemini', totalTokens: 1, calls: 1 },
+      { model: 'Gemini Neon (High)', pool: 'Gemini', totalTokens: 1, calls: 1 },
+    ],
+  };
+  const makePayload = (model, totalTokens, calls, costUsd) => ({
+    kpi: {
+      totalTokens,
+      inputTokens: totalTokens * 0.3,
+      cacheReadTokens: totalTokens * 0.6,
+      outputTokens: totalTokens * 0.1,
+      billableTokens: totalTokens * 0.4,
+      calls,
+      costUsd,
+    },
+    heatmap: [{ date: TODAY_KEY, total: totalTokens, billable: totalTokens * 0.4, calls, costUsd }],
+    models: [{
+      model,
+      pool: 'Gemini',
+      weighted: calls * 1000,
+      totalTokens,
+      billable: totalTokens * 0.4,
+      input: totalTokens * 0.3,
+      cacheRead: totalTokens * 0.6,
+      output: totalTokens * 0.1,
+      calls,
+      costUsd,
+    }],
+    topConversations: [{
+      id: `conv-${model}`,
+      title: `Conv ${model}`,
+      project: 'agy-app',
+      topModel: model,
+      weighted: calls * 1000,
+      totalTokens,
+      billable: totalTokens * 0.4,
+      calls,
+      costUsd,
+    }],
+  });
+  const requests = [];
+  const embedManager = {
+    getStatus: () => ({ token: { installed: true } }),
+    proxyApi: async (_target, apiPath) => {
+      const m = new URL(`http://x${apiPath}`).searchParams.get('model') || '';
+      requests.push(m);
+      if (!m) return { status: 200, body: JSON.stringify(catalogPayload) };
+      if (m === 'Gemini 4 Neon (High)') {
+        return { status: 200, body: JSON.stringify(makePayload(m, 2000, 4, 0.05)) };
+      }
+      if (m === 'Gemini Neon (High)') {
+        return { status: 200, body: JSON.stringify(makePayload(m, 1000, 2, 0.02)) };
+      }
+      return { status: 404, body: '{}' };
+    },
+  };
+  const result = await collectHubTokenAnalytics({
+    codexDir: path.join(root, 'empty-codex'),
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: path.join(root, 'missing.db'),
+    embedManager,
+    scope: 'all',
+    range: '30d',
+    model: 'Gemini Neon (High)',
+    nowMs: NOW,
+    execImpl: () => '{"models":[]}',
+  });
+  assert.deepEqual(requests.filter(Boolean).sort(), ['Gemini 4 Neon (High)', 'Gemini Neon (High)']);
+  assert.equal(result.view.kpi.totalTokens, 3000);
+  assert.equal(result.view.kpi.calls, 6);
+  assert.equal(result.view.kpi.costUsd, 0.07);
+  assert.equal(result.view.models.length, 1);
+  assert.equal(result.view.models[0].model, 'Gemini Neon (High)');
+  assert.equal(result.view.models[0].totalTokens, 3000);
+  assert.equal(result.view.models[0].weighted, 6000);
+  assert.equal(result.view.models[0].calls, 6);
+  assert.equal(result.view.topConversations.length, 2);
+  assert.deepEqual(
+    result.view.topConversations.map((c) => c.topModel),
+    ['Gemini Neon (High)', 'Gemini Neon (High)'],
+  );
+
+  // Clicking a Codex model filters local records and skips AGY upstream model queries.
+  const codexDir = path.join(root, 'codex');
+  writeCodexFile(codexDir, 'click-local.jsonl', [
+    sessionMeta('click-local', 'C:\\repo\\local', new Date(NOW - 1000).toISOString()),
+    tokenUsageRecord(
+      new Date(NOW - 500).toISOString(),
+      { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10, total_tokens: 110 },
+      { model: 'gpt-6.3-astra' },
+    ),
+  ]);
+  const localRequests = [];
+  const localEmbed = {
+    getStatus: () => ({ token: { installed: true } }),
+    proxyApi: async (_target, apiPath) => {
+      const m = new URL(`http://x${apiPath}`).searchParams.get('model') || '';
+      localRequests.push(m);
+      return { status: 200, body: JSON.stringify(catalogPayload) };
+    },
+  };
+  const localResult = await collectHubTokenAnalytics({
+    codexDir,
+    dataDir: path.join(root, 'local-data'),
+    openCodeDbPath: path.join(root, 'missing.db'),
+    embedManager: localEmbed,
+    scope: 'all',
+    range: '30d',
+    model: 'GPT-6.3 Astra',
+    nowMs: NOW,
+    execImpl: () => '{"models":[]}',
+  });
+  assert.equal(localRequests.filter(Boolean).length, 0);
+  assert.equal(localResult.sources.agy.available, true);
+  assert.equal(localResult.view.kpi.calls, 1);
+  assert.equal(localResult.view.models.length, 1);
+  assert.equal(localResult.view.models[0].model, 'GPT-6.3 Astra');
+  assert.equal(localResult.view.topConversations[0].topModel, 'GPT-6.3 Astra');
+});
+
+test('injected liveDisplayNames immediately rename historical AGY models in Quota Hub views', async (t) => {
+  const root = makeTempDir(t);
+  const registry = createPricingRegistry({
+    dataDir: path.join(root, 'registry'),
+    codexDir: null,
+    liveSubExec: async (cmd) =>
+      cmd === 'agy' ? { stdout: 'gemini-4-neon-high\tGemini 5 Neon (High)\n' } : { stdout: '' },
+    nowFn: () => NOW,
+    fetchFn: null,
+    disableAutoSync: true,
+  });
+  await registry.refresh({ force: true, nowMs: NOW });
+  assert.equal(registry.formatModelDisplayName('Gemini 4 Neon (High)'), 'Gemini 5 Neon (High)');
+
+  const payload = {
+    kpi: { totalTokens: 500, calls: 2, costUsd: 0.01 },
+    models: [{ model: 'Gemini 4 Neon (High)', pool: 'Gemini', totalTokens: 500, calls: 2, costUsd: 0.01 }],
+    topConversations: [{
+      id: 'agy-renamed',
+      title: 'Renamed Neon',
+      project: 'agy-app',
+      topModel: 'Gemini 4 Neon (High)',
+      totalTokens: 500,
+      calls: 2,
+      costUsd: 0.01,
+    }],
+  };
+  const { embedManager } = makeAgyEmbedManager(null, { payload });
+  const result = await collectHubTokenAnalytics({
+    codexDir: path.join(root, 'empty-codex'),
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: path.join(root, 'missing.db'),
+    embedManager,
+    scope: 'all',
+    range: '30d',
+    nowMs: NOW,
+    pricingRegistry: registry,
+    execImpl: () => '{"models":[]}',
+  });
+  assert.equal(result.view.models.length, 1);
+  assert.equal(result.view.models[0].model, 'Gemini 5 Neon (High)');
+  assert.equal(result.view.topConversations[0].topModel, 'Gemini 5 Neon (High)');
+});
+
+
+
+
+test('Codex review regressions: unfiltered AGY models/pools never double on multi-alias merge, partial failures fail closed, and range expansion discovers older aliases', async (t) => {
+  const codexDir = makeTempDir(t);
+  const dbPath = path.join(makeTempDir(t), 'missing.db');
+  const fullUnfilteredModels = [
+    { model: 'Gemini 4 Neon (High)', pool: 'Gemini', weighted: 1000, total: 500, billable: 200, calls: 2, costUsd: 0.2 },
+    { model: 'Gemini Neon (High)', pool: 'Gemini', weighted: 2000, total: 800, billable: 300, calls: 3, costUsd: 0.4 },
+    { model: 'Claude Sonnet 5.5 (High)', pool: 'Claude', weighted: 500, total: 200, billable: 100, calls: 1, costUsd: 0.1 },
+  ];
+  const fullUnfilteredPools = [
+    { pool: 'Gemini', weighted: 3000, total: 1300, billable: 500, calls: 5, costUsd: 0.6 },
+    { pool: 'Claude', weighted: 500, total: 200, billable: 100, calls: 1, costUsd: 0.1 },
+  ];
+
+  // 1. Real unfiltered models/pools + shared conversation dedupe + heatmap topProject tie-break + range expansion
+  let failOldAlias = false;
+  const queried = [];
+  const embedManager = {
+    getStatus: () => ({ token: { installed: true, ready: true } }),
+    proxyApi: async (_target, apiPath) => {
+      const u = new URL(apiPath, 'http://test');
+      const range = u.searchParams.get('range');
+      const model = u.searchParams.get('model') || '';
+      queried.push({ range, model });
+      if (model === 'Gemini 4 Neon (High)' && failOldAlias) {
+        return { status: 503, body: JSON.stringify({ ok: false, error: 'timeout' }) };
+      }
+      if (range === '7d') {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            kpi: { weighted: 2000, total: 800, billable: 300, calls: 3, costUsd: 0.4, conversations: 1 },
+            heatmap: [{ date: TODAY_KEY, weighted: 2000, total: 800, billable: 300, calls: 3, costUsd: 0.4, topProject: 'proj-new' }],
+            pools: [{ pool: 'Gemini', weighted: 2000, total: 800, billable: 300, calls: 3, costUsd: 0.4 }],
+            models: [{ model: 'Gemini Neon (High)', pool: 'Gemini', weighted: 2000, total: 800, billable: 300, calls: 3, costUsd: 0.4 }],
+            topConversations: [{ id: 'shared-conv', title: 'Shared', project: 'proj-new', topModel: 'Gemini Neon (High)', weighted: 2000, total: 800, billable: 300, calls: 3, costUsd: 0.4 }],
+          }),
+        };
+      }
+      const isOld = model === 'Gemini 4 Neon (High)';
+      return {
+        status: 200,
+        body: JSON.stringify({
+          kpi: isOld
+            ? { weighted: 1000, total: 500, billable: 200, calls: 2, costUsd: 0.2, conversations: 1 }
+            : { weighted: 2000, total: 800, billable: 300, calls: 3, costUsd: 0.4, conversations: 1 },
+          heatmap: [
+            isOld
+              ? { date: TODAY_KEY, weighted: 1000, total: 500, billable: 200, calls: 2, costUsd: 0.2, topProject: 'proj-old' }
+              : { date: TODAY_KEY, weighted: 2000, total: 800, billable: 300, calls: 3, costUsd: 0.4, topProject: 'proj-new' },
+          ],
+          pools: fullUnfilteredPools,
+          models: fullUnfilteredModels,
+          projects: [
+            { key: 'p1', name: 'proj-new', conversations: 1, weighted: isOld ? 1000 : 2000, total: isOld ? 500 : 800, billable: isOld ? 200 : 300, calls: isOld ? 2 : 3, costUsd: isOld ? 0.2 : 0.4 },
+          ],
+          topConversations: [
+            { id: 'shared-conv', title: 'Shared', project: 'proj-new', projectKey: 'p1', topModel: model || 'Gemini Neon (High)', weighted: isOld ? 1000 : 2000, total: isOld ? 500 : 800, billable: isOld ? 200 : 300, calls: isOld ? 2 : 3, costUsd: isOld ? 0.2 : 0.4 },
+          ],
+        }),
+      };
+    },
+  };
+
+  // Warm cache on 7d (only discovers Gemini Neon (High))
+  await collectHubTokenAnalytics({ codexDir, openCodeDbPath: dbPath, embedManager, scope: 'all', range: '7d', nowMs: NOW, execImpl: () => '{"models":[]}' });
+  // Expand to 30d while Gemini Neon (High) is selected -> must auto-discover & fetch Gemini 4 Neon (High) immediately!
+  const expanded = await collectHubTokenAnalytics({
+    codexDir, openCodeDbPath: dbPath, embedManager, scope: 'all', range: '30d', model: 'Gemini Neon (High)', nowMs: NOW, execImpl: () => '{"models":[]}',
+  });
+  assert.equal(expanded.view.kpi.calls, 5);
+  assert.equal(expanded.view.kpi.conversations, 1, 'shared conversation across aliases must not double-count');
+  assert.equal(expanded.view.models.find((m) => m.model === 'Gemini Neon (High)')?.calls, 5, 'unfiltered upstream models must not double');
+  assert.equal(expanded.view.pools.find((p) => p.pool === 'AGY · Gemini')?.calls, 5, 'unfiltered upstream pools must not double');
+  assert.equal(expanded.view.heatmap.days.find((d) => d.date === TODAY_KEY)?.topProject, 'proj-new');
+
+  // Partial alias failure must fail closed (mark AGY unavailable instead of serving half totals)
+  failOldAlias = true;
+  const failed = await collectHubTokenAnalytics({
+    codexDir, openCodeDbPath: dbPath, embedManager, scope: 'all', range: '30d', model: 'Gemini Neon (High)', nowMs: NOW, execImpl: () => '{"models":[]}',
+  });
+  assert.equal(failed.sources?.agy?.available ?? failed.agy?.available, false);
+});

@@ -80,13 +80,14 @@ export const PROVIDER_DISPLAY_NAMES = Object.freeze({
  * @param {string} releaseDate
  * @returns {Record<string, any>}
  */
-function deepseekEntry(peak, offPeak, releaseDate) {
+function deepseekEntry(peak, offPeak, releaseDate, displayName = '') {
   return {
     supportsOffPeak: true,
     peak: { ...peak },
     offPeak: { ...offPeak },
     provider: 'deepseek',
     releaseDate,
+    ...(displayName ? { displayName } : {}),
   };
 }
 
@@ -193,36 +194,43 @@ export const BUILTIN_PRICING_BASELINE = Object.freeze({
     { in: 0.3, cache: 0.006, out: 1.2 },
     { in: 0.15, cache: 0.003, out: 0.6 },
     '2026-11-25',
+    'DeepSeek V4.1 Flash',
   ),
   'deepseek-v4-flash': deepseekEntry(
     { in: 0.3, cache: 0.006, out: 1.2 },
     { in: 0.15, cache: 0.003, out: 0.6 },
     '2026-09-15',
+    'DeepSeek V4 Flash',
   ),
   'deepseek-flash': deepseekEntry(
     { in: 0.3, cache: 0.006, out: 1.2 },
     { in: 0.15, cache: 0.003, out: 0.6 },
     '2026-11-25',
+    'DeepSeek Flash',
   ),
   'deepseek-v4-pro': deepseekEntry(
     { in: 0.66, cache: 0.022, out: 1.98 },
     { in: 0.33, cache: 0.011, out: 0.99 },
     '2026-09-15',
+    'DeepSeek V4 Pro',
   ),
   'deepseek-v3': deepseekEntry(
     { in: 0.27, cache: 0.07, out: 1.1 },
     { in: 0.135, cache: 0.035, out: 0.55 },
     '2025-03-24',
+    'DeepSeek V3',
   ),
   'deepseek-chat': deepseekEntry(
     { in: 0.27, cache: 0.07, out: 1.1 },
     { in: 0.135, cache: 0.035, out: 0.55 },
     '2025-03-24',
+    'DeepSeek Chat',
   ),
   'deepseek-reasoner': deepseekEntry(
     { in: 0.27, cache: 0.07, out: 1.1 },
     { in: 0.135, cache: 0.035, out: 0.55 },
     '2025-05-28',
+    'DeepSeek Reasoner',
   ),
 
   /* Google */
@@ -272,9 +280,9 @@ export const BUILTIN_PRICING_BASELINE = Object.freeze({
   'gemini-2.5-pro': { in: 1.25, cache: 0.125, out: 10, provider: 'google', releaseDate: '2025-06-17' },
 
   /* Anthropic */
-  'claude-opus-5-5': { in: 4, cache: 0.2, cacheWrite: 5, out: 20, provider: 'anthropic', releaseDate: '2026-11-05' },
-  'claude-sonnet-5-5': { in: 2, cache: 0.1, cacheWrite: 2.5, out: 10, provider: 'anthropic', releaseDate: '2026-11-05' },
-  'claude-haiku-5-5': { in: 1, cache: 0.1, cacheWrite: 1.25, out: 5, provider: 'anthropic', releaseDate: '2026-11-05' },
+  'claude-opus-5-5': { in: 4, cache: 0.2, cacheWrite: 5, out: 20, provider: 'anthropic', displayName: 'Claude Opus 5.5', releaseDate: '2026-11-05' },
+  'claude-sonnet-5-5': { in: 2, cache: 0.1, cacheWrite: 2.5, out: 10, provider: 'anthropic', displayName: 'Claude Sonnet 5.5', releaseDate: '2026-11-05' },
+  'claude-haiku-5-5': { in: 1, cache: 0.1, cacheWrite: 1.25, out: 5, provider: 'anthropic', displayName: 'Claude Haiku 5.5', releaseDate: '2026-11-05' },
   'claude-opus-5': { in: 5, cache: 0.5, cacheWrite: 6.25, out: 25, provider: 'anthropic', releaseDate: '2026-07-20' },
   'claude-sonnet-5': { in: 2, cache: 0.2, cacheWrite: 2.5, out: 10, provider: 'anthropic', releaseDate: '2026-07-20' },
   'claude-opus-4-6': { in: 5, cache: 0.5, out: 25, provider: 'anthropic', releaseDate: '2026-02-05' },
@@ -491,6 +499,103 @@ export function compareModelsNewestFirst(a, b) {
 /* ------------------------------------------------------------------ */
 /* Canonical model normalization                                       */
 /* ------------------------------------------------------------------ */
+
+const MODEL_LABEL_TIER_PAREN_RE =
+  /\s*\((?:none|minimal|low|medium|high|xhigh|max|standard|free)\)\s*$/i;
+const MODEL_TRAILING_TIER_PAREN_CAPTURE_RE =
+  /\s*(\((?:none|minimal|low|medium|high|xhigh|max|standard|free)\))\s*$/i;
+const MODEL_FREE_SUFFIX_RE = /(?:^|[\s/])[^\s()]*(?:-free|:free)(?:\s*\([^)]*\))?$/i;
+
+function stripProviderPrefixesLower(text) {
+  let out = String(text ?? '').trim().toLowerCase();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const prefix of PROVIDER_PREFIXES) {
+      if (out.startsWith(`${prefix}/`)) {
+        out = out.slice(prefix.length + 1);
+        changed = true;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+function stripFreeSuffixes(text) {
+  let out = String(text ?? '').trim();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    if (out.endsWith(':free')) {
+      out = out.slice(0, -':free'.length).trimEnd();
+      changed = true;
+    }
+    if (out.endsWith('-free')) {
+      out = out.slice(0, -'-free'.length).trimEnd();
+      changed = true;
+    }
+  }
+  return out;
+}
+
+/**
+ * Basic catalog key cleaning only (no friendly aliases, no vendor-specific
+ * rewrites). Used for real-time models.dev keys so any future raw key is
+ * preserved verbatim apart from generic provider-prefix / free-wrapper strip.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function normalizeCatalogModelId(raw) {
+  let text = stripProviderPrefixesLower(raw);
+  if (!text) return '';
+  text = stripFreeSuffixes(text).trim();
+  return text;
+}
+
+/**
+ * Normalize a human-readable model label for reverse-index matching.
+ * Strips provider prefixes, free suffixes, trailing effort/tier parentheses
+ * and collapses whitespace without rewriting the label into an ID.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function normalizeModelLabelKey(raw) {
+  let text = stripProviderPrefixesLower(raw);
+  if (!text) return '';
+  let changed = true;
+  while (changed) {
+    const before = text;
+    text = stripFreeSuffixes(text);
+    text = text.replace(MODEL_LABEL_TIER_PAREN_RE, '').trim();
+    if (text === before) changed = false;
+  }
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Basic ID candidate for direct catalog lookup: strips prefixes, free
+ * suffixes and trailing tier parentheses, then joins whitespace with '-'.
+ * Never applies FRIENDLY_MODEL_ALIASES.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function normalizeBasicModelId(raw) {
+  let text = stripProviderPrefixesLower(raw);
+  if (!text) return '';
+  let changed = true;
+  while (changed) {
+    const before = text;
+    text = stripFreeSuffixes(text);
+    text = text.replace(MODEL_LABEL_TIER_PAREN_RE, '').trim();
+    if (text === before) changed = false;
+  }
+  if (!text) return '';
+  return text.replace(/\s+/g, '-');
+}
 
 const FRIENDLY_MODEL_ALIASES = Object.freeze({
   'gemini helium': 'gemini-helium',
@@ -1093,7 +1198,7 @@ function compactModelsDev(data) {
 
     for (const [rawId, info] of Object.entries(models)) {
       if (!info || typeof info !== 'object') continue;
-      const canonical = normalizePricingModelId(rawId || info.id);
+      const canonical = normalizeCatalogModelId(rawId || info.id);
       if (!canonical) continue;
       const cost = info.cost && typeof info.cost === 'object' ? info.cost : {};
       const baseline = BASELINE_ENTRIES.get(canonical);
@@ -1534,32 +1639,52 @@ export function readCodexLiveModels(codexDir) {
 }
 
 /**
+ * Parse `opencode models` CLI stdout into canonical OPC (Go + Zen) model IDs
+ * plus optional live official display names when present in a second column.
+ *
+ * @param {string} stdout
+ * @returns {{ models: string[], displayNames: Record<string, string> }}
+ */
+export function parseOpenCodeModelsDetailed(stdout) {
+  const text = String(stdout ?? '');
+  if (!text.trim()) return { models: [], displayNames: {} };
+  const out = [];
+  const displayNames = {};
+  const seen = new Set();
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split(/\t+/);
+    const firstCol = (parts[0] || '').trim().split(/\s+/)[0]?.trim() || '';
+    if (!/^(?:opencode-go|opencode|opencode-zen)\//i.test(firstCol)) continue;
+    let canonical = normalizeCatalogModelId(firstCol) || normalizePricingModelId(firstCol);
+    if (!canonical) continue;
+    if (/(?:-ultra-fast|-fast)$/i.test(canonical)) {
+      const base = canonical.replace(/(?:-ultra-fast|-fast)$/i, '');
+      if (base) canonical = base;
+    }
+    const labelCol = parts.length > 1 ? parts.slice(1).join(' ').trim() : '';
+    const cleanedLabel = labelCol
+      ? labelCol.replace(MODEL_LABEL_TIER_PAREN_RE, '').replace(/\s+/g, ' ').trim()
+      : '';
+    if (cleanedLabel && cleanedLabel.toLowerCase() !== canonical && !displayNames[canonical]) {
+      displayNames[canonical] = cleanedLabel;
+    }
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
+    out.push(canonical);
+  }
+  return { models: out, displayNames };
+}
+
+/**
  * Parse `opencode models` CLI stdout into canonical OPC (Go + Zen) model IDs.
  *
  * @param {string} stdout
  * @returns {string[]}
  */
 export function parseOpenCodeModelsOutput(stdout) {
-  const text = String(stdout ?? '');
-  if (!text.trim()) return [];
-  const out = [];
-  const seen = new Set();
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const firstCol = line.split(/\s+/)[0]?.trim() || '';
-    if (!/^(?:opencode-go|opencode|opencode-zen)\//i.test(firstCol)) continue;
-    let canonical = normalizePricingModelId(firstCol);
-    if (!canonical) continue;
-    if (/(?:-ultra-fast|-fast)$/i.test(canonical)) {
-      const base = canonical.replace(/(?:-ultra-fast|-fast)$/i, '');
-      if (base) canonical = base;
-    }
-    if (seen.has(canonical)) continue;
-    seen.add(canonical);
-    out.push(canonical);
-  }
-  return out;
+  return parseOpenCodeModelsDetailed(stdout).models;
 }
 
 function killChildTree(child) {
@@ -1713,6 +1838,8 @@ export function createPricingRegistry(options = {}) {
   let liveSubscriptions = { AGY: null, GPT: null, OPC: null };
   let liveDisplayNamesByPlatform = { AGY: {}, GPT: {}, OPC: {}, legacy: {} };
   let liveDisplayNames = {};
+  let liveCliNameToId = new Map();
+  let modelsDevNameToId = new Map();
   let liveSubSources = { AGY: null, GPT: null, OPC: null };
   let liveSubMeta = {
     AGY: { syncedAtMs: null, lastFailedAtMs: null },
@@ -1750,6 +1877,35 @@ export function createPricingRegistry(options = {}) {
       }
     }
     liveDisplayNames = merged;
+    const nextLiveIndex = new Map();
+    for (const [id, name] of Object.entries(merged)) {
+      const key = normalizeModelLabelKey(name);
+      if (!key || UNSAFE_OBJECT_KEYS.has(key)) continue;
+      if (!nextLiveIndex.has(key)) nextLiveIndex.set(key, id);
+    }
+    liveCliNameToId = nextLiveIndex;
+  }
+
+  function rebuildModelsDevNameIndex() {
+    const nextIndex = new Map();
+    const releaseDates = new Map();
+    for (const [id, entry] of modelsEntries) {
+      if (!entry || typeof entry !== 'object') continue;
+      const key = normalizeModelLabelKey(entry.displayName);
+      if (!key || UNSAFE_OBJECT_KEYS.has(key)) continue;
+      const releaseDate = normalizeReleaseDate(entry.releaseDate) || '';
+      if (!nextIndex.has(key)) {
+        nextIndex.set(key, id);
+        releaseDates.set(key, releaseDate);
+        continue;
+      }
+      const prevDate = releaseDates.get(key) || '';
+      if (releaseDate && releaseDate > prevDate) {
+        nextIndex.set(key, id);
+        releaseDates.set(key, releaseDate);
+      }
+    }
+    modelsDevNameToId = nextIndex;
   }
 
   function replacePlatformLiveDisplayNames(platformKey, map, activeModels = null) {
@@ -1834,6 +1990,7 @@ export function createPricingRegistry(options = {}) {
         }
         if (map.size > 0) {
           modelsEntries = map;
+          rebuildModelsDevNameIndex();
           modelsSubscriptions = normalizeSubscriptionLists(cached.subscriptions);
           const synced = Date.parse(String(cached.syncedAt || ''));
           modelsSyncedAtMs = Number.isFinite(synced) ? synced : null;
@@ -1969,16 +2126,187 @@ export function createPricingRegistry(options = {}) {
           supportsOffPeak: false,
           source: 'baseline',
           approx: false,
+          isPrefixFallback: true,
         };
       }
     }
     return fallbackEntry(rawModel || canonicalId);
   }
 
+  function applyLiveDisplayName(entry, matchedId) {
+    if (!entry || typeof entry !== 'object') return entry;
+    if (entry.source === 'fallback') return entry;
+    if (entry.hasCustomDisplayName) return entry;
+    const liveName =
+      matchedId && typeof liveDisplayNames[matchedId] === 'string'
+        ? liveDisplayNames[matchedId].trim()
+        : '';
+    if (!liveName) return entry;
+    return { ...entry, displayName: liveName };
+  }
+
+  function resolveEntryForInput(rawModel) {
+    if (overridesBatchDepth === 0) refreshOverridesIfChanged();
+    const raw = String(rawModel ?? '');
+    const basicId = normalizeBasicModelId(raw);
+    const cleanLabel = normalizeModelLabelKey(raw);
+
+    // Rank 1: direct catalog key — real-time upstream keys always win over
+    // legacy static aliases.
+    if (basicId) {
+      if (overridesEntries.has(basicId)) {
+        return {
+          canonicalId: basicId,
+          entry: applyLiveDisplayName(overridesEntries.get(basicId), basicId),
+        };
+      }
+      if (modelsEntries.has(basicId)) {
+        return {
+          canonicalId: basicId,
+          entry: applyLiveDisplayName(modelsEntries.get(basicId), basicId),
+        };
+      }
+    }
+
+    // Rank 2: models.dev official display-name reverse index.
+    if (cleanLabel) {
+      const modelsDevId = modelsDevNameToId.get(cleanLabel);
+      if (modelsDevId) {
+        const entry = overridesEntries.get(modelsDevId) || modelsEntries.get(modelsDevId);
+        if (entry) {
+          return {
+            canonicalId: modelsDevId,
+            entry: applyLiveDisplayName(entry, modelsDevId),
+          };
+        }
+      }
+    }
+
+    // Rank 3: live CLI official display-name reverse index.
+    if (cleanLabel) {
+      const liveId = liveCliNameToId.get(cleanLabel);
+      if (liveId) {
+        const entry =
+          overridesEntries.get(liveId) ||
+          modelsEntries.get(liveId) ||
+          BASELINE_ENTRIES.get(liveId);
+        if (entry) {
+          return {
+            canonicalId: liveId,
+            entry: applyLiveDisplayName(entry, liveId),
+          };
+        }
+      }
+    }
+
+    // Rank 3.5: direct baseline hit by basicId (handles dot-versioned labels like
+    // "DeepSeek V4.1 Flash (Free)" / "GPT-6.3 Astra" cleanly before legacy dot->hyphen rewrite).
+    if (basicId && BASELINE_ENTRIES.has(basicId)) {
+      return {
+        canonicalId: basicId,
+        entry: applyLiveDisplayName(BASELINE_ENTRIES.get(basicId), basicId),
+      };
+    }
+
+    // Rank 4: legacy normalization + lookup chain (kept for compatibility).
+    const fallbackCanonical = normalizePricingModelId(raw);
+    const fallbackEntryMatch = resolveEntryCanonical(fallbackCanonical, raw);
+    let liveKey = fallbackCanonical;
+    if (
+      fallbackEntryMatch &&
+      fallbackEntryMatch.source !== 'fallback' &&
+      !overridesEntries.has(fallbackCanonical) &&
+      !modelsEntries.has(fallbackCanonical) &&
+      !BASELINE_ENTRIES.has(fallbackCanonical) &&
+      /(?:-ultra-fast|-fast)$/i.test(fallbackCanonical)
+    ) {
+      const baseId = fallbackCanonical.replace(/(?:-ultra-fast|-fast)$/i, '');
+      if (overridesEntries.has(baseId) || modelsEntries.has(baseId) || BASELINE_ENTRIES.has(baseId)) {
+        liveKey = baseId;
+      }
+    }
+    return {
+      canonicalId: fallbackCanonical,
+      entry: applyLiveDisplayName(fallbackEntryMatch, liveKey),
+    };
+  }
+
+  const BASELINE_EXPLICIT_DISPLAY_NAME_IDS = new Set(
+    Object.entries(BUILTIN_PRICING_BASELINE)
+      .filter(([, raw]) => typeof raw?.displayName === 'string' && raw.displayName.trim())
+      .map(([id]) => id),
+  );
+
+  function formatModelDisplayName(rawModel) {
+    const rawText = String(rawModel ?? '').trim();
+    if (!rawText) return '';
+    if (/^orchestrator\b/i.test(rawText) && /\([^)]*\)/.test(rawText)) {
+      return rawText;
+    }
+
+    const tierMatch = rawText.match(MODEL_TRAILING_TIER_PAREN_CAPTURE_RE);
+    const tierSuffix = tierMatch ? ` ${tierMatch[1]}` : '';
+    const withoutTier = tierMatch
+      ? rawText.slice(0, rawText.length - tierMatch[0].length).trimEnd()
+      : rawText;
+    const hasFreeSuffix =
+      MODEL_FREE_SUFFIX_RE.test(rawText) || MODEL_FREE_SUFFIX_RE.test(withoutTier);
+
+    const basicId = normalizeBasicModelId(withoutTier);
+    const cleanLabel = normalizeModelLabelKey(rawText);
+    const { canonicalId, entry } = resolveEntryForInput(rawText);
+
+    // Check unpriced live CLI models first when pricing fell back to fallback/prefix.
+    let directLiveName = '';
+    if (basicId && typeof liveDisplayNames[basicId] === 'string' && liveDisplayNames[basicId].trim()) {
+      directLiveName = liveDisplayNames[basicId].trim();
+    } else if (cleanLabel) {
+      const liveId = liveCliNameToId.get(cleanLabel);
+      if (liveId && typeof liveDisplayNames[liveId] === 'string' && liveDisplayNames[liveId].trim()) {
+        directLiveName = liveDisplayNames[liveId].trim();
+      }
+    }
+
+    let baseName = '';
+    if (entry && entry.source !== 'fallback' && !entry.isPrefixFallback) {
+      const liveName =
+        !entry.hasCustomDisplayName && canonicalId && typeof liveDisplayNames[canonicalId] === 'string'
+          ? liveDisplayNames[canonicalId].trim()
+          : '';
+      const hasOfficialName =
+        Boolean(entry.hasCustomDisplayName) ||
+        Boolean(liveName) ||
+        entry.source === 'models.dev' ||
+        entry.source === 'override' ||
+        (entry.source === 'baseline' &&
+          BASELINE_EXPLICIT_DISPLAY_NAME_IDS.has(canonicalId));
+      if (hasOfficialName) {
+        baseName = String(
+          entry.hasCustomDisplayName ? entry.displayName : liveName || entry.displayName || '',
+        ).trim();
+      }
+    } else if (directLiveName) {
+      baseName = directLiveName;
+    }
+
+    if (!baseName) return rawText;
+
+    let out = baseName;
+    const hasFreeAlready = /free/i.test(baseName) || /free/i.test(tierSuffix);
+    if (hasFreeSuffix && !hasFreeAlready) {
+      out += ' (Free)';
+    }
+    if (tierSuffix) {
+      const duplicateFree =
+        /\(\s*free\s*\)\s*$/i.test(out) && /^\(\s*free\s*\)$/i.test(tierSuffix.trim());
+      if (!duplicateFree) out += tierSuffix;
+    }
+    return out;
+  }
+
   function resolveModelPricing(model, resolveOptions = {}) {
     const ropt = resolveOptions && typeof resolveOptions === 'object' ? resolveOptions : {};
-    const canonicalId = normalizePricingModelId(model);
-    const entry = resolveEntryCanonical(canonicalId, String(model || ''));
+    const { canonicalId, entry } = resolveEntryForInput(model);
     const rawTs = ropt.timestampMs;
     const ts = Number.isFinite(Number(rawTs)) ? Number(rawTs) : null;
     const nonTimestamped = ropt.nonTimestamped === true;
@@ -2086,6 +2414,7 @@ export function createPricingRegistry(options = {}) {
             };
       if (gen !== modelsRefreshGen) return false;
       modelsEntries = next;
+      rebuildModelsDevNameIndex();
       modelsSubscriptions = subscriptions;
       modelsSyncedAtMs = now;
       modelsSource = 'models.dev';
@@ -2290,8 +2619,12 @@ export function createPricingRegistry(options = {}) {
     if (platformLiveNeedsFetch('OPC', now, force)) {
       tasks.push(
         runLiveCli('opencode', ['models']).then((stdout) => {
-          const opcModels = stdout === null ? [] : parseOpenCodeModelsOutput(stdout);
-          batch.OPC = opcModels.length > 0 ? { ok: true, models: opcModels, source: 'cli' } : { ok: false };
+          const opc =
+            stdout === null ? { models: [], displayNames: {} } : parseOpenCodeModelsDetailed(stdout);
+          batch.OPC =
+            opc.models.length > 0
+              ? { ok: true, models: opc.models, displayNames: opc.displayNames, source: 'cli' }
+              : { ok: false };
         }),
       );
     }
@@ -2484,12 +2817,12 @@ export function createPricingRegistry(options = {}) {
           if (typeof p === 'string' && p.trim()) platform = p.trim();
         }
         if (!rawId) continue;
-        const canonicalId = normalizePricingModelId(rawId);
+        const resolved = resolveModelPricing(rawId, { timestampMs: now });
+        const canonicalId = resolved?.canonicalId || normalizePricingModelId(rawId);
         if (!canonicalId) continue;
         const dedupeKey = `${canonicalId}\u0000${platform || ''}`;
         if (seenActive.has(dedupeKey)) continue;
         seenActive.add(dedupeKey);
-        const resolved = resolveModelPricing(rawId, { timestampMs: now });
         activeEntries.push(buildCatalogEntry(rawId, canonicalId, resolved, platform));
       }
     } finally {
@@ -2624,6 +2957,7 @@ export function createPricingRegistry(options = {}) {
     disableAutoSync,
     resolveModelPricing,
     estimateCallCost,
+    formatModelDisplayName,
     getHolidayMap,
     getDeepSeekStatus,
     getCatalogSnapshot,
@@ -2674,6 +3008,18 @@ export function estimateCallCost(params = {}) {
   const p = params && typeof params === 'object' ? params : {};
   const registry = p.registry || p.pricingRegistry || getDefaultPricingRegistry();
   return registry.estimateCallCost(p);
+}
+
+/**
+ * Format a raw model identifier/label into its official display name.
+ *
+ * @param {unknown} rawModel
+ * @param {Record<string, any>} [options]
+ */
+export function formatModelDisplayName(rawModel, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const registry = opts.registry || opts.pricingRegistry || getDefaultPricingRegistry();
+  return registry.formatModelDisplayName(rawModel, opts);
 }
 
 // Exposed for tests / potential diagnostics.

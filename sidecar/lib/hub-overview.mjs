@@ -576,6 +576,11 @@ export function buildHubOverview({
       weeklyRequests: opc?.zen?.weeklyRequests ?? null,
       monthlyRequests: opc?.zen?.monthlyRequests ?? null,
       todayTokens: opc?.zen?.todayTokens ?? null,
+      todaySteps: opc?.zen?.todaySteps ?? null,
+      weeklySteps: opc?.zen?.weeklySteps ?? null,
+      monthlySteps: opc?.zen?.monthlySteps ?? null,
+      weeklyTokens: opc?.zen?.weeklyTokens ?? null,
+      monthlyTokens: opc?.zen?.monthlyTokens ?? null,
     },
   };
 
@@ -624,6 +629,11 @@ export function buildHubOverview({
           weeklyRequests: opc?.zen?.weeklyRequests ?? null,
           monthlyRequests: opc?.zen?.monthlyRequests ?? null,
           todayTokens: opc?.zen?.todayTokens ?? null,
+          todaySteps: opc?.zen?.todaySteps ?? null,
+          weeklySteps: opc?.zen?.weeklySteps ?? null,
+          monthlySteps: opc?.zen?.monthlySteps ?? null,
+          weeklyTokens: opc?.zen?.weeklyTokens ?? null,
+          monthlyTokens: opc?.zen?.monthlyTokens ?? null,
         },
       },
     },

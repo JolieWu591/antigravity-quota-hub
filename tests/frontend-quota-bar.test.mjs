@@ -21,6 +21,7 @@ function createMockDom({
   settingsStyle = null,
   agyRingWidth = 16,
   sidebarWidth = 260,
+  lang = 'zh-CN',
 } = {}) {
   const byId = new Map();
   const storage = new Map();
@@ -256,7 +257,7 @@ function createMockDom({
 
   const body = createEl('body');
   const htmlEl = createEl('html');
-  htmlEl.setAttribute('data-ag-lang', 'zh-CN');
+  htmlEl.setAttribute('data-ag-lang', lang);
   const sidebarParent = createEl('div');
   sidebarParent.id = 'sidebar-host';
   sidebarParent._rect = { left: 0, top: 600, right: sidebarWidth, bottom: 780, width: sidebarWidth, height: 180 };
@@ -366,6 +367,7 @@ function bootBar({
   settingsStyle = null,
   agyRingWidth = 16,
   sidebarWidth = 260,
+  lang = 'zh-CN',
 } = {}) {
   const src = fs.readFileSync(BAR_JS_PATH, 'utf8');
   const { documentObj, windowObj, sidebarParent, storage, winListeners, agyWrap } = createMockDom({
@@ -376,6 +378,7 @@ function bootBar({
     settingsStyle,
     agyRingWidth,
     sidebarWidth,
+    lang,
   });
   if (cachedQuota) {
     const stamped =
@@ -703,7 +706,7 @@ test('frontend bar drops >24h expired localStorage cache and preserves add-card 
   }
 });
 
-test('OPC Zen detail card shows only 今日 Steps and 今日 Tokens with literal Steps and full 8-digit tokens', async () => {
+test('OPC Zen detail card shows only 今日 Step and 今日 Token with singular technical nouns and full 8-digit tokens', async () => {
   const NOW = Date.parse('2026-12-16T06:00:00.000Z');
   const env = bootBar({
     nowMs: NOW,
@@ -733,9 +736,11 @@ test('OPC Zen detail card shows only 今日 Steps and 今日 Tokens with literal
     const tt = env.documentObj.getElementById('ag-ext-quota-tooltip');
     assert.ok(tt);
     const text = collectText(tt);
-    assert.ok(text.includes('今日 Steps'), 'should show literal 今日 Steps');
+    assert.ok(text.includes('今日 Step'), 'should show singular 今日 Step');
+    assert.ok(!text.includes('今日 Steps'), 'Chinese UI must not use plural Steps');
     assert.ok(text.includes('1,234'), 'should format daily steps');
-    assert.ok(text.includes('今日 Tokens'));
+    assert.ok(text.includes('今日 Token'), 'should show singular 今日 Token');
+    assert.ok(!text.includes('今日 Tokens'), 'Chinese UI must not use plural Tokens');
     assert.ok(text.includes('18,568,221'), 'should format full token count');
     assert.ok(!text.includes('今日请求'));
     assert.ok(!text.includes('本周请求'));
@@ -744,6 +749,42 @@ test('OPC Zen detail card shows only 今日 Steps and 今日 Tokens with literal
     const zenGrid = tt.querySelector('.ag-ext-zen-grid');
     assert.ok(zenGrid);
     assert.equal(zenGrid.querySelectorAll('.ag-ext-zen-cell').length, 2);
+  } finally {
+    env.teardown();
+  }
+});
+
+test('OPC Zen detail card uses plural Today Steps / Today Tokens in English mode', async () => {
+  const NOW = Date.parse('2026-12-16T06:00:00.000Z');
+  const env = bootBar({
+    lang: 'en',
+    nowMs: NOW,
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: {
+        ok: true,
+        rem5h: 50,
+        rem7d: 40,
+        go: { ok: false },
+        zen: {
+          ok: true,
+          todaySteps: 1234,
+          todayTokens: 18568221,
+        },
+      },
+      resetCards: [],
+    },
+  });
+  try {
+    const opcBtn = env.documentObj.getElementById('ag-ext-quota-opc').querySelector('.ag-ext-btn');
+    opcBtn.dispatch('click');
+    const tt = env.documentObj.getElementById('ag-ext-quota-tooltip');
+    const text = collectText(tt);
+    assert.ok(text.includes('Today Steps'), 'English mode should keep Today Steps');
+    assert.ok(text.includes('Today Tokens'), 'English mode should keep Today Tokens');
+    assert.ok(!text.includes('今日 Step'), 'English mode must not show Chinese labels');
+    assert.ok(!text.includes('今日 Token'), 'English mode must not show Chinese labels');
   } finally {
     env.teardown();
   }

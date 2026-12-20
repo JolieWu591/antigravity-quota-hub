@@ -805,8 +805,7 @@
     if (!s) return '--';
     const orchMatch = s.match(/^Orchestrator\s*\((.+)\)$/i);
     if (orchMatch) return `Orch · ${orchMatch[1].trim()}`;
-    s = s.replace(/^Gemini\s+4\s+/i, '').replace(/^Claude\s+/i, '');
-    s = s.replace(/\s*\(([^()]+)\)$/, ' · $1');
+    s = s.replace(/^(?:google|anthropic|openai|deepseek|opencode|xai|meta|mistral)\s*[/:]\s*/i, '');
     return s.trim();
   }
 
@@ -943,10 +942,12 @@
             `    <span class="diag-q-bstate-done">本地记录 ${Number(z.localCalls || 0)} 次 · 不消耗 Go 付费池</span>` +
             `  </div>` +
             `  <div class="diag-zen-metrics qh-num">` +
-            `    <div class="diag-zen-cell"><span>今日请求</span><strong>${z.dailyRequests ?? '--'}</strong></div>` +
-            `    <div class="diag-zen-cell"><span>7 天请求</span><strong>${z.weeklyRequests ?? '--'}</strong></div>` +
-            `    <div class="diag-zen-cell"><span>30 天请求</span><strong>${z.monthlyRequests ?? '--'}</strong></div>` +
+            `    <div class="diag-zen-cell"><span>今日 Step</span><strong>${z.todaySteps !== null && z.todaySteps !== undefined ? Number(z.todaySteps).toLocaleString() : '--'}</strong></div>` +
+            `    <div class="diag-zen-cell"><span>7 天 Step</span><strong>${z.weeklySteps !== null && z.weeklySteps !== undefined ? Number(z.weeklySteps).toLocaleString() : '--'}</strong></div>` +
+            `    <div class="diag-zen-cell"><span>30 天 Step</span><strong>${z.monthlySteps !== null && z.monthlySteps !== undefined ? Number(z.monthlySteps).toLocaleString() : '--'}</strong></div>` +
             `    <div class="diag-zen-cell"><span>今日 Token</span><strong>${z.todayTokens !== null && z.todayTokens !== undefined ? fmtTok(z.todayTokens) : '--'}</strong></div>` +
+            `    <div class="diag-zen-cell"><span>7 天 Token</span><strong>${z.weeklyTokens !== null && z.weeklyTokens !== undefined ? fmtTok(z.weeklyTokens) : '--'}</strong></div>` +
+            `    <div class="diag-zen-cell"><span>30 天 Token</span><strong>${z.monthlyTokens !== null && z.monthlyTokens !== undefined ? fmtTok(z.monthlyTokens) : '--'}</strong></div>` +
             `  </div>` +
             `</div>`
           );
@@ -3960,7 +3961,6 @@
     reset: document.getElementById('qh-subtabs-reset'),
   };
   const panels = Array.from(document.querySelectorAll('.qh-panel'));
-  const statusPillEl = document.getElementById('qh-status-pill');
 
   function activePanelKey() {
     const tab = navState.primaryTab;
@@ -5025,23 +5025,8 @@
   } catch {}
 
   /* ------------------------------------------------------------------ */
-  /* Health check & boot                                                 */
+  /* Boot hooks                                                          */
   /* ------------------------------------------------------------------ */
-
-  async function refreshShellStatus() {
-    if (!statusPillEl) return;
-    try {
-      const res = await apiFetch('/api/health');
-      const { ok, json } = await readApiResponse(res);
-      if (ok && json?.ok) {
-        statusPillEl.textContent = `已连接 · v${json.version || '1.0.0'}`;
-        statusPillEl.className = 'qh-pill qh-pill-ok qh-num';
-        return;
-      }
-    } catch {}
-    statusPillEl.textContent = '离线';
-    statusPillEl.className = 'qh-pill qh-pill-warn qh-num';
-  }
 
   async function refreshResetCardsLive() {
     if (activePanelKey() !== 'reset:main') return;
@@ -5173,6 +5158,5 @@
   }
 
   renderNav();
-  void refreshShellStatus();
   void loadPricing();
 })();

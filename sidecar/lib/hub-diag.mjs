@@ -5,9 +5,19 @@ import path from 'node:path';
 
 import {
   estimateCallCost,
+  formatModelDisplayName,
   getDefaultPricingRegistry,
   resolveModelPricing,
 } from './pricing.mjs';
+
+function toDisplayModel(rawModel, pricingRegistry) {
+  const raw = rawModel === undefined || rawModel === null ? '' : String(rawModel);
+  if (!raw.trim()) return '';
+  if (pricingRegistry && typeof pricingRegistry.formatModelDisplayName === 'function') {
+    return pricingRegistry.formatModelDisplayName(raw);
+  }
+  return formatModelDisplayName(raw);
+}
 
 /**
  * Quota Hub diagnostics & quota-pace engine for Tab 1 (`额度与诊断`).
@@ -1905,7 +1915,63 @@ export async function collectOpenCodeDiagConversations({
 const FALLBACK_FX = { rate: 7.25, mode: 'fallback', stale: true };
 const FX_CACHE_TTL_MS = 5 * 60 * 1000;
 const agyFxCache = new WeakMap();
+const agyDiagModelAliases = new WeakMap();
 let lastKnownFx = null;
+
+function getAgyDiagAliasMap(embedManager) {
+  if (!embedManager || (typeof embedManager !== 'object' && typeof embedManager !== 'function')) {
+    return null;
+  }
+  let rawSet = agyDiagModelAliases.get(embedManager);
+  if (!rawSet) {
+    rawSet = new Set();
+    agyDiagModelAliases.set(embedManager, rawSet);
+  }
+  return rawSet;
+}
+
+function registerAgyDiagModelAliases(embedManager, rawNames) {
+  const rawSet = getAgyDiagAliasMap(embedManager);
+  if (!rawSet) return;
+  for (const raw of rawNames) {
+    if (raw === undefined || raw === null) continue;
+    const rawName = String(raw);
+    if (!rawName) continue;
+    rawSet.add(rawName);
+  }
+}
+
+function resolveAgyDiagRawModelNames(embedManager, requestedModel, activeRegistry) {
+  const rawSet = getAgyDiagAliasMap(embedManager);
+  if (!rawSet || !requestedModel) return [];
+  const req = String(requestedModel);
+  const reqDisplay = toDisplayModel(req, activeRegistry) || req;
+  const matched = new Set();
+  for (const rawName of rawSet) {
+    const displayName = toDisplayModel(rawName, activeRegistry) || rawName;
+    if (rawName === req || displayName === req || displayName === reqDisplay) {
+      matched.add(rawName);
+    }
+  }
+  return Array.from(matched);
+}
+
+function hasAgyDiagModelAlias(embedManager, requestedModel, activeRegistry) {
+  return resolveAgyDiagRawModelNames(embedManager, requestedModel, activeRegistry).length > 0;
+}
+
+function normalizeAgyDiagFacets(facets, activeRegistry) {
+  if (!facets || typeof facets !== 'object') return null;
+  if (!Array.isArray(facets.models)) return { ...facets };
+  const models = Array.from(
+    new Set(
+      facets.models
+        .filter((m) => m !== undefined && m !== null && String(m).trim())
+        .map((m) => toDisplayModel(String(m), activeRegistry) || String(m)),
+    ),
+  ).sort((a, b) => String(a).localeCompare(String(b)));
+  return { ...facets, models };
+}
 
 function parseProxyPayload(proxied) {
   if (!proxied || typeof proxied !== 'object') return { parsed: null, status: null };
@@ -1919,11 +1985,18 @@ function parseProxyPayload(proxied) {
   return { parsed: proxied, status };
 }
 
-function mapAgyDiagItem(item) {
+function mapAgyDiagItem(item, activeRegistry) {
   if (!item || typeof item !== 'object') return null;
+  const rawModel =
+    typeof item.rawModel === 'string' && item.rawModel.trim()
+      ? item.rawModel
+      : String(item.model ?? '');
+  const displayModel = rawModel ? toDisplayModel(rawModel, activeRegistry) || rawModel : '';
   return {
     ...item,
     ...(typeof item.title === 'string' && { title: redactTitleCredentials(item.title) }),
+    rawModel,
+    model: displayModel,
     platform: 'agy',
     poolLabel: item.pool === 'Claude' ? 'AGY · Claude & GPT' : 'AGY · Gemini',
     sourceLabel:
@@ -2061,7 +2134,9 @@ export async function fetchAgyDiagData({
   force = false,
   skipFx = false,
   nowMs = Date.now(),
+  pricingRegistry,
 } = {}) {
+  const activeRegistry = pricingRegistry || getDefaultPricingRegistry();
   const unavailable = (reason) => ({
     available: false,
     reason: sanitizeErrorReason(reason, 'unavailable'),
@@ -2136,11 +2211,25 @@ export async function fetchAgyDiagData({
   }
 
   const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
-  const items = rawItems.map(mapAgyDiagItem).filter(Boolean);
+  const rawFacetModels =
+    parsed.facets && typeof parsed.facets === 'object' && Array.isArray(parsed.facets.models)
+      ? parsed.facets.models
+      : [];
+  registerAgyDiagModelAliases(
+    embedManager,
+    [
+      ...rawFacetModels.filter((m) => m !== undefined && m !== null).map((m) => String(m)),
+      ...rawItems
+        .map((it) => (it && typeof it === 'object' && it.model !== undefined && it.model !== null ? String(it.model) : ''))
+        .filter(Boolean),
+    ],
+  );
+  const items = rawItems.map((item) => mapAgyDiagItem(item, activeRegistry)).filter(Boolean);
   const poolWindowStats =
     parsed.poolWindowStats && typeof parsed.poolWindowStats === 'object'
       ? parsed.poolWindowStats
       : {};
+  const facets = normalizeAgyDiagFacets(parsed.facets, activeRegistry);
 
   return {
     available: true,
@@ -2148,10 +2237,235 @@ export async function fetchAgyDiagData({
     fx,
     items,
     summary: parsed.summary && typeof parsed.summary === 'object' ? parsed.summary : null,
-    facets: parsed.facets && typeof parsed.facets === 'object' ? parsed.facets : null,
+    facets,
     pagination:
       parsed.pagination && typeof parsed.pagination === 'object' ? parsed.pagination : null,
     poolWindowStats,
+  };
+}
+
+function diagItemDedupeKey(item) {
+  if (!item || typeof item !== 'object') return '';
+  if (item.reqId) return `req:${item.reqId}`;
+  return `evt:${item.cid || ''}\u0000${item.ts || 0}\u0000${item.stepIdx ?? ''}\u0000${item.gIdx ?? ''}\u0000${item.rawModel || item.model || ''}`;
+}
+
+function mergeAgyDiagResponses(results, activeRegistry, { rawModels = [], sortBy = 'time_desc' } = {}) {
+  const list = Array.isArray(results) ? results.filter(Boolean) : [];
+  if (list.length === 0) {
+    return {
+      available: false,
+      reason: 'unavailable',
+      fx: { ...FALLBACK_FX },
+      items: [],
+      summary: null,
+      facets: { models: [], pools: [], projects: [], platforms: [] },
+      pagination: { page: 1, pageSize: 200, totalItems: 0, totalPages: 1 },
+      poolWindowStats: {},
+    };
+  }
+  const failed = list.find((r) => !r.available);
+  if (failed) return failed;
+  const usable = list;
+  if (usable.length === 1) {
+    const single = usable[0];
+    if (rawModels.length === 1) {
+      const rTotal = Math.max(0, finiteNumberOrNull(single.pagination?.totalItems) ?? (single.items?.length || 0));
+      const rPageSize = Math.max(1, Number(single.pagination?.pageSize) || 200);
+      const rTotalPages = Math.max(1, Number(single.pagination?.totalPages) || Math.ceil(rTotal / rPageSize));
+      return {
+        ...single,
+        _aliasPagination: [{ model: rawModels[0], totalItems: rTotal, pageSize: rPageSize, totalPages: rTotalPages, fetchedItems: single.items?.length || 0 }],
+      };
+    }
+    return single;
+  }
+
+  const seenKeys = new Set();
+  const items = [];
+  for (const res of usable) {
+    for (const item of res.items || []) {
+      const k = diagItemDedupeKey(item);
+      if (k && seenKeys.has(k)) continue;
+      if (k) seenKeys.add(k);
+      items.push(item);
+    }
+  }
+  sortDiagItems(items, sortBy);
+
+  const summary = emptySummary();
+  let cacheRateWeighted = 0;
+  let cacheRateCtx = 0;
+  let hasSummary = false;
+  let maxForkedDup = 0;
+  for (const res of usable) {
+    if (!res.summary || typeof res.summary !== 'object') continue;
+    hasSummary = true;
+    maxForkedDup = Math.max(maxForkedDup, nonNeg(res.summary.forkedDuplicatesFolded));
+    mergeAgySummaryInto(summary, res.summary);
+    const inTok = nonNeg(res.summary.inTok);
+    const cacheRead = nonNeg(res.summary.cacheRead);
+    const cacheWrite = nonNeg(res.summary.cacheWrite);
+    const ctxTok = inTok + cacheRead + cacheWrite;
+    const avg = finiteNumberOrNull(res.summary.avgCacheRate);
+    if (ctxTok > 0) {
+      cacheRateWeighted += (avg === null ? cacheRead : clampFraction(avg) * ctxTok);
+      cacheRateCtx += ctxTok;
+    }
+  }
+  summary.forkedDuplicatesFolded = maxForkedDup;
+  summary.avgCacheRate = hasSummary && cacheRateCtx > 0 ? cacheRateWeighted / cacheRateCtx : null;
+
+  const modelsSet = new Set();
+  const poolsSet = new Set();
+  const projectsMap = new Map();
+  const platformsSet = new Set();
+  for (const res of usable) {
+    for (const m of Array.isArray(res.facets?.models) ? res.facets.models : []) {
+      if (m) modelsSet.add(toDisplayModel(m, activeRegistry) || String(m));
+    }
+    for (const p of Array.isArray(res.facets?.pools) ? res.facets.pools : []) {
+      if (p) poolsSet.add(p);
+    }
+    // Upstream project facets are unfiltered by model — take max count per project, never sum.
+    for (const proj of Array.isArray(res.facets?.projects) ? res.facets.projects : []) {
+      if (!proj || typeof proj !== 'object') continue;
+      const key = String(proj.key || proj.name || '').trim();
+      if (!key) continue;
+      const count = nonNeg(proj.count);
+      const prev = projectsMap.get(key);
+      if (prev) {
+        prev.count = Math.max(prev.count, count);
+      } else {
+        projectsMap.set(key, {
+          key,
+          name: String(proj.name || key).trim(),
+          count,
+        });
+      }
+    }
+    for (const p of Array.isArray(res.facets?.platforms) ? res.facets.platforms : []) {
+      if (p) platformsSet.add(p);
+    }
+  }
+  const facets = {
+    ...(usable[0].facets && typeof usable[0].facets === 'object' ? usable[0].facets : {}),
+    models: [...modelsSet].filter(Boolean).sort((a, b) => String(a).localeCompare(String(b))),
+    pools: [...poolsSet].filter(Boolean).sort((a, b) => String(a).localeCompare(String(b))),
+    projects: [...projectsMap.values()].sort(
+      (a, b) => b.count - a.count || a.name.localeCompare(b.name),
+    ),
+    ...(platformsSet.size > 0
+      ? { platforms: [...platformsSet].filter(Boolean).sort((a, b) => String(a).localeCompare(String(b))) }
+      : {}),
+  };
+
+  let totalItems = 0;
+  const aliasPagination = [];
+  for (let i = 0; i < usable.length; i += 1) {
+    const res = usable[i];
+    const resTotal = Math.max(
+      0,
+      finiteNumberOrNull(res.pagination?.totalItems) ?? (Array.isArray(res.items) ? res.items.length : 0),
+    );
+    const resPageSize = Math.max(
+      1,
+      Number(res.pagination?.pageSize) || (Array.isArray(res.items) && res.items.length > 0 ? res.items.length : 200),
+    );
+    const resTotalPages = Math.max(
+      1,
+      Number(res.pagination?.totalPages) || Math.ceil(resTotal / resPageSize),
+    );
+    totalItems += resTotal;
+    if (rawModels[i]) {
+      aliasPagination.push({
+        model: rawModels[i],
+        totalItems: resTotal,
+        pageSize: resPageSize,
+        totalPages: resTotalPages,
+        fetchedItems: Array.isArray(res.items) ? res.items.length : 0,
+      });
+    }
+  }
+  const pageSize = Math.max(
+    1,
+    Math.floor(
+      Number(usable.find((r) => Number(r.pagination?.pageSize) > 0)?.pagination?.pageSize) || 200,
+    ),
+  );
+  const page = Math.max(1, Math.floor(Number(usable[0].pagination?.page) || 1));
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+
+  // Upstream `poolWindowStats` is computed before model filtering — never sum across aliases.
+  const poolWindowStats = {};
+  for (const res of usable) {
+    for (const [key, stat] of Object.entries(res.poolWindowStats || {})) {
+      if (!stat || typeof stat !== 'object') continue;
+      if (!(key in poolWindowStats)) {
+        poolWindowStats[key] = { ...stat };
+      }
+    }
+  }
+
+  const fx = usable.find((r) => r.fx && Number.isFinite(Number(r.fx.rate)))?.fx || { ...FALLBACK_FX };
+
+  return {
+    available: true,
+    reason: null,
+    fx,
+    items,
+    summary: hasSummary ? summary : null,
+    facets,
+    pagination: { page, pageSize, totalItems, totalPages },
+    poolWindowStats,
+    ...(aliasPagination.length > 0 ? { _aliasPagination: aliasPagination } : {}),
+  };
+}
+
+async function fetchAgyDiagDataForModels({ models = [], ...opts } = {}) {
+  const activeRegistry = opts.pricingRegistry || getDefaultPricingRegistry();
+  const rawModels = Array.from(new Set(models.filter((m) => m !== undefined && m !== null && String(m))));
+  if (rawModels.length === 0) return fetchAgyDiagData(opts);
+  const baseSkipFx = Boolean(opts.skipFx);
+  const results = await Promise.all(
+    rawModels.map((rawModel, idx) =>
+      fetchAgyDiagData({
+        ...opts,
+        model: rawModel,
+        skipFx: idx === 0 ? baseSkipFx : true,
+        pricingRegistry: activeRegistry,
+      }),
+    ),
+  );
+  return mergeAgyDiagResponses(results, activeRegistry, {
+    rawModels,
+    sortBy: opts.sortBy || 'time_desc',
+  });
+}
+
+function buildSkippedAgyDiagData(probeData, activeRegistry) {
+  const facets =
+    normalizeAgyDiagFacets(probeData?.facets, activeRegistry) || {
+      models: [],
+      pools: [],
+      projects: [],
+      platforms: [],
+    };
+  return {
+    available: true,
+    reason: null,
+    fx:
+      probeData?.fx && Number.isFinite(Number(probeData.fx.rate))
+        ? probeData.fx
+        : { ...FALLBACK_FX },
+    items: [],
+    summary: emptySummary(),
+    facets,
+    pagination: { page: 1, pageSize: 200, totalItems: 0, totalPages: 1 },
+    poolWindowStats:
+      probeData?.poolWindowStats && typeof probeData.poolWindowStats === 'object'
+        ? { ...probeData.poolWindowStats }
+        : {},
   };
 }
 
@@ -2482,6 +2796,11 @@ function buildOpcCards({ opcSnapshot, events, nowSec }) {
       weeklyRequests: zen?.weeklyRequests ?? null,
       monthlyRequests: zen?.monthlyRequests ?? null,
       todayTokens: zen?.todayTokens ?? null,
+      todaySteps: zen?.todaySteps ?? null,
+      weeklySteps: zen?.weeklySteps ?? null,
+      monthlySteps: zen?.monthlySteps ?? null,
+      weeklyTokens: zen?.weeklyTokens ?? null,
+      monthlyTokens: zen?.monthlyTokens ?? null,
       localCalls: zenEvents.length,
       savedCostUsd: zenCost,
     },
@@ -2785,10 +3104,13 @@ function mergeAgySummaryInto(summary, agySummary) {
   }
 }
 
-function mergeAgyFacetsInto({ agyFacets, modelsSet, poolsSet, projectsMap }) {
+function mergeAgyFacetsInto({ agyFacets, modelsSet, poolsSet, projectsMap, pricingRegistry }) {
   if (!agyFacets || typeof agyFacets !== 'object') return;
+  const activeRegistry = pricingRegistry || getDefaultPricingRegistry();
   for (const m of Array.isArray(agyFacets.models) ? agyFacets.models : []) {
-    if (m) modelsSet.add(m);
+    if (!m) continue;
+    const raw = String(m);
+    modelsSet.add(toDisplayModel(raw, activeRegistry) || raw);
   }
   for (const p of Array.isArray(agyFacets.pools) ? agyFacets.pools : []) {
     if (p) poolsSet.add(p);
@@ -2844,6 +3166,8 @@ export async function queryHubDiagnostics(options = {}) {
     : DEFAULT_DIAG_THRESHOLDS;
   const pricingRegistry = opts.pricingRegistry || opts.registry || null;
 
+  const activeRegistry = pricingRegistry || getDefaultPricingRegistry();
+
   const degraded = new Set();
   let fx = { ...(lastKnownFx ?? FALLBACK_FX) };
 
@@ -2869,24 +3193,141 @@ export async function queryHubDiagnostics(options = {}) {
       })
     : Promise.resolve([]);
   const agyPoolWindows = wantAgy ? buildAgyPoolWindows(opts.agyOverview) : [];
+  let agyResolvedRawModels = [];
   const agyPromise = wantAgy
-    ? fetchAgyDiagData({
-        embedManager: opts.embedManager,
-        rangePreset,
-        sinceSec,
-        untilSec,
-        pool,
-        project,
-        model,
-        status,
-        search,
-        sortBy,
-        poolWindows: agyPoolWindows,
-        page: 1,
-        pageSize: includeAgyInResults ? 200 : 1,
-        force,
-        nowMs,
-      })
+    ? (async () => {
+        if (model === 'all') {
+          agyResolvedRawModels = [];
+          return fetchAgyDiagData({
+            embedManager: opts.embedManager,
+            rangePreset,
+            sinceSec,
+            untilSec,
+            pool,
+            project,
+            model: 'all',
+            status,
+            search,
+            sortBy,
+            poolWindows: agyPoolWindows,
+            page: 1,
+            pageSize: includeAgyInResults ? 200 : 1,
+            force,
+            nowMs,
+            pricingRegistry: activeRegistry,
+          });
+        }
+        let probeData = null;
+        if (!hasAgyDiagModelAlias(opts.embedManager, model, activeRegistry)) {
+          probeData = await fetchAgyDiagData({
+            embedManager: opts.embedManager,
+            rangePreset,
+            sinceSec,
+            untilSec,
+            pool: 'all',
+            project: 'all',
+            model: 'all',
+            status: 'all',
+            search: '',
+            sortBy,
+            poolWindows: agyPoolWindows,
+            page: 1,
+            pageSize: 1,
+            force,
+            nowMs,
+            pricingRegistry: activeRegistry,
+          });
+          if (!probeData?.available) return probeData;
+        }
+        let rawModels = resolveAgyDiagRawModelNames(opts.embedManager, model, activeRegistry);
+        if (rawModels.length === 0) {
+          if (!probeData) {
+            probeData = await fetchAgyDiagData({
+              embedManager: opts.embedManager,
+              rangePreset,
+              sinceSec,
+              untilSec,
+              pool: 'all',
+              project: 'all',
+              model: 'all',
+              status: 'all',
+              search: '',
+              sortBy,
+              poolWindows: agyPoolWindows,
+              page: 1,
+              pageSize: 1,
+              force,
+              nowMs,
+              pricingRegistry: activeRegistry,
+            });
+            if (!probeData?.available) return probeData;
+            rawModels = resolveAgyDiagRawModelNames(opts.embedManager, model, activeRegistry);
+          }
+          if (rawModels.length === 0) {
+            agyResolvedRawModels = [];
+            return buildSkippedAgyDiagData(probeData, activeRegistry);
+          }
+        }
+        agyResolvedRawModels = rawModels;
+        const firstPass = await fetchAgyDiagDataForModels({
+          models: rawModels,
+          embedManager: opts.embedManager,
+          rangePreset,
+          sinceSec,
+          untilSec,
+          pool,
+          project,
+          status,
+          search,
+          sortBy,
+          poolWindows: agyPoolWindows,
+          page: 1,
+          pageSize: includeAgyInResults ? 200 : 1,
+          force,
+          nowMs,
+          pricingRegistry: activeRegistry,
+        });
+        if (!firstPass?.available) return firstPass;
+        // Expanding time range while a model is selected may reveal older raw aliases in facets.
+        const discoveredAfter = resolveAgyDiagRawModelNames(opts.embedManager, model, activeRegistry);
+        const queriedSet = new Set(rawModels);
+        const newlyDiscovered = discoveredAfter.filter((m) => !queriedSet.has(m));
+        if (newlyDiscovered.length > 0) {
+          agyResolvedRawModels = [...rawModels, ...newlyDiscovered];
+          const extraPass = await fetchAgyDiagDataForModels({
+            models: newlyDiscovered,
+            embedManager: opts.embedManager,
+            rangePreset,
+            sinceSec,
+            untilSec,
+            pool,
+            project,
+            status,
+            search,
+            sortBy,
+            poolWindows: agyPoolWindows,
+            page: 1,
+            pageSize: includeAgyInResults ? 200 : 1,
+            force,
+            skipFx: true,
+            nowMs,
+            pricingRegistry: activeRegistry,
+          });
+          if (!extraPass?.available) return extraPass;
+          const merged = mergeAgyDiagResponses([firstPass, extraPass], activeRegistry, {
+            rawModels: [],
+            sortBy,
+          });
+          return {
+            ...merged,
+            _aliasPagination: [
+              ...(firstPass._aliasPagination || []),
+              ...(extraPass._aliasPagination || []),
+            ],
+          };
+        }
+        return firstPass;
+      })()
     : Promise.resolve(null);
 
   const [codexConvs, opcConvs, agyData] = await Promise.all([
@@ -2911,7 +3352,11 @@ export async function queryHubDiagnostics(options = {}) {
     ...(Array.isArray(opcConvs) ? opcConvs : []),
   ];
   const localEvents = buildConversationEvents(localConversations, thresholds, {
-    pricingRegistry,
+    pricingRegistry: activeRegistry,
+  }).map((event) => {
+    const rawModel = typeof event.rawModel === 'string' ? event.rawModel : String(event.model ?? '');
+    const displayModel = rawModel ? toDisplayModel(rawModel, activeRegistry) || rawModel : '';
+    return { ...event, rawModel, model: displayModel };
   });
   const agyItems =
     includeAgyInResults && Array.isArray(agyData?.items)
@@ -2956,9 +3401,9 @@ export async function queryHubDiagnostics(options = {}) {
 
     if (project !== 'all' && e.projectKey !== project) continue;
     if (pool !== 'all' && e.pool !== pool) continue;
-    if (model !== 'all' && e.model !== model) continue;
+    if (model !== 'all' && e.model !== model && e.rawModel !== model) continue;
     if (searchLow) {
-      const hay = `${e.title || ''}\n${e.projectName || ''}\n${e.cid || ''}\n${e.model || ''}\n${e.reqId || ''}`.toLowerCase();
+      const hay = `${e.title || ''}\n${e.projectName || ''}\n${e.cid || ''}\n${e.model || ''}\n${e.rawModel || ''}\n${e.reqId || ''}`.toLowerCase();
       if (!hay.includes(searchLow)) continue;
     }
 
@@ -2987,6 +3432,7 @@ export async function queryHubDiagnostics(options = {}) {
       modelsSet,
       poolsSet,
       projectsMap,
+      pricingRegistry: activeRegistry,
     });
     if ((Number(agySummary.totalCalls) || 0) > 0 || agyItems.length > 0) {
       platformsSet.add('agy');
@@ -2997,20 +3443,30 @@ export async function queryHubDiagnostics(options = {}) {
     const needEnd = Math.min(requestedPage, Math.ceil(totalItems / safePageSize)) * safePageSize;
 
     const agyTotalPages = Math.max(1, Number(agyData.pagination?.totalPages) || 1);
-    const agyPageSize = agyTotalPages > 1 && agyItems.length > 0
-      ? agyItems.length
-      : Number(agyData.pagination?.pageSize) || 200;
-    if (needEnd > agyItems.length && agyItems.length < agyTotalItems && agyTotalPages > 1) {
-      const maxPageNeeded = Math.min(
-        agyTotalPages,
-        Math.ceil(Math.min(agyTotalItems, needEnd) / agyPageSize),
-      );
+    const aliasPages = Array.isArray(agyData._aliasPagination) && agyData._aliasPagination.length > 1
+      ? agyData._aliasPagination
+      : null;
+    if (aliasPages) {
+      // Multi-alias streams have independent page depths: fetch each alias up to its
+      // own needed page cap without exceeding its totalPages (avoids upstream clamping dupes).
+      const seenAgyKeys = new Set(agyItems.map(diagItemDedupeKey).filter(Boolean));
+      const tasks = [];
+      for (const ap of aliasPages) {
+        if (ap.fetchedItems >= ap.totalItems || ap.totalPages <= 1) continue;
+        const perAliasPageSize = Math.max(1, ap.fetchedItems || ap.pageSize || 200);
+        const maxPageForAlias = Math.min(
+          ap.totalPages,
+          Math.ceil(Math.min(ap.totalItems, needEnd) / perAliasPageSize),
+        );
+        for (let p = 2; p <= maxPageForAlias; p += 1) {
+          tasks.push({ rawModel: ap.model, page: p });
+        }
+      }
       const batchSize = 4;
-      for (let startP = 2; startP <= maxPageNeeded; startP += batchSize) {
-        const endP = Math.min(maxPageNeeded, startP + batchSize - 1);
-        const batchPromises = [];
-        for (let p = startP; p <= endP; p += 1) {
-          batchPromises.push(
+      for (let i = 0; i < tasks.length; i += batchSize) {
+        const chunk = tasks.slice(i, i + batchSize);
+        const batchResults = await Promise.all(
+          chunk.map(({ rawModel, page: p }) =>
             fetchAgyDiagData({
               embedManager: opts.embedManager,
               rangePreset,
@@ -3018,7 +3474,7 @@ export async function queryHubDiagnostics(options = {}) {
               untilSec,
               pool,
               project,
-              model,
+              model: rawModel,
               status,
               search,
               sortBy,
@@ -3028,15 +3484,68 @@ export async function queryHubDiagnostics(options = {}) {
               force: false,
               skipFx: true,
               nowMs,
+              pricingRegistry: activeRegistry,
             }),
-          );
-        }
-        const batchResults = await Promise.all(batchPromises);
+          ),
+        );
         for (const pageRes of batchResults) {
           if (!pageRes?.available) {
             degraded.add('agy');
           } else {
-            agyItems.push(...pageRes.items);
+            for (const item of pageRes.items) {
+              const k = diagItemDedupeKey(item);
+              if (k && seenAgyKeys.has(k)) continue;
+              if (k) seenAgyKeys.add(k);
+              agyItems.push(item);
+            }
+          }
+        }
+      }
+    } else {
+      const agyPageSize = agyTotalPages > 1 && agyItems.length > 0
+        ? agyItems.length
+        : Number(agyData.pagination?.pageSize) || 200;
+      if (needEnd > agyItems.length && agyItems.length < agyTotalItems && agyTotalPages > 1) {
+        const maxPageNeeded = Math.min(
+          agyTotalPages,
+          Math.ceil(Math.min(agyTotalItems, needEnd) / agyPageSize),
+        );
+        const batchSize = 4;
+        for (let startP = 2; startP <= maxPageNeeded; startP += batchSize) {
+          const endP = Math.min(maxPageNeeded, startP + batchSize - 1);
+          const batchPromises = [];
+          for (let p = startP; p <= endP; p += 1) {
+            const pageOptions = {
+              embedManager: opts.embedManager,
+              rangePreset,
+              sinceSec,
+              untilSec,
+              pool,
+              project,
+              status,
+              search,
+              sortBy,
+              poolWindows: [],
+              page: p,
+              pageSize: 200,
+              force: false,
+              skipFx: true,
+              nowMs,
+              pricingRegistry: activeRegistry,
+            };
+            batchPromises.push(
+              agyResolvedRawModels.length === 1
+                ? fetchAgyDiagData({ ...pageOptions, model: agyResolvedRawModels[0] })
+                : fetchAgyDiagData({ ...pageOptions, model }),
+            );
+          }
+          const batchResults = await Promise.all(batchPromises);
+          for (const pageRes of batchResults) {
+            if (!pageRes?.available) {
+              degraded.add('agy');
+            } else {
+              agyItems.push(...pageRes.items);
+            }
           }
         }
       }

@@ -429,7 +429,7 @@ function createQuotaRuntime(options = {}) {
     const zen = core.opc?.zen?.ok
       ? isWithinLkgAge(core.opc.zen.staleAt, core.at, now)
         ? core.opc.zen
-        : { ok: false, dailyRequests: null, weeklyRequests: null, monthlyRequests: null, todayTokens: null }
+        : { ok: false, dailyRequests: null, weeklyRequests: null, monthlyRequests: null, todayTokens: null, todaySteps: null, weeklySteps: null, monthlySteps: null, weeklyTokens: null, monthlyTokens: null }
       : core.opc?.zen;
     const opc = core.opc
       ? {
@@ -477,7 +477,7 @@ function createQuotaRuntime(options = {}) {
       const zen =
         parsed.opc.zen?.ok && isWithinLkgAge(parsed.opc.zen.staleAt, parsed.at, now)
           ? sanitizeSnapshotSource(parsed.opc.zen, apiKey)
-          : { ok: false, dailyRequests: null, weeklyRequests: null, monthlyRequests: null, todayTokens: null };
+          : { ok: false, dailyRequests: null, weeklyRequests: null, monthlyRequests: null, todayTokens: null, todaySteps: null, weeklySteps: null, monthlySteps: null, weeklyTokens: null, monthlyTokens: null };
       if (!gpt.ok && !go.ok && !zen.ok) {
         return null;
       }
@@ -1028,6 +1028,7 @@ function createQuotaRuntime(options = {}) {
           embedManager,
           range: '30d',
           nowMs: now,
+          pricingRegistry,
         });
         if (agy?.available && Array.isArray(agy.models)) {
           for (const entry of agy.models) {

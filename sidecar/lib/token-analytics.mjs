@@ -6,9 +6,19 @@ import path from 'node:path';
 import { buildCodexRecordId, isCompactionRecord, redactTitleCredentials } from './hub-diag.mjs';
 import {
   estimateCallCost,
+  formatModelDisplayName,
   getDefaultPricingRegistry,
   resolveModelPricing,
 } from './pricing.mjs';
+
+function toDisplayModel(rawModel, pricingRegistry) {
+  const raw = rawModel === undefined || rawModel === null ? '' : String(rawModel);
+  if (!raw.trim()) return '';
+  if (pricingRegistry && typeof pricingRegistry.formatModelDisplayName === 'function') {
+    return pricingRegistry.formatModelDisplayName(raw);
+  }
+  return formatModelDisplayName(raw);
+}
 
 let cachedDatabaseSyncPromise = null;
 
@@ -1957,39 +1967,56 @@ function finalizeHeatmapGrid(grid) {
   return grid;
 }
 
-function mapAgyModels(rawModels) {
-  const map = new Map();
-  let entries = [];
-  if (Array.isArray(rawModels)) entries = rawModels;
-  else if (rawModels && typeof rawModels === 'object') {
-    entries = Object.entries(rawModels).map(([name, value]) =>
+function normalizeAgyModelEntries(rawModels) {
+  if (Array.isArray(rawModels)) return rawModels;
+  if (rawModels && typeof rawModels === 'object') {
+    return Object.entries(rawModels).map(([name, value]) =>
       value && typeof value === 'object' ? { name, ...value } : { name, totalTokens: value },
     );
   }
-  for (const item of entries) {
+  return [];
+}
+
+function agyModelEntryName(item) {
+  return (
+    String(firstDefined(item.model, item.modelID, item.name, item.id, 'unknown')).trim() || 'unknown'
+  );
+}
+
+function extractAgyRawModelNames(rawModels) {
+  const names = new Set();
+  for (const item of normalizeAgyModelEntries(rawModels)) {
     if (!item || typeof item !== 'object') continue;
-    const name =
-      String(
-        firstDefined(item.model, item.modelID, item.name, item.id, 'unknown'),
-      ).trim() || 'unknown';
+    names.add(agyModelEntryName(item));
+  }
+  return Array.from(names);
+}
+
+function mapAgyModels(rawModels, activeRegistry) {
+  const map = new Map();
+  for (const item of normalizeAgyModelEntries(rawModels)) {
+    if (!item || typeof item !== 'object') continue;
+    const rawName = agyModelEntryName(item);
+    const name = toDisplayModel(rawName, activeRegistry) || rawName;
     const rawPool = String(item.pool || '').trim();
     const pool = rawPool ? `AGY · ${rawPool}` : 'AGY';
     const kpi = normalizeAgyKpi(item);
     const key = `${name}\u0000${pool}`;
     let acc = map.get(key);
     if (!acc) {
-      acc = { model: name, pool, acc: createKpiAccum() };
+      acc = { model: name, rawModel: rawName, pool, acc: createKpiAccum() };
       map.set(key, acc);
     }
     addKpiToAccum(acc.acc, kpi);
   }
   return Array.from(map.values())
-    .map(({ model, pool, acc }) => ({
+    .map(({ model, rawModel, pool, acc }) => ({
       platform: 'agy',
       tier: 'agy',
       label: PLATFORM_LABELS.agy,
       pool,
       model,
+      rawModel,
       ...finalizeKpi(acc),
     }))
     .sort((a, b) => b.totalTokens - a.totalTokens || b.calls - a.calls);
@@ -2018,7 +2045,7 @@ function mapAgyPools(rawPools) {
     }));
 }
 
-function mapAgyConversations(rawConversations) {
+function mapAgyConversations(rawConversations, activeRegistry) {
   if (!Array.isArray(rawConversations)) return [];
   return rawConversations
     .filter((c) => c && typeof c === 'object')
@@ -2031,7 +2058,7 @@ function mapAgyConversations(rawConversations) {
             project: safeProjectName(sub.project),
             platform: 'agy',
             pool: 'AGY',
-            topModel: String(sub.topModel || ''),
+            topModel: toDisplayModel(String(sub.topModel || ''), activeRegistry),
             lastTs: Number(sub.lastTs) || 0,
             isSubagent: true,
             ...normalizeAgyKpi(sub),
@@ -2050,7 +2077,7 @@ function mapAgyConversations(rawConversations) {
         platform: 'agy',
         pool: 'AGY',
         container: String(c.container || ''),
-        topModel: String(c.topModel || ''),
+        topModel: toDisplayModel(String(c.topModel || ''), activeRegistry),
         lastTs: Number(c.lastTs) || 0,
         isSubagent: Boolean(c.isSubagent),
         ...kpi,
@@ -2065,6 +2092,45 @@ function mapAgyConversations(rawConversations) {
 }
 
 const agyProjectKeys = new WeakMap();
+const agyModelAliases = new WeakMap();
+
+function getAgyModelAliases(embedManager) {
+  if (!embedManager || (typeof embedManager !== 'object' && typeof embedManager !== 'function')) {
+    return null;
+  }
+  let rawSet = agyModelAliases.get(embedManager);
+  if (!rawSet) {
+    rawSet = new Set();
+    agyModelAliases.set(embedManager, rawSet);
+  }
+  return rawSet;
+}
+
+function registerAgyModelAliases(rawSet, rawModelNames) {
+  if (!rawSet) return;
+  for (const rawName of rawModelNames) {
+    if (!rawName) continue;
+    rawSet.add(String(rawName));
+  }
+}
+
+function resolveAgyRawModelNames(rawSet, requestedModel, activeRegistry) {
+  if (!rawSet || !requestedModel) return [];
+  const req = String(requestedModel);
+  const reqDisplay = toDisplayModel(req, activeRegistry) || req;
+  const matched = new Set();
+  for (const rawName of rawSet) {
+    const displayName = toDisplayModel(rawName, activeRegistry) || rawName;
+    if (rawName === req || displayName === req || displayName === reqDisplay) {
+      matched.add(rawName);
+    }
+  }
+  return Array.from(matched);
+}
+
+function hasAgyModelAlias(rawSet, requestedModel, activeRegistry) {
+  return resolveAgyRawModelNames(rawSet, requestedModel, activeRegistry).length > 0;
+}
 
 function mapAgyProjects(rawProjects, upstreamKeys) {
   const map = new Map();
@@ -2113,6 +2179,362 @@ function mapAgyProjects(rawProjects, upstreamKeys) {
     .sort((a, b) => b.totalTokens - a.totalTokens || b.calls - a.calls);
 }
 
+function mergeAgyProbeResults(results, ctx, queriedRawNames = []) {
+  const list = Array.isArray(results) ? results.filter(Boolean) : [];
+  if (list.length === 0) return buildAgyUnavailable('unavailable', ctx);
+  const failed = list.find((r) => !r.available);
+  if (failed) return failed;
+  const usable = list;
+  if (usable.length === 1) return usable[0];
+
+  const kpiAcc = createKpiAccum();
+  let maxConversations = 0;
+  let maxSubagentConversations = 0;
+  let projectCount = 0;
+  let activeDays = 0;
+  let streakDays = 0;
+  for (const r of usable) {
+    addKpiToAccum(kpiAcc, normalizeAgyKpi(r.kpi || {}));
+    const k = r.kpi || {};
+    maxConversations = Math.max(maxConversations, nonNeg(k.conversations));
+    maxSubagentConversations = Math.max(maxSubagentConversations, nonNeg(k.subagentConversations));
+    projectCount = Math.max(projectCount, nonNeg(k.projectCount));
+    activeDays = Math.max(activeDays, nonNeg(k.activeDays));
+    streakDays = Math.max(streakDays, nonNeg(k.streakDays));
+  }
+
+  const baseHeatmapSrc = usable[0].heatmap;
+  const baseHeatmap = {
+    weeks: baseHeatmapSrc?.weeks ?? HEATMAP_WEEKS,
+    days: Array.isArray(baseHeatmapSrc?.days)
+      ? baseHeatmapSrc.days.map((d) => ({
+          ...d,
+          _topWeight: d.topProject ? (nonNeg(d.weighted) || nonNeg(d.totalTokens) || 1) : -1,
+          byPlatform: Object.fromEntries(
+            Object.entries(d.byPlatform || {}).map(([k, v]) => [k, { ...v }]),
+          ),
+        }))
+      : mapAgyHeatmap([], ctx).heatmap.days.map((d) => ({ ...d, _topWeight: -1 })),
+  };
+  const dayByDate = new Map(baseHeatmap.days.map((d) => [d.date, d]));
+  const heatmapTotals = [
+    'weighted',
+    'total',
+    'billable',
+    'totalTokens',
+    'netTokens',
+    'input',
+    'cacheRead',
+    'cacheWrite',
+    'output',
+    'thinking',
+    'calls',
+    'costUsd',
+  ];
+  for (const r of usable.slice(1)) {
+    for (const day of r?.heatmap?.days || []) {
+      const target = dayByDate.get(day.date);
+      if (!target) continue;
+      const dayWeight = nonNeg(day.weighted) || nonNeg(day.totalTokens) || 1;
+      for (const field of heatmapTotals) target[field] = nonNeg(target[field]) + nonNeg(day[field]);
+      if (day.topProject && dayWeight > (target._topWeight ?? -1)) {
+        target.topProject = day.topProject;
+        target._topWeight = dayWeight;
+      }
+      for (const [key, bucket] of Object.entries(day.byPlatform || {})) {
+        if (!target.byPlatform[key]) target.byPlatform[key] = makePlatformBucket();
+        target.byPlatform[key].weighted += nonNeg(bucket.weighted);
+        target.byPlatform[key].totalTokens += nonNeg(bucket.totalTokens);
+        target.byPlatform[key].netTokens += nonNeg(bucket.netTokens);
+        target.byPlatform[key].calls += nonNeg(bucket.calls);
+      }
+    }
+  }
+  baseHeatmap.days = baseHeatmap.days.map(({ _topWeight, ...day }) => ({
+    ...day,
+    costUsd: roundCost(nonNeg(day.costUsd)),
+  }));
+
+  const dailyMap = new Map();
+  const dayFields = ['input', 'cacheRead', 'output', 'thinking', 'weighted', 'totalTokens', 'netTokens', 'calls', 'costUsd'];
+  for (const r of usable) {
+    for (const day of Array.isArray(r.daily) ? r.daily : []) {
+      const date = String(day?.date || '');
+      if (!date) continue;
+      let acc = dailyMap.get(date);
+      if (!acc) {
+        acc = {
+          date,
+          input: 0,
+          cacheRead: 0,
+          output: 0,
+          thinking: 0,
+          weighted: 0,
+          totalTokens: 0,
+          netTokens: 0,
+          calls: 0,
+          costUsd: 0,
+          topProject: '',
+          _topWeight: -1,
+        };
+        dailyMap.set(date, acc);
+      }
+      for (const field of dayFields) acc[field] += nonNeg(day[field]);
+      const w = nonNeg(day.weighted) || nonNeg(day.totalTokens) || 1;
+      if (day.topProject && w > acc._topWeight) {
+        acc.topProject = day.topProject;
+        acc._topWeight = w;
+      }
+    }
+  }
+  const daily = Array.from(dailyMap.values())
+    .map(({ _topWeight, ...day }) => ({ ...day, costUsd: roundCost(day.costUsd) }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  // Real upstream chuanban-token-analytics returns UNFILTERED `models` and `pools`
+  // on every response regardless of `model` filter. Detect whether responses carry
+  // overlapping raw model catalogs so we NEVER double-count unfiltered models/pools.
+  const firstRawModels = new Set(Array.isArray(usable[0].rawModelNames) ? usable[0].rawModelNames : []);
+  const queriedList = Array.isArray(queriedRawNames) ? queriedRawNames.filter(Boolean) : [];
+  const upstreamReturnedUnfilteredCatalog =
+    (queriedList.length >= 2 && queriedList.every((raw) => firstRawModels.has(raw))) ||
+    usable.slice(1).some((r) =>
+      Array.isArray(r.rawModelNames) && r.rawModelNames.some((raw) => firstRawModels.has(raw)),
+    );
+
+  let models;
+  if (upstreamReturnedUnfilteredCatalog) {
+    models = Array.isArray(usable[0].models) ? usable[0].models : [];
+  } else {
+    const modelMap = new Map();
+    for (const r of usable) {
+      for (const m of r.models || []) {
+        if (!m || typeof m !== 'object') continue;
+        const platform = String(m.platform || 'agy');
+        const tier = String(m.tier || 'agy');
+        const pool = String(m.pool || 'AGY');
+        const modelName = String(m.model || 'unknown');
+        const key = `${platform}\u0000${tier}\u0000${pool}\u0000${modelName}`;
+        let entry = modelMap.get(key);
+        if (!entry) {
+          entry = {
+            platform,
+            tier,
+            label: m.label || PLATFORM_LABELS[tier] || PLATFORM_LABELS[platform] || platform,
+            pool,
+            model: modelName,
+            ...(m.rawModel ? { rawModel: m.rawModel } : {}),
+            acc: createKpiAccum(),
+          };
+          modelMap.set(key, entry);
+        }
+        addKpiToAccum(entry.acc, normalizeAgyKpi(m));
+      }
+    }
+    models = Array.from(modelMap.values())
+      .map(({ acc, ...meta }) => ({ ...meta, ...finalizeKpi(acc) }))
+      .sort((a, b) => b.totalTokens - a.totalTokens || b.calls - a.calls);
+  }
+
+  let pools;
+  if (upstreamReturnedUnfilteredCatalog) {
+    pools = Array.isArray(usable[0].pools) ? usable[0].pools : [];
+  } else {
+    const poolMap = new Map();
+    for (const r of usable) {
+      for (const p of r.pools || []) {
+        if (!p || typeof p !== 'object' || !p.pool) continue;
+        const poolName = String(p.pool);
+        const platform = String(p.platform || 'agy');
+        const key = `${platform}\u0000${poolName}`;
+        let entry = poolMap.get(key);
+        if (!entry) {
+          entry = {
+            pool: poolName,
+            ...(p.rawPool !== undefined ? { rawPool: p.rawPool } : {}),
+            platform,
+            label: p.label || poolName,
+            acc: createKpiAccum(),
+          };
+          poolMap.set(key, entry);
+        }
+        addKpiToAccum(entry.acc, normalizeAgyKpi(p));
+      }
+    }
+    pools = Array.from(poolMap.values())
+      .map(({ acc, ...meta }) => ({ ...meta, ...finalizeKpi(acc) }))
+      .sort((a, b) => b.weighted - a.weighted || b.total - a.total);
+  }
+
+  const scenarioMap = new Map();
+  for (const r of usable) {
+    for (const item of r.scenarios || []) {
+      if (!item || typeof item !== 'object' || !item.scenario) continue;
+      const key = String(item.scenario);
+      let entry = scenarioMap.get(key);
+      if (!entry) {
+        entry = { scenario: key, acc: createKpiAccum() };
+        scenarioMap.set(key, entry);
+      }
+      addKpiToAccum(entry.acc, normalizeAgyKpi(item));
+    }
+  }
+  const scenarios = Array.from(scenarioMap.values()).map(({ scenario, acc }) => ({
+    scenario,
+    ...finalizeKpi(acc),
+  }));
+
+  const convMap = new Map();
+  const subParentById = new Map();
+  for (const r of usable) {
+    for (const c of r.topConversations || []) {
+      if (!c || typeof c !== 'object') continue;
+      const platform = String(c.platform || 'agy');
+      const id = sanitizeId(c.id) || 'agy-conv';
+      const key = `${platform}:${id}`;
+      let entry = convMap.get(key);
+      if (!entry) {
+        const { subagents: _subs, ...base } = c;
+        entry = {
+          key,
+          id,
+          platform,
+          base,
+          acc: createKpiAccum(),
+          subs: new Map(),
+          lastTs: Number(c.lastTs) || 0,
+        };
+        convMap.set(key, entry);
+      }
+      if ((Number(c.lastTs) || 0) > entry.lastTs) entry.lastTs = Number(c.lastTs) || 0;
+      if (!entry.base.topModel && c.topModel) entry.base.topModel = c.topModel;
+      addKpiToAccum(entry.acc, normalizeAgyKpi(c));
+      for (const sub of Array.isArray(c.subagents) ? c.subagents : []) {
+        if (!sub || typeof sub !== 'object') continue;
+        const subId = sanitizeId(sub.id) || 'sub';
+        subParentById.set(`${platform}:${subId}`, key);
+        let subEntry = entry.subs.get(subId);
+        if (!subEntry) {
+          subEntry = { base: { ...sub }, acc: createKpiAccum() };
+          entry.subs.set(subId, subEntry);
+        }
+        addKpiToAccum(subEntry.acc, normalizeAgyKpi(sub));
+      }
+    }
+  }
+  // Re-attach any orphaned subagent root back under its parent if another alias returned the parent.
+  for (const [key, entry] of Array.from(convMap.entries())) {
+    const parentKey =
+      subParentById.get(key) ||
+      (entry.base?.parentId ? `${entry.platform}:${sanitizeId(entry.base.parentId)}` : null);
+    if (parentKey && parentKey !== key && convMap.has(parentKey)) {
+      const parent = convMap.get(parentKey);
+      let subEntry = parent.subs.get(entry.id);
+      if (!subEntry) {
+        subEntry = { base: { ...entry.base, isSubagent: true }, acc: createKpiAccum() };
+        parent.subs.set(entry.id, subEntry);
+      }
+      addKpiToAccum(subEntry.acc, finalizeKpi(entry.acc));
+      convMap.delete(key);
+    }
+  }
+  const uniqueSubIds = new Set();
+  const uniqueProjConvs = new Map();
+  for (const entry of convMap.values()) {
+    const pk = String(entry.base?.projectKey || '');
+    if (pk) {
+      if (!uniqueProjConvs.has(pk)) uniqueProjConvs.set(pk, new Set());
+      uniqueProjConvs.get(pk).add(entry.key);
+    }
+    for (const subId of entry.subs.keys()) uniqueSubIds.add(`${entry.platform}:${subId}`);
+  }
+
+  const projectMap = new Map();
+  for (const r of usable) {
+    for (const p of r.projects || []) {
+      if (!p || typeof p !== 'object') continue;
+      const projectKey = String(p.projectKey || p.key || '');
+      const projectName = String(p.projectName || p.name || '');
+      const key = `${projectKey}\u0000${projectName}`;
+      let entry = projectMap.get(key);
+      if (!entry) {
+        entry = { projectKey, projectName, conversations: 0, acc: createKpiAccum() };
+        projectMap.set(key, entry);
+      }
+      // Take max across aliases rather than summing overlapping shared conversations.
+      entry.conversations = Math.max(entry.conversations, nonNeg(p.conversations));
+      addKpiToAccum(entry.acc, normalizeAgyKpi(p));
+    }
+  }
+  const projects = Array.from(projectMap.values())
+    .map(({ projectKey, projectName, conversations: convCount, acc }) => {
+      const observedUnique = uniqueProjConvs.get(projectKey)?.size || 0;
+      return {
+        projectKey,
+        projectName,
+        conversations: Math.max(convCount, observedUnique),
+        ...finalizeKpi(acc),
+      };
+    })
+    .sort((a, b) => b.totalTokens - a.totalTokens || b.calls - a.calls);
+
+  const topConversations = Array.from(convMap.values())
+    .map(({ base, acc, subs, lastTs }) => {
+      const kpiVal = finalizeKpi(acc);
+      const subagents = Array.from(subs.values()).map(({ base: subBase, acc: subAcc }) => ({
+        ...subBase,
+        ...finalizeKpi(subAcc),
+      }));
+      return {
+        ...base,
+        lastTs,
+        ...kpiVal,
+        totalWithSubagents: kpiVal.total + subagents.reduce((s, x) => s + x.total, 0),
+        weightedWithSubagents: kpiVal.weighted + subagents.reduce((s, x) => s + x.weighted, 0),
+        billableWithSubagents: kpiVal.billable + subagents.reduce((s, x) => s + x.billable, 0),
+        callsWithSubagents: kpiVal.calls + subagents.reduce((s, x) => s + x.calls, 0),
+        costWithSubagents: roundCost(
+          kpiVal.costUsd + subagents.reduce((s, x) => s + x.costUsd, 0),
+        ),
+        subagents,
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.weightedWithSubagents - a.weightedWithSubagents ||
+        b.totalWithSubagents - a.totalWithSubagents,
+    );
+
+  const kpi = {
+    ...finalizeKpi(kpiAcc),
+    conversations: Math.max(maxConversations, convMap.size),
+    subagentConversations: Math.max(maxSubagentConversations, uniqueSubIds.size),
+    projectCount: Math.max(projectCount, projects.length),
+    activeDays,
+    streakDays,
+  };
+
+  const mergedRawNames = Array.from(
+    new Set(usable.flatMap((r) => (Array.isArray(r.rawModelNames) ? r.rawModelNames : []))),
+  );
+
+  return {
+    available: true,
+    source: 'proxy',
+    reason: null,
+    message: null,
+    rawModelNames: mergedRawNames,
+    kpi,
+    heatmap: baseHeatmap,
+    daily,
+    pools,
+    models,
+    scenarios,
+    projects,
+    topConversations,
+  };
+}
+
 export async function probeAgyTokenAnalytics({
   embedManager,
   range,
@@ -2122,9 +2544,12 @@ export async function probeAgyTokenAnalytics({
   project = '',
   force,
   nowMs,
+  pricingRegistry,
+  skipModelAlias = false,
 } = {}) {
   const ctx = buildRangeContext(range, nowMs, dates);
   const rangeNorm = ctx.range;
+  const activeRegistry = pricingRegistry || getDefaultPricingRegistry();
 
   let tokenStatus = null;
   if (embedManager && typeof embedManager.getStatus === 'function') {
@@ -2147,13 +2572,76 @@ export async function probeAgyTokenAnalytics({
     return buildAgyUnavailable(reason, ctx);
   }
 
+  const aliases = getAgyModelAliases(embedManager);
+  const requestedModelFilter = String(model || '').trim();
+  let rawModelFilter = requestedModelFilter;
+  if (requestedModelFilter && !skipModelAlias) {
+    if (!hasAgyModelAlias(aliases, requestedModelFilter, activeRegistry)) {
+      const catalog = await probeAgyTokenAnalytics({
+        embedManager,
+        range: rangeNorm,
+        dates: ctx.selectedDates,
+        pool,
+        model: '',
+        project: '',
+        force,
+        nowMs: ctx.now,
+        pricingRegistry: activeRegistry,
+        skipModelAlias: true,
+      });
+      if (!catalog.available) return catalog;
+    }
+    const matchedRawNames = resolveAgyRawModelNames(aliases, requestedModelFilter, activeRegistry);
+    if (matchedRawNames.length === 0) {
+      return {
+        available: true,
+        source: 'proxy',
+        reason: null,
+        message: null,
+        ...emptyAgyAnalytics(ctx),
+      };
+    }
+    const fetchRawNames = async (names) =>
+      Promise.all(
+        names.map((rawName) =>
+          probeAgyTokenAnalytics({
+            embedManager,
+            range: rangeNorm,
+            dates: ctx.selectedDates,
+            pool,
+            model: rawName,
+            project,
+            force,
+            nowMs: ctx.now,
+            pricingRegistry: activeRegistry,
+            skipModelAlias: true,
+          }),
+        ),
+      );
+    const queriedSet = new Set(matchedRawNames);
+    const results = await fetchRawNames(matchedRawNames);
+    // Expanding range while a model is selected may expose previously unseen historical
+    // raw aliases in the unfiltered `models` list; fetch any newly discovered ones immediately.
+    const discoveredAfter = resolveAgyRawModelNames(aliases, requestedModelFilter, activeRegistry);
+    const newlyDiscovered = discoveredAfter.filter((rawName) => !queriedSet.has(rawName));
+    if (newlyDiscovered.length > 0 && results.every((r) => r && r.available)) {
+      const extraResults = await fetchRawNames(newlyDiscovered);
+      return mergeAgyProbeResults(
+        [...results, ...extraResults],
+        ctx,
+        [...matchedRawNames, ...newlyDiscovered],
+      );
+    }
+    return mergeAgyProbeResults(results, ctx, matchedRawNames);
+  }
+
   const qs = new URLSearchParams();
   qs.set('scope', 'all');
   qs.set('range', rangeNorm);
   if (rangeNorm === 'all') qs.set('days', '0');
   if (ctx.selectedDates.length > 0) qs.set('dates', ctx.selectedDates.join(','));
   if (pool && String(pool).startsWith('AGY · ')) qs.set('pool', String(pool).slice(6));
-  if (model) qs.set('model', model);
+  if (rawModelFilter) qs.set('model', rawModelFilter);
   let upstreamKeys = agyProjectKeys.get(embedManager);
   if (!upstreamKeys) {
     upstreamKeys = new Map();
@@ -2163,7 +2651,15 @@ export async function probeAgyTokenAnalytics({
   if (/^dir:[a-f0-9]{8}$/.test(projectFilter) && !upstreamKeys.has(projectFilter)) {
     // Discover AGY's identifier using the same range and filters when the mapping is cold.
     const catalog = await probeAgyTokenAnalytics({
-      embedManager, range: rangeNorm, dates: ctx.selectedDates, pool, model, force, nowMs: ctx.now,
+      embedManager,
+      range: rangeNorm,
+      dates: ctx.selectedDates,
+      pool,
+      model: rawModelFilter,
+      force,
+      nowMs: ctx.now,
+      pricingRegistry: activeRegistry,
+      skipModelAlias: true,
     });
     if (!catalog.available) return catalog;
     if (!upstreamKeys.has(projectFilter)) {
@@ -2251,6 +2747,9 @@ export async function probeAgyTokenAnalytics({
     );
   }
 
+  const rawModelNames = extractAgyRawModelNames(root.models);
+  registerAgyModelAliases(aliases, rawModelNames);
+
   const kpiSource =
     root.kpi && typeof root.kpi === 'object'
       ? root.kpi
@@ -2260,17 +2759,18 @@ export async function probeAgyTokenAnalytics({
   const kpi = normalizeAgyKpi(kpiSource);
   const rawHeatmap = firstDefined(root.heatmap, root.heatmapDays);
   const { heatmap, daily } = mapAgyHeatmap(rawHeatmap, ctx);
-  const models = mapAgyModels(root.models);
+  const models = mapAgyModels(root.models, activeRegistry);
   const pools = mapAgyPools(root.pools);
   const scenarios = mapAgyScenarios(root.scenarios);
   const projects = mapAgyProjects(root.projects, upstreamKeys);
-  const topConversations = mapAgyConversations(root.topConversations);
+  const topConversations = mapAgyConversations(root.topConversations, activeRegistry);
 
   return {
     available: true,
     source: 'proxy',
     reason: null,
     message: null,
+    rawModelNames,
     kpi: {
       ...kpi,
       conversations: nonNeg(kpiSource.conversations),
@@ -2375,8 +2875,14 @@ function dayHasAgy(keys) {
 
 function buildModelRanking(records, extraModels = [], options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
+  const activeRegistry = opts.pricingRegistry || opts.registry || getDefaultPricingRegistry();
+  const normalizeModel = (rawModel) => {
+    const raw = String(rawModel || 'unknown');
+    if (!opts.normalizeModelNames) return raw;
+    return toDisplayModel(raw, activeRegistry) || raw;
+  };
   const map = new Map();
-  const ensure = (platform, tier, model) => {
+  const ensure = (platform, tier, model, rateModel) => {
     const key = `${platform}\u0000${tier}\u0000${model}`;
     let item = map.get(key);
     if (!item) {
@@ -2385,6 +2891,7 @@ function buildModelRanking(records, extraModels = [], options = {}) {
         tier,
         label: PLATFORM_LABELS[tier] || PLATFORM_LABELS[platform] || platform,
         model,
+        rateModel: String(rateModel || model || 'unknown'),
         acc: createKpiAccum(),
       };
       map.set(key, item);
@@ -2393,7 +2900,12 @@ function buildModelRanking(records, extraModels = [], options = {}) {
   };
   for (const record of records) {
     if (!record) continue;
-    const acc = ensure(record.platform, record.tier, String(record.model || 'unknown'));
+    const acc = ensure(
+      record.platform,
+      record.tier,
+      normalizeModel(record.model),
+      record.model,
+    );
     addRecordToAccum(acc, record);
   }
   for (const entry of extraModels) {
@@ -2401,16 +2913,17 @@ function buildModelRanking(records, extraModels = [], options = {}) {
     const acc = ensure(
       String(entry.platform || 'agy'),
       String(entry.tier || entry.platform || 'agy'),
-      String(entry.model || 'unknown'),
+      normalizeModel(entry.model),
+      entry.rawModel || entry.model,
     );
     addKpiToAccum(acc, normalizeAgyKpi(entry));
   }
   return Array.from(map.values())
-    .map(({ acc, ...meta }) => ({
+    .map(({ acc, rateModel, ...meta }) => ({
       ...meta,
       ...finalizeKpi(acc),
-      rateSummary: buildRateSummary(meta.model, {
-        pricingRegistry: opts.pricingRegistry || opts.registry,
+      rateSummary: buildRateSummary(opts.normalizeModelNames ? meta.model : rateModel, {
+        pricingRegistry: activeRegistry,
         timestampMs: opts.nowMs,
       }),
     }))
@@ -2658,7 +3171,7 @@ function buildViewProjects(records, extraProjects = []) {
   );
 }
 
-function buildViewConversations(records, extraConversations = []) {
+function buildViewConversations(records, extraConversations = [], activeRegistry = getDefaultPricingRegistry()) {
   const convMap = new Map();
   for (const record of records) {
     if (!record || record.isRangeAggregate) continue;
@@ -2689,7 +3202,8 @@ function buildViewConversations(records, extraConversations = []) {
     addRecordToAccum(item.acc, record);
     const tsSec = Math.floor((Number(record.ts) || 0) / 1000);
     if (tsSec >= item.lastTs) item.lastTs = tsSec;
-    const mName = String(record.model || 'unknown');
+    const rawMName = String(record.model || 'unknown');
+    const mName = toDisplayModel(rawMName, activeRegistry) || rawMName;
     item.modelCounts.set(mName, (item.modelCounts.get(mName) || 0) + nonNeg(record.totalTokens));
   }
 
@@ -2752,7 +3266,22 @@ function buildViewConversations(records, extraConversations = []) {
 
   for (const agyConv of extraConversations) {
     if (!agyConv || typeof agyConv !== 'object') continue;
-    roots.push(agyConv);
+    const normalizeTop = (raw) => {
+      const text = String(raw || '');
+      if (!text) return '';
+      return toDisplayModel(text, activeRegistry) || text;
+    };
+    roots.push({
+      ...agyConv,
+      topModel: normalizeTop(agyConv.topModel),
+      ...(Array.isArray(agyConv.subagents)
+        ? {
+            subagents: agyConv.subagents.map((sub) =>
+              sub && typeof sub === 'object' ? { ...sub, topModel: normalizeTop(sub.topModel) } : sub,
+            ),
+          }
+        : {}),
+    });
   }
 
   return roots
@@ -2781,10 +3310,12 @@ function buildTokenView({
   const filterModel = String(filters.model || '').trim();
   const filterProject = String(filters.project || '').trim();
   const filterTier = String(filters.tier || '').trim().toLowerCase();
+  const activeRegistry = pricingRegistry || registry || getDefaultPricingRegistry();
 
   const matchesTier = (r) => !filterTier || filterTier === 'all' || r.tier === filterTier;
   const matchesPool = (r) => !filterPool || recordPoolLabel(r) === filterPool;
-  const matchesModel = (r) => !filterModel || r.model === filterModel;
+  const matchesModel = (r) =>
+    !filterModel || r.model === filterModel || toDisplayModel(r.model, activeRegistry) === filterModel;
   const matchesProject = (r) =>
     !filterProject || r.projectKey === filterProject || r.projectName === filterProject;
 
@@ -2899,13 +3430,14 @@ function buildTokenView({
   const models = buildModelRanking(
     modelScopeRecords,
     includeAgy ? agy?.models || [] : [],
-    { pricingRegistry: pricingRegistry || registry, nowMs: ctx.now },
+    { pricingRegistry: activeRegistry, nowMs: ctx.now, normalizeModelNames: true },
   );
   const scenarios = buildViewScenarios(matchedRangeRecords, includeAgy ? agy?.scenarios || [] : []);
   const projects = buildViewProjects(projectScopeRecords, includeAgy ? agy?.projects || [] : []);
   const topConversations = buildViewConversations(
     matchedRangeRecords,
     includeAgy ? agy?.topConversations || [] : [],
+    activeRegistry,
   );
 
   const conversationsCount =
@@ -3000,7 +3532,17 @@ export async function collectHubTokenAnalytics({
         })
       : null,
     scopeNorm === 'all'
-      ? probeAgyTokenAnalytics({ embedManager, range: ctx.range, dates: ctx.selectedDates, pool, model, project, force, nowMs: now })
+      ? probeAgyTokenAnalytics({
+          embedManager,
+          range: ctx.range,
+          dates: ctx.selectedDates,
+          pool,
+          model,
+          project,
+          force,
+          nowMs: now,
+          pricingRegistry: reg || getDefaultPricingRegistry(),
+        })
       : null,
   ]);
 

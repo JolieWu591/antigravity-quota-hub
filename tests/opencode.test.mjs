@@ -86,6 +86,11 @@ test('maps OpenCode Go usage windows and parses Zen stats', async () => {
   assert.equal(result.zen.weeklyRequests, 35);
   assert.equal(result.zen.monthlyRequests, 150);
   assert.equal(result.zen.todayTokens, 1000);
+  assert.equal(result.zen.todaySteps, null);
+  assert.equal(result.zen.weeklySteps, null);
+  assert.equal(result.zen.monthlySteps, null);
+  assert.equal(result.zen.weeklyTokens, 7000);
+  assert.equal(result.zen.monthlyTokens, 30000);
 
   assert.equal(execImpl.calls.length, 3);
   for (const call of execImpl.calls) {
@@ -131,6 +136,10 @@ test('degrades gracefully on non-2xx responses', async () => {
     monthlyRequests: null,
     todayTokens: null,
     todaySteps: null,
+    weeklySteps: null,
+    monthlySteps: null,
+    weeklyTokens: null,
+    monthlyTokens: null,
   });
   assert.equal(result.ok, false);
 });
@@ -228,6 +237,38 @@ test('parses real opencode stats CLI nested tokens and models array', async () =
   assert.equal(result.zen.weeklyRequests, 12);
   assert.equal(result.zen.monthlyRequests, 25);
   assert.equal(result.zen.todayTokens, 6500);
+  assert.equal(result.zen.todaySteps, 10);
+  assert.equal(result.zen.weeklySteps, null);
+  assert.equal(result.zen.monthlySteps, null);
+  assert.equal(result.zen.weeklyTokens, 2500);
+  assert.equal(result.zen.monthlyTokens, 5000);
+});
+
+test('propagates weekly and monthly Zen steps and tokens alongside request counters', async () => {
+  const execImpl = makeExec({
+    0: { prompts: 5, steps: 11, tokens: 1000, activeTokens: 800 },
+    7: { prompts: 35, steps: 77, tokens: 7000, activeTokens: 5000 },
+    30: { prompts: 150, steps: 330, activeTokens: 20000 },
+  });
+
+  const result = await probeOpenCode({
+    apiKey: '',
+    fetchImpl: async () => {
+      throw new Error('should not be called');
+    },
+    execImpl,
+  });
+
+  assert.equal(result.zen.ok, true);
+  assert.equal(result.zen.dailyRequests, 5);
+  assert.equal(result.zen.weeklyRequests, 35);
+  assert.equal(result.zen.monthlyRequests, 150);
+  assert.equal(result.zen.todaySteps, 11);
+  assert.equal(result.zen.weeklySteps, 77);
+  assert.equal(result.zen.monthlySteps, 330);
+  assert.equal(result.zen.todayTokens, 1000);
+  assert.equal(result.zen.weeklyTokens, 7000);
+  assert.equal(result.zen.monthlyTokens, 20000, 'monthlyTokens falls back to activeTokens when tokens is absent');
 });
 
 test('retries probeGo once on transient TimeoutError or network failure and succeeds', async () => {
@@ -531,4 +572,44 @@ test('Zen parser returns todaySteps=null (not fake 0) when Zen model lacks steps
   assert.equal(result.zen.ok, true);
   assert.equal(result.zen.todayTokens, 500);
   assert.equal(result.zen.todaySteps, null);
+});
+
+
+test('provider-scoped Zen models fall back to activeTokens and return null (not fake 0) when token fields are missing', async () => {
+  const execImpl = (args) => {
+    const daysIdx = args.indexOf('--days');
+    const days = daysIdx >= 0 ? args[daysIdx + 1] : '';
+    if (days === '0' || days === '1') {
+      return JSON.stringify({
+        models: [
+          { providerID: 'opencode', modelID: 'deepseek-v4.1-flash-free', steps: 10, activeTokens: 4200 },
+        ],
+      });
+    }
+    if (days === '7') {
+      return JSON.stringify({
+        models: [
+          { providerID: 'opencode', modelID: 'deepseek-v4.1-flash-free', steps: 50 },
+        ],
+      });
+    }
+    return JSON.stringify({
+      models: [
+        { providerID: 'opencode', modelID: 'deepseek-v4.1-flash-free', steps: 120, tokens: 99000 },
+      ],
+    });
+  };
+
+  const result = await probeOpenCode({
+    apiKey: '',
+    fetchImpl: async () => {
+      throw new Error('should not be called');
+    },
+    execImpl,
+  });
+
+  assert.equal(result.zen.ok, true);
+  assert.equal(result.zen.todayTokens, 4200);
+  assert.equal(result.zen.weeklyTokens, null);
+  assert.equal(result.zen.monthlyTokens, 99000);
 });

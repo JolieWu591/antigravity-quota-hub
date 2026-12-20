@@ -2464,8 +2464,8 @@
     const grid = document.createElement('div');
     grid.className = 'ag-ext-zen-grid';
     [
-      { k: isZh ? '今日 Steps' : 'Today Steps', v: typeof zen.todaySteps === 'number' ? zen.todaySteps.toLocaleString() : '—' },
-      { k: isZh ? '今日 Tokens' : 'Today Tokens', v: typeof zen.todayTokens === 'number' ? zen.todayTokens.toLocaleString() : '—' }
+      { k: isZh ? '今日 Step' : 'Today Steps', v: typeof zen.todaySteps === 'number' ? zen.todaySteps.toLocaleString() : '—' },
+      { k: isZh ? '今日 Token' : 'Today Tokens', v: typeof zen.todayTokens === 'number' ? zen.todayTokens.toLocaleString() : '—' }
     ].forEach((cell) => {
       const el = document.createElement('div');
       el.className = 'ag-ext-zen-cell';

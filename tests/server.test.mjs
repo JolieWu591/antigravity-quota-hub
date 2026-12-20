@@ -952,6 +952,12 @@ test('sanitizes v1 disk snapshot secrets, preserves null-reset rateLimitReached,
   assert.equal(expiredSwr.opc.go.ok, false);
   assert.equal(expiredSwr.opc.zen.ok, false);
   assert.equal(expiredSwr.opc.zen.dailyRequests, null);
+  assert.equal(expiredSwr.opc.zen.todayTokens, null);
+  assert.equal(expiredSwr.opc.zen.todaySteps, null);
+  assert.equal(expiredSwr.opc.zen.weeklySteps, null);
+  assert.equal(expiredSwr.opc.zen.monthlySteps, null);
+  assert.equal(expiredSwr.opc.zen.weeklyTokens, null);
+  assert.equal(expiredSwr.opc.zen.monthlyTokens, null);
 });
 
 test('cold-start /api/hub/diag?scope=gpt does not block on OpenCode Go retries', async (t) => {
@@ -1317,7 +1323,8 @@ test('getHubPricing keeps OPC-used OpenAI models attributed to OPC (no platform-
   const diag = await (await fetch(`${base}/api/hub/diag?scope=opc&range=all&rangePreset=all`)).json();
   assert.equal(diag.ok, true);
   assert.equal(diag.items.length, 1);
-  assert.equal(diag.items[0].model, 'gpt-6.3-astra');
+  assert.equal(diag.items[0].model, 'GPT-6.3 Astra');
+  assert.equal(diag.items[0].rawModel, 'gpt-6.3-astra');
   assert.equal(diag.items[0].platform, 'opc-zen');
 
   const pricing = await (await fetch(`${base}/api/hub/pricing`)).json();

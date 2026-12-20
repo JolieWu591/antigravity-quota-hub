@@ -315,6 +315,8 @@ function normalizeZenObject(value) {
     let sumActive = 0;
     let sawZenModel = false;
     let sawZenSteps = false;
+    let sawZenTokens = false;
+    let sawZenActive = false;
     for (const model of models) {
       if (!model || typeof model !== 'object') continue;
       const item = /** @type {Record<string, unknown>} */ (model);
@@ -329,16 +331,21 @@ function normalizeZenObject(value) {
         sawZenSteps = true;
       }
       const mt = parseTokenField(item.tokens);
+      const ma = numericOrNull(item.activeTokens) ?? mt.active;
       if (mt.total !== null) {
         sumTokens += mt.total;
-        sumActive += numericOrNull(item.activeTokens) ?? mt.active ?? 0;
+        sawZenTokens = true;
+      }
+      if (ma !== null) {
+        sumActive += ma;
+        sawZenActive = true;
       }
     }
     return {
       prompts: sumPrompts,
       steps: sawZenSteps ? sumSteps : sawZenModel ? null : 0,
-      tokens: sumTokens,
-      activeTokens: sumActive,
+      tokens: sawZenTokens ? sumTokens : sawZenActive ? sumActive : sawZenModel ? null : 0,
+      activeTokens: sawZenActive ? sumActive : sawZenModel ? null : 0,
     };
   }
 
@@ -421,6 +428,10 @@ async function probeZen(runner) {
       monthlyRequests: null,
       todayTokens: null,
       todaySteps: null,
+      weeklySteps: null,
+      monthlySteps: null,
+      weeklyTokens: null,
+      monthlyTokens: null,
     };
   }
 
@@ -431,6 +442,10 @@ async function probeZen(runner) {
     monthlyRequests: monthly?.prompts ?? null,
     todayTokens: daily?.tokens ?? daily?.activeTokens ?? null,
     todaySteps: daily?.steps ?? null,
+    weeklySteps: weekly?.steps ?? null,
+    monthlySteps: monthly?.steps ?? null,
+    weeklyTokens: weekly?.tokens ?? weekly?.activeTokens ?? null,
+    monthlyTokens: monthly?.tokens ?? monthly?.activeTokens ?? null,
   };
 }
 

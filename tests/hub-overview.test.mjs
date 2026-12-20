@@ -158,7 +158,12 @@ async function createOverviewHarness(
     const idx = args.indexOf('--days');
     const days = idx >= 0 ? Number(args[idx + 1]) : 0;
     const prompts = zenRequests[days] ?? 0;
-    return JSON.stringify({ prompts, tokens: prompts * 10000, activeTokens: prompts * 2000 });
+    return JSON.stringify({
+      prompts,
+      steps: prompts * 3,
+      tokens: prompts * 10000,
+      activeTokens: prompts * 2000,
+    });
   };
 
   const server = createQuotaServer({
@@ -290,6 +295,14 @@ test('GET /api/hub/overview aggregates AGY proxy, GPT, OPC, read-only recommenda
   assert.equal(body.platforms.opc.windows['7d'].remPct, 75);
   assert.equal(body.platforms.opc.windows.monthly.remPct, 90);
   assert.equal(body.platforms.opc.zen.dailyRequests, 2);
+  assert.equal(body.platforms.opc.zen.weeklyRequests, 8);
+  assert.equal(body.platforms.opc.zen.monthlyRequests, 20);
+  assert.equal(body.platforms.opc.zen.todayTokens, 20000);
+  assert.equal(body.platforms.opc.zen.todaySteps, 6);
+  assert.equal(body.platforms.opc.zen.weeklySteps, 24);
+  assert.equal(body.platforms.opc.zen.monthlySteps, 60);
+  assert.equal(body.platforms.opc.zen.weeklyTokens, 80000);
+  assert.equal(body.platforms.opc.zen.monthlyTokens, 200000);
 
   assert.equal(body.diagnostics.gpt.planType, 'plus');
   assert.equal(body.diagnostics.gpt.creditsBalance, 14.5);
@@ -299,6 +312,12 @@ test('GET /api/hub/overview aggregates AGY proxy, GPT, OPC, read-only recommenda
   assert.equal(body.diagnostics.opc.hasOpenCodeKey, true);
   assert.equal(body.diagnostics.opc.go.ok, true);
   assert.equal(body.diagnostics.opc.zen.monthlyRequests, 20);
+  assert.equal(body.diagnostics.opc.zen.todayTokens, 20000);
+  assert.equal(body.diagnostics.opc.zen.todaySteps, 6);
+  assert.equal(body.diagnostics.opc.zen.weeklySteps, 24);
+  assert.equal(body.diagnostics.opc.zen.monthlySteps, 60);
+  assert.equal(body.diagnostics.opc.zen.weeklyTokens, 80000);
+  assert.equal(body.diagnostics.opc.zen.monthlyTokens, 200000);
 });
 
 test('GET /api/hub/overview falls back to local AGY quota-cache.json when proxy is unavailable', async (t) => {

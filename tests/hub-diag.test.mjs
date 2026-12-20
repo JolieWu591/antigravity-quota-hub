@@ -1048,8 +1048,15 @@ test('queryHubDiagnostics merges full AGY summary/facets beyond 200 items, pagin
   assert.equal(resAll.facets.models.includes('Claude Sonnet 5.5'), true);
   assert.equal(resAll.facets.projects.find((p) => p.key === 'pk-alpha')?.count, 2000);
 
-  // Verify forwarded query params on res1
-  const qUrl = new URL(`http://x${queryCalls[0]}`);
+  // Verify forwarded query params on res1 (the cold-start catalog probe uses model=all first)
+  const qUrl = queryCalls
+    .map((p) => new URL(`http://x${p}`))
+    .find(
+      (u) =>
+        u.searchParams.get('model') === 'Gemini 4 Neon (High)' &&
+        u.searchParams.get('pool') === 'Gemini',
+    );
+  assert.ok(qUrl, 'res1 must forward the resolved upstream raw model name');
   assert.equal(qUrl.searchParams.get('pool'), 'Gemini');
   assert.equal(qUrl.searchParams.get('project'), 'pk-alpha');
   assert.equal(qUrl.searchParams.get('model'), 'Gemini 4 Neon (High)');
@@ -1518,4 +1525,532 @@ test('diag request rows use themed cursor-tip hooks for price pills and cost cel
   assert.equal(hubCss.includes('.ta-rate-tag'), false, 'legacy inline rate tag styling must be removed');
   assert.equal(hubCss.includes('.ta-sub-toolbar'), false, 'legacy sub-toolbar styling must be removed');
   assert.equal(hubCss.includes('.qh-tok-hm-detail'), false, 'legacy heatmap detail bar styling must be removed');
+});
+
+function makeDiagAgyItem({ cid, model, ts, costUsd = 0.05 }) {
+  return {
+    cid,
+    title: `AGY ${cid}`,
+    projectName: 'agy-proj',
+    projectKey: 'agy-pk',
+    source: 'desktop',
+    model,
+    pool: 'Gemini',
+    ts,
+    stepIdx: 1,
+    inTok: 100,
+    cacheRead: 900,
+    outTok: 50,
+    thinkTok: 0,
+    respTok: 50,
+    ctxTok: 1000,
+    totalTok: 1050,
+    cacheRate: 0.9,
+    deltaSec: 10,
+    diagStatus: 'normal',
+    costUsd,
+  };
+}
+
+test('diagnostics normalize historical model names in events and facets and dedupe AGY aliases', async (t) => {
+  const root = makeTmpRoot(t);
+  const codexDir = path.join(root, 'codex');
+  const sessions = path.join(codexDir, 'sessions');
+  fs.mkdirSync(sessions, { recursive: true });
+  const ts = new Date(NOW - 1000).toISOString();
+  fs.writeFileSync(
+    path.join(sessions, 'normalize.jsonl'),
+    jsonl([
+      { timestamp: ts, type: 'session_meta', payload: { id: 'norm-gpt', cwd: 'C:\\repo\\norm' } },
+      {
+        timestamp: ts,
+        type: 'token_usage_record',
+        payload: { model: 'gpt-6.3-astra', usage: { input_tokens: 100, output_tokens: 10 } },
+      },
+    ]),
+  );
+  const dbPath = path.join(root, 'opencode.db');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, title TEXT);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.prepare('INSERT INTO session_v2 VALUES (?, ?, ?)').run('norm-opc', 'D:\\repo\\norm-opc', 'Normalize OPC');
+    db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)').run(
+      'norm-m1',
+      'norm-opc',
+      'assistant',
+      (NOW_SEC - 500) * 1000,
+      JSON.stringify({
+        model: { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' },
+        tokens: { input: 100, cache: { read: 0, write: 0 }, output: 10 },
+        cost: 0,
+      }),
+    );
+  } finally {
+    db.close();
+  }
+
+  const embedManager = {
+    getStatus: () => ({ diag: { installed: true } }),
+    proxyApi: async (_target, apiPath) => {
+      if (apiPath === '/api/fx') {
+        return { status: 200, body: JSON.stringify({ fx: { rate: 7.2, mode: 'auto', stale: false } }) };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({
+          summary: {
+            totalCalls: 1,
+            totalCostUsd: 0.05,
+            inTok: 100,
+            cacheRead: 900,
+            outTok: 50,
+            avgCacheRate: 0.9,
+            bySource: { desktop: 1 },
+          },
+          facets: {
+            models: ['Gemini 4 Neon (High)', 'Gemini Neon (High)', 'Claude Sonnet 5.5'],
+            pools: ['Gemini'],
+            projects: [],
+          },
+          pagination: { page: 1, pageSize: 200, totalItems: 1, totalPages: 1 },
+          poolWindowStats: {},
+          items: [makeDiagAgyItem({ cid: 'agy-norm', model: 'Gemini 4 Neon (High)', ts: NOW_SEC - 300 })],
+        }),
+      };
+    },
+  };
+  const res = await queryHubDiagnostics({
+    scope: 'all',
+    rangePreset: 'all',
+    page: 1,
+    pageSize: 20,
+    codexDir,
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: dbPath,
+    embedManager,
+    nowMs: NOW,
+  });
+
+  const gptItem = res.items.find((it) => it.platform === 'gpt');
+  assert.ok(gptItem);
+  assert.equal(gptItem.model, 'GPT-6.3 Astra');
+  assert.equal(gptItem.rawModel, 'gpt-6.3-astra');
+  const opcItem = res.items.find((it) => it.platform === 'opc-zen' || it.platform === 'opc-go');
+  assert.ok(opcItem);
+  assert.equal(opcItem.model, 'DeepSeek V4.1 Flash (Free)');
+  assert.equal(opcItem.rawModel, 'deepseek-v4.1-flash-free');
+  const agyItem = res.items.find((it) => it.platform === 'agy');
+  assert.ok(agyItem);
+  assert.equal(agyItem.model, 'Gemini Neon (High)');
+  assert.equal(agyItem.rawModel, 'Gemini 4 Neon (High)');
+
+  assert.ok(res.facets.models.includes('GPT-6.3 Astra'));
+  assert.ok(res.facets.models.includes('DeepSeek V4.1 Flash (Free)'));
+  assert.ok(res.facets.models.includes('Gemini Neon (High)'));
+  assert.ok(res.facets.models.includes('Claude Sonnet 5.5'));
+  assert.equal(res.facets.models.includes('Gemini 4 Neon (High)'), false);
+  assert.equal(res.facets.models.includes('gpt-6.3-astra'), false);
+  assert.equal(res.facets.models.includes('deepseek-v4.1-flash-free'), false);
+  assert.equal(res.facets.models.filter((m) => m === 'Gemini Neon (High)').length, 1);
+});
+
+test('diagnostics model filter maps normalized AGY names to raw upstream names, merges old (High) results, and searches raw names', async (t) => {
+  const root = makeTmpRoot(t);
+  const codexDir = path.join(root, 'codex');
+  const sessions = path.join(codexDir, 'sessions');
+  fs.mkdirSync(sessions, { recursive: true });
+  const ts = new Date(NOW - 1000).toISOString();
+  fs.writeFileSync(
+    path.join(sessions, 'search.jsonl'),
+    jsonl([
+      { timestamp: ts, type: 'session_meta', payload: { id: 'search-gpt', cwd: 'C:\\repo\\search' } },
+      {
+        timestamp: ts,
+        type: 'token_usage_record',
+        payload: { model: 'gpt-6.3-astra', usage: { input_tokens: 100, output_tokens: 10 } },
+      },
+    ]),
+  );
+
+  const makeEmbed = ({ facetModels, byModel, queries }) => ({
+    getStatus: () => ({ diag: { installed: true } }),
+    proxyApi: async (_target, apiPath) => {
+      if (apiPath === '/api/fx') {
+        return { status: 200, body: JSON.stringify({ fx: { rate: 7.2, mode: 'auto', stale: false } }) };
+      }
+      const u = new URL(`http://x${apiPath}`);
+      queries.push({ model: u.searchParams.get('model') || 'all', search: u.searchParams.get('search') || '', pageSize: u.searchParams.get('pageSize') || '' });
+      const model = u.searchParams.get('model') || 'all';
+      const data = byModel[model] || { items: [], summary: { totalCalls: 0, totalCostUsd: 0, inTok: 0, cacheRead: 0, outTok: 0, avgCacheRate: 0, bySource: { desktop: 0 } } };
+      const pagination = data.pagination || {
+        page: 1,
+        pageSize: Number(u.searchParams.get('pageSize')) || 200,
+        totalItems: data.items.length,
+        totalPages: 1,
+      };
+      return {
+        status: 200,
+        body: JSON.stringify({
+          summary: data.summary,
+          facets: { models: facetModels, pools: ['Gemini'], projects: [] },
+          pagination,
+          poolWindowStats: {},
+          items: data.items,
+        }),
+      };
+    },
+  });
+
+  // 1. Only historical raw name exists upstream: selecting the normalized name queries that raw name.
+  const queries1 = [];
+  const embed1 = makeEmbed({
+    facetModels: ['Gemini 4 Neon (High)', 'Claude Sonnet 5.5'],
+    queries: queries1,
+    byModel: {
+      all: { items: [] },
+      'Gemini 4 Neon (High)': {
+        items: [makeDiagAgyItem({ cid: 'agy-old-only', model: 'Gemini 4 Neon (High)', ts: NOW_SEC - 100 })],
+        summary: { totalCalls: 1, totalCostUsd: 0.1, inTok: 100, cacheRead: 900, outTok: 50, avgCacheRate: 0.9, bySource: { desktop: 1 } },
+      },
+    },
+  });
+  const singleRes = await queryHubDiagnostics({
+    scope: 'all',
+    rangePreset: 'all',
+    model: 'Gemini Neon (High)',
+    codexDir: path.join(root, 'empty-codex'),
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: path.join(root, 'missing.db'),
+    embedManager: embed1,
+    nowMs: NOW,
+  });
+  assert.ok(queries1.some((q) => q.model === 'Gemini 4 Neon (High)'));
+  assert.equal(queries1.some((q) => q.model === 'Gemini Neon (High)'), false);
+  assert.equal(singleRes.items.length, 1);
+  assert.equal(singleRes.items[0].model, 'Gemini Neon (High)');
+  assert.equal(singleRes.items[0].rawModel, 'Gemini 4 Neon (High)');
+  assert.equal(singleRes.facets.models.includes('Gemini Neon (High)'), true);
+  assert.equal(singleRes.facets.models.includes('Gemini 4 Neon (High)'), false);
+
+  // 2. Both raw names exist upstream: concurrent queries merge items, summary, pagination and deduped facets.
+  const queries2 = [];
+  const embed2 = makeEmbed({
+    facetModels: ['Gemini 4 Neon (High)', 'Gemini Neon (High)', 'Claude Sonnet 5.5'],
+    queries: queries2,
+    byModel: {
+      all: { items: [] },
+      'Gemini 4 Neon (High)': {
+        items: [makeDiagAgyItem({ cid: 'agy-old', model: 'Gemini 4 Neon (High)', ts: NOW_SEC - 100 })],
+        summary: { totalCalls: 1, totalCostUsd: 0.1, inTok: 100, cacheRead: 900, outTok: 50, avgCacheRate: 0.9, bySource: { desktop: 1 } },
+      },
+      'Gemini Neon (High)': {
+        items: [makeDiagAgyItem({ cid: 'agy-new', model: 'Gemini Neon (High)', ts: NOW_SEC - 50, costUsd: 0.2 })],
+        summary: { totalCalls: 1, totalCostUsd: 0.2, inTok: 200, cacheRead: 800, outTok: 100, avgCacheRate: 0.8, bySource: { desktop: 1 } },
+      },
+    },
+  });
+  const mergedRes = await queryHubDiagnostics({
+    scope: 'all',
+    rangePreset: 'all',
+    model: 'Gemini Neon (High)',
+    codexDir: path.join(root, 'empty-codex'),
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: path.join(root, 'missing.db'),
+    embedManager: embed2,
+    nowMs: NOW,
+  });
+  assert.ok(queries2.some((q) => q.model === 'Gemini 4 Neon (High)'));
+  assert.ok(queries2.some((q) => q.model === 'Gemini Neon (High)'));
+  assert.equal(mergedRes.items.length, 2);
+  assert.deepEqual(mergedRes.items.map((it) => it.cid).sort(), ['agy-new', 'agy-old']);
+  assert.deepEqual(mergedRes.items.map((it) => it.model), ['Gemini Neon (High)', 'Gemini Neon (High)']);
+  assert.equal(mergedRes.summary.totalCalls, 2);
+  assert.ok(Math.abs(mergedRes.summary.totalCostUsd - 0.3) < 1e-9);
+  assert.equal(mergedRes.pagination.totalItems, 2);
+  assert.ok(mergedRes.facets.models.includes('Gemini Neon (High)'));
+  assert.equal(mergedRes.facets.models.includes('Gemini 4 Neon (High)'), false);
+  assert.equal(mergedRes.facets.models.filter((m) => m === 'Gemini Neon (High)').length, 1);
+
+  // 3. Searching a historical raw model keyword still matches normalized local events and forwards old keyword to AGY.
+  const queries3 = [];
+  const embed3 = makeEmbed({
+    facetModels: ['Gemini 4 Neon (High)', 'Claude Sonnet 5.5'],
+    queries: queries3,
+    byModel: {
+      all: { items: [] },
+      'Gemini 4 Neon (High)': { items: [] },
+    },
+  });
+  const searchRes = await queryHubDiagnostics({
+    scope: 'all',
+    rangePreset: 'all',
+    search: 'gpt-6.3-astra',
+    codexDir,
+    dataDir: path.join(root, 'search-data'),
+    openCodeDbPath: path.join(root, 'missing.db'),
+    embedManager: embed3,
+    nowMs: NOW,
+  });
+  const searchGpt = searchRes.items.find((it) => it.platform === 'gpt');
+  assert.ok(searchGpt);
+  assert.equal(searchGpt.model, 'GPT-6.3 Astra');
+  assert.equal(searchGpt.rawModel, 'gpt-6.3-astra');
+
+  const queries4 = [];
+  const embed4 = makeEmbed({
+    facetModels: ['Gemini 4 Neon (High)', 'Claude Sonnet 5.5'],
+    queries: queries4,
+    byModel: {
+      all: {
+        items: [makeDiagAgyItem({ cid: 'agy-search-old', model: 'Gemini 4 Neon (High)', ts: NOW_SEC - 100 })],
+        summary: { totalCalls: 1, totalCostUsd: 0.1, inTok: 100, cacheRead: 900, outTok: 50, avgCacheRate: 0.9, bySource: { desktop: 1 } },
+      },
+      'Gemini 4 Neon (High)': {
+        items: [makeDiagAgyItem({ cid: 'agy-search-old', model: 'Gemini 4 Neon (High)', ts: NOW_SEC - 100 })],
+        summary: { totalCalls: 1, totalCostUsd: 0.1, inTok: 100, cacheRead: 900, outTok: 50, avgCacheRate: 0.9, bySource: { desktop: 1 } },
+      },
+    },
+  });
+  const oldNameSearch = await queryHubDiagnostics({
+    scope: 'all',
+    rangePreset: 'all',
+    search: 'Gemini 4 Neon',
+    codexDir: path.join(root, 'empty-codex'),
+    dataDir: path.join(root, 'search-data-2'),
+    openCodeDbPath: path.join(root, 'missing.db'),
+    embedManager: embed4,
+    nowMs: NOW,
+  });
+  assert.ok(queries4.some((q) => q.search === 'Gemini 4 Neon'));
+  const oldSearchItem = oldNameSearch.items.find((it) => it.cid === 'agy-search-old');
+  assert.ok(oldSearchItem);
+  assert.equal(oldSearchItem.model, 'Gemini Neon (High)');
+  assert.equal(oldSearchItem.rawModel, 'Gemini 4 Neon (High)');
+});
+
+test('diagnostics selecting a local-only model skips AGY list queries while keeping AGY available', async (t) => {
+  const root = makeTmpRoot(t);
+  const codexDir = path.join(root, 'codex');
+  const sessions = path.join(codexDir, 'sessions');
+  fs.mkdirSync(sessions, { recursive: true });
+  const ts = new Date(NOW - 1000).toISOString();
+  fs.writeFileSync(
+    path.join(sessions, 'local-only.jsonl'),
+    jsonl([
+      { timestamp: ts, type: 'session_meta', payload: { id: 'local-only-gpt', cwd: 'C:\\repo\\local-only' } },
+      {
+        timestamp: ts,
+        type: 'token_usage_record',
+        payload: { model: 'gpt-6.3-astra', usage: { input_tokens: 100, output_tokens: 10 } },
+      },
+    ]),
+  );
+  const queries = [];
+  const embedManager = {
+    getStatus: () => ({ diag: { installed: true } }),
+    proxyApi: async (_target, apiPath) => {
+      if (apiPath === '/api/fx') {
+        return { status: 200, body: JSON.stringify({ fx: { rate: 7.2, mode: 'auto', stale: false } }) };
+      }
+      const u = new URL(`http://x${apiPath}`);
+      queries.push(u.searchParams.get('model') || 'all');
+      return {
+        status: 200,
+        body: JSON.stringify({
+          summary: { totalCalls: 0, totalCostUsd: 0, inTok: 0, cacheRead: 0, outTok: 0, avgCacheRate: 0, bySource: { desktop: 0 } },
+          facets: { models: ['Gemini 4 Neon (High)', 'Gemini Neon (High)'], pools: ['Gemini'], projects: [] },
+          pagination: { page: 1, pageSize: 1, totalItems: 0, totalPages: 1 },
+          poolWindowStats: {},
+          items: [],
+        }),
+      };
+    },
+  };
+  const res = await queryHubDiagnostics({
+    scope: 'all',
+    rangePreset: 'all',
+    model: 'GPT-6.3 Astra',
+    codexDir,
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: path.join(root, 'missing.db'),
+    embedManager,
+    nowMs: NOW,
+  });
+  assert.ok(queries.length >= 1);
+  assert.equal(queries.filter((m) => m !== 'all').length, 0);
+  assert.equal(res.degradedSources.includes('agy'), false);
+  assert.equal(res.summary.totalCalls, 1);
+  assert.equal(res.items.length, 1);
+  assert.equal(res.items[0].model, 'GPT-6.3 Astra');
+  assert.equal(res.items[0].rawModel, 'gpt-6.3-astra');
+});
+
+
+test('Codex review regressions: multi-alias diag keeps poolWindowStats single-counted, preserves poolWindowStats on local skip, fails closed on partial error, and paginates aliases independently', async (t) => {
+  const codexDir = makeTmpRoot(t);
+  const openCodeDbPath = path.join(makeTmpRoot(t), 'missing.db');
+  const nowSec = Math.floor(NOW / 1000);
+  const pageRequests = [];
+  let failSecondAlias = false;
+
+  const embedManager = {
+    getStatus: () => ({ diag: { installed: true, ready: true } }),
+    proxyApi: async (_target, apiPath) => {
+      if (apiPath === '/api/fx') return { status: 200, body: JSON.stringify({ rate: 7.2, source: 'live' }) };
+      const u = new URL(apiPath, 'http://test');
+      const model = u.searchParams.get('model') || 'all';
+      const page = Number(u.searchParams.get('page') || 1);
+      pageRequests.push({ model, page, hasPoolWindows: Boolean(u.searchParams.get('poolWindows')) });
+
+      if (model === 'Gemini Neon (High)' && failSecondAlias) {
+        return { status: 503, body: JSON.stringify({ ok: false, error: 'upstream_timeout' }) };
+      }
+
+      const sharedFacets = {
+        models: ['Gemini 4 Neon (High)', 'Gemini Neon (High)'],
+        pools: ['Gemini'],
+        projects: [{ key: 'p1', name: 'proj', count: 50 }],
+      };
+      const sharedWindowStats = { 'Gemini:weekly': { costUsd: 12.5, calls: 42 } };
+
+      if (model === 'all') {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            ok: true,
+            items: [],
+            summary: { totalCalls: 0, totalCostUsd: 0, inTok: 0, cacheRead: 0, cacheWrite: 0, outTok: 0, thinkTok: 0, forkedDuplicatesFolded: 3, bySource: {} },
+            facets: sharedFacets,
+            pagination: { page: 1, pageSize: 1, totalItems: 0, totalPages: 1 },
+            poolWindowStats: sharedWindowStats,
+          }),
+        };
+      }
+      if (model === 'Gemini 4 Neon (High)') {
+        // 2 pages (25 items total, pageSize=20) — newer timestamps
+        const count = page === 1 ? 20 : 5;
+        const startIdx = page === 1 ? 0 : 20;
+        const items = Array.from({ length: count }, (_, i) => ({
+          reqId: `old-${startIdx + i}`,
+          cid: 'c-old',
+          ts: nowSec - (startIdx + i),
+          model: 'Gemini 4 Neon (High)',
+          pool: 'Gemini',
+          source: 'desktop',
+          diagStatus: 'ok',
+          inTok: 100,
+          cacheRead: 0,
+          cacheWrite: 0,
+          outTok: 10,
+          costUsd: 0.01,
+        }));
+        return {
+          status: 200,
+          body: JSON.stringify({
+            ok: true,
+            items,
+            summary: { totalCalls: 25, totalCostUsd: 0.25, inTok: 2500, cacheRead: 0, cacheWrite: 0, outTok: 250, thinkTok: 0, forkedDuplicatesFolded: 3, bySource: { desktop: 25 } },
+            facets: sharedFacets,
+            pagination: { page, pageSize: 20, totalItems: 25, totalPages: 2 },
+            poolWindowStats: sharedWindowStats,
+          }),
+        };
+      }
+      // Gemini Neon (High): 1 page (5 items) — older timestamps; upstream clamps out-of-range page 2 to page 1!
+      const items = Array.from({ length: 5 }, (_, i) => ({
+        reqId: `new-${i}`,
+        cid: 'c-new',
+        ts: nowSec - 1000 - i,
+        model: 'Gemini Neon (High)',
+        pool: 'Gemini',
+        source: 'desktop',
+        diagStatus: 'ok',
+        inTok: 100,
+        cacheRead: 0,
+        cacheWrite: 0,
+        outTok: 10,
+        costUsd: 0.01,
+      }));
+      return {
+        status: 200,
+        body: JSON.stringify({
+          ok: true,
+          items,
+          summary: { totalCalls: 5, totalCostUsd: 0.05, inTok: 500, cacheRead: 0, cacheWrite: 0, outTok: 50, thinkTok: 0, forkedDuplicatesFolded: 3, bySource: { desktop: 5 } },
+          facets: sharedFacets,
+          pagination: { page: 1, pageSize: 20, totalItems: 5, totalPages: 1 },
+          poolWindowStats: sharedWindowStats,
+        }),
+      };
+    },
+  };
+
+  const agyOverview = {
+    available: true,
+    pools: {
+      gemini: {
+        windows: {
+          '7d': { available: true, remPct: 60, resetAt: new Date(NOW + 3 * 86400 * 1000).toISOString() },
+        },
+      },
+    },
+  };
+
+  // Request page 2 (items 21..30) -> must fetch page 2 ONLY for Gemini 4 Neon (High), NOT exhausted Gemini Neon (High)
+  const page2 = await queryHubDiagnostics({
+    scope: 'all',
+    rangePreset: 'all',
+    model: 'Gemini Neon (High)',
+    page: 2,
+    pageSize: 15,
+    codexDir,
+    openCodeDbPath,
+    embedManager,
+    agyOverview,
+    nowMs: NOW,
+  });
+  assert.equal(page2.summary.forkedDuplicatesFolded, 3, 'forkedDuplicatesFolded must not double across aliases');
+  assert.equal(page2.facets.projects.find((p) => p.key === 'p1')?.count, 50, 'project facets must not double');
+  const agyCard = page2.quotaCards.find((c) => c.poolKey === 'Gemini');
+  assert.equal(agyCard?.weekCalls, 42, 'poolWindowStats must not double');
+  assert.equal(agyCard?.weekCostUsd, 12.5, 'poolWindowStats cost must not double');
+  assert.equal(pageRequests.some((r) => r.model === 'Gemini 4 Neon (High)' && r.page === 2), true);
+  assert.equal(pageRequests.some((r) => r.model === 'Gemini Neon (High)' && r.page === 2), false, 'must not request page 2 of 1-page alias');
+  // Page 2 (items 16..30, 0-based 15..29) should start at old-15 (newer) and end at new-4 (older)
+  assert.equal(page2.items[0].reqId, 'old-15');
+  assert.equal(page2.items.at(-1).reqId, 'new-4');
+
+  // Filtering by a non-AGY model skips AGY rows but preserves poolWindowStats on AGY quota card!
+  const localOnly = await queryHubDiagnostics({
+    scope: 'all',
+    rangePreset: 'all',
+    model: 'GPT-6.3 Astra',
+    codexDir,
+    openCodeDbPath,
+    embedManager: {
+      getStatus: embedManager.getStatus,
+      proxyApi: embedManager.proxyApi,
+    },
+    agyOverview,
+    nowMs: NOW,
+  });
+  const agyCardOnSkip = localOnly.quotaCards.find((c) => c.poolKey === 'Gemini');
+  assert.equal(agyCardOnSkip?.weekCalls, 42, '0-alias skip must still preserve AGY poolWindowStats');
+
+  // Partial alias failure must fail closed and mark agy degraded
+  failSecondAlias = true;
+  const degradedRes = await queryHubDiagnostics({
+    scope: 'all',
+    rangePreset: 'all',
+    model: 'Gemini Neon (High)',
+    codexDir,
+    openCodeDbPath,
+    embedManager,
+    agyOverview,
+    nowMs: NOW,
+  });
+  assert.equal(degradedRes.degradedSources.includes('agy'), true);
 });

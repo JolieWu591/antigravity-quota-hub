@@ -13,6 +13,7 @@ import {
   compareModelsNewestFirst,
   createPricingRegistry,
   estimateCallCost,
+  formatModelDisplayName,
   getDefaultPricingRegistry,
   isDeepSeekOffPeak,
   normalizePricingModelId,
@@ -1820,4 +1821,300 @@ test('liveDisplayNames prunes stale entries on subsequent successful sync and ho
     'Gemini 4 Neon',
     'explicit override displayName equal to humanizeModelId must not be overwritten by liveDisplayNames',
   );
+});
+
+/* ------------------------------------------------------------------ */
+/* Dynamic bidirectional model lookup + formatModelDisplayName         */
+/* ------------------------------------------------------------------ */
+
+test('dynamic lookup rank 1: new models.dev IDs win immediately over legacy static aliases', async (t) => {
+  const dataDir = makeTempDir(t);
+  const fetchFn = async (url) => {
+    if (String(url) === MODELS_DEV_API_URL) {
+      return jsonResponse({
+        google: {
+          models: {
+            'gemini-neon': {
+              name: 'Gemini Neon',
+              release_date: '2027-01-05',
+              cost: { input: 7, output: 35, cache_read: 0.7 },
+            },
+            'gemini-5-neon': {
+              name: 'Gemini 5 Neon',
+              release_date: '2027-02-05',
+              cost: { input: 9, output: 45, cache_read: 0.9 },
+            },
+          },
+        },
+        xai: {
+          models: {
+            'grok-next': {
+              name: 'Grok Next',
+              release_date: '2027-01-15',
+              cost: { input: 5, output: 25 },
+            },
+          },
+        },
+      });
+    }
+    return jsonResponse({}, 404);
+  };
+  const registry = createPricingRegistry({
+    dataDir,
+    codexDir: null,
+    liveSubExec: null,
+    nowFn: () => NOW,
+    fetchFn,
+    disableAutoSync: true,
+  });
+  await registry.refresh({ force: true, nowMs: NOW });
+
+  const compacted = __internals.compactModelsDev({
+    google: {
+      models: {
+        'gemini-neon': { name: 'Gemini Neon', cost: { input: 7, output: 35 } },
+      },
+    },
+  });
+  assert.ok(compacted['gemini-neon'], 'new models.dev key must be stored as-is, never rewritten by legacy aliases');
+
+  const rawNewId = registry.resolveModelPricing('gemini-neon', { timestampMs: NOW });
+  assert.equal(rawNewId.source, 'models.dev');
+  assert.equal(rawNewId.canonicalId, 'gemini-neon');
+  assert.equal(rawNewId.id, 'gemini-neon');
+  assert.equal(rawNewId.in, 7);
+  assert.equal(rawNewId.out, 35);
+
+  const friendlyNewLabel = registry.resolveModelPricing('Gemini Neon (High)', { timestampMs: NOW });
+  assert.equal(friendlyNewLabel.source, 'models.dev');
+  assert.equal(friendlyNewLabel.canonicalId, 'gemini-neon', 'friendly label must not be locked to legacy gemini-4-neon');
+  assert.equal(friendlyNewLabel.in, 7);
+  assert.equal(friendlyNewLabel.out, 35);
+
+  const prefixedNewId = registry.resolveModelPricing('google/gemini-5-neon', { timestampMs: NOW });
+  assert.equal(prefixedNewId.source, 'models.dev');
+  assert.equal(prefixedNewId.canonicalId, 'gemini-5-neon');
+  assert.equal(prefixedNewId.in, 9);
+  assert.equal(prefixedNewId.out, 45);
+
+  const otherVendor = registry.resolveModelPricing('xai/grok-next', { timestampMs: NOW });
+  assert.equal(otherVendor.source, 'models.dev');
+  assert.equal(otherVendor.canonicalId, 'grok-next');
+  assert.equal(otherVendor.in, 5);
+  assert.equal(otherVendor.out, 25);
+});
+
+test('dynamic lookup rank 2: models.dev renamed official display name resolves via modelsDevNameToId', async (t) => {
+  const dataDir = makeTempDir(t);
+  const fetchFn = async (url) => {
+    if (String(url) === MODELS_DEV_API_URL) {
+      return jsonResponse({
+        google: {
+          models: {
+            'gemini-4-neon': {
+              name: 'Gemini Nova',
+              release_date: '2026-12-20',
+              cost: { input: 6, output: 30, cache_read: 0.6 },
+            },
+          },
+        },
+      });
+    }
+    return jsonResponse({}, 404);
+  };
+  const registry = createPricingRegistry({
+    dataDir,
+    codexDir: null,
+    liveSubExec: null,
+    nowFn: () => NOW,
+    fetchFn,
+    disableAutoSync: true,
+  });
+  await registry.refresh({ force: true, nowMs: NOW });
+
+  const renamed = registry.resolveModelPricing('Gemini Nova (High)', { timestampMs: NOW });
+  assert.equal(renamed.source, 'models.dev');
+  assert.equal(renamed.canonicalId, 'gemini-4-neon');
+  assert.equal(renamed.in, 6);
+  assert.equal(renamed.out, 30);
+  assert.equal(renamed.displayName, 'Gemini Nova');
+});
+
+test('dynamic lookup rank 3: agy live display rename resolves via liveCliNameToId', async (t) => {
+  const dataDir = makeTempDir(t);
+  const liveSubExec = async (cmd) => {
+    if (cmd === 'agy') {
+      return {
+        stdout: [
+          'gemini-4-neon-high\tGemini Nova (High)',
+          'gemini-4-hydrogen-high\tGemini Oxygen (High)',
+        ].join('\n'),
+      };
+    }
+    return { stdout: '' };
+  };
+  const registry = createPricingRegistry({
+    dataDir,
+    codexDir: null,
+    liveSubExec,
+    nowFn: () => NOW,
+    fetchFn: null,
+    disableAutoSync: true,
+  });
+  await registry.refresh({ force: true, nowMs: NOW });
+
+  const neon = registry.resolveModelPricing('Gemini Nova (High)', { timestampMs: NOW });
+  assert.equal(neon.source, 'baseline');
+  assert.equal(neon.canonicalId, 'gemini-4-neon');
+  assert.equal(neon.in, 3);
+  assert.equal(neon.out, 15);
+  assert.equal(neon.displayName, 'Gemini Nova');
+
+  const hydrogen = registry.resolveModelPricing('gemini oxygen (medium)', { timestampMs: NOW });
+  assert.equal(hydrogen.canonicalId, 'gemini-4-hydrogen');
+  assert.equal(hydrogen.in, 1.5);
+  assert.equal(hydrogen.out, 7.5);
+  assert.equal(hydrogen.displayName, 'Gemini Oxygen');
+});
+
+test('formatModelDisplayName handles legacy labels, bare IDs, free suffixes, Orchestrator and unknown models', () => {
+  assert.equal(formatModelDisplayName(''), '');
+  assert.equal(formatModelDisplayName(null), '');
+  assert.equal(formatModelDisplayName('   '), '');
+  assert.equal(formatModelDisplayName('Gemini 4 Neon (High)'), 'Gemini Neon (High)');
+  assert.equal(formatModelDisplayName('Gemini 4 Hydrogen (High)'), 'Gemini Hydrogen (High)');
+  assert.equal(formatModelDisplayName('gpt-6.3-astra'), 'GPT-6.3 Astra');
+  assert.equal(formatModelDisplayName('deepseek-v4.1-flash'), 'DeepSeek V4.1 Flash');
+  assert.equal(formatModelDisplayName('deepseek-v4.1-flash-free'), 'DeepSeek V4.1 Flash (Free)');
+  assert.equal(formatModelDisplayName('opencode/deepseek-v4.1-flash:free'), 'DeepSeek V4.1 Flash (Free)');
+  assert.equal(formatModelDisplayName('Orchestrator (Neon · High)'), 'Orchestrator (Neon · High)');
+  assert.equal(formatModelDisplayName('Orchestrator (Carbon)'), 'Orchestrator (Carbon)');
+  assert.equal(formatModelDisplayName('gemini-3-pro'), 'gemini-3-pro');
+  assert.equal(formatModelDisplayName('custom-unknown-model'), 'custom-unknown-model');
+});
+
+test('formatModelDisplayName follows live CLI and models.dev official renames in real time', async (t) => {
+  const liveDir = makeTempDir(t);
+  const liveRegistry = createPricingRegistry({
+    dataDir: liveDir,
+    codexDir: null,
+    liveSubExec: async (cmd) =>
+      cmd === 'agy' ? { stdout: 'gemini-4-neon-high\tGemini Nova (High)\n' } : { stdout: '' },
+    nowFn: () => NOW,
+    fetchFn: null,
+    disableAutoSync: true,
+  });
+  await liveRegistry.refresh({ force: true, nowMs: NOW });
+  assert.equal(liveRegistry.formatModelDisplayName('gemini-4-neon'), 'Gemini Nova');
+  assert.equal(liveRegistry.formatModelDisplayName('Gemini 4 Neon (High)'), 'Gemini Nova (High)');
+
+  const modelsDir = makeTempDir(t);
+  const modelsRegistry = createPricingRegistry({
+    dataDir: modelsDir,
+    codexDir: null,
+    liveSubExec: null,
+    nowFn: () => NOW,
+    fetchFn: async (url) => {
+      if (String(url) === MODELS_DEV_API_URL) {
+        return jsonResponse({
+          google: {
+            models: {
+              'gemini-4-neon': {
+                name: 'Gemini Nova API',
+                release_date: '2026-12-20',
+                cost: { input: 6, output: 30 },
+              },
+              'gemini-5-neon': {
+                name: 'Gemini Future',
+                release_date: '2027-01-20',
+                cost: { input: 9, output: 45 },
+              },
+            },
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    },
+    disableAutoSync: true,
+  });
+  await modelsRegistry.refresh({ force: true, nowMs: NOW });
+  assert.equal(modelsRegistry.formatModelDisplayName('gemini-4-neon'), 'Gemini Nova API');
+  assert.equal(modelsRegistry.formatModelDisplayName('Gemini 4 Neon (High)'), 'Gemini Nova API (High)');
+  assert.equal(modelsRegistry.formatModelDisplayName('gemini-5-neon (XHigh)'), 'Gemini Future (XHigh)');
+});
+
+
+test('Codex review regressions: verbatim dotted models.dev keys, no prefix-fallback collapse, unpriced CLI names, and unified snapshot canonicalId', async (t) => {
+  const dir = makeTempDir(t);
+  const registry = createPricingRegistry({
+    dataDir: dir,
+    fetchImpl: async (url) => {
+      if (String(url).includes('models.dev')) {
+        return jsonResponse({
+          anthropic: {
+            models: {
+              'claude-opus-5.5': {
+                id: 'claude-opus-5.5',
+                name: 'Claude Opus 5.5 Dot',
+                release_date: '2026-12-19',
+                cost: { input: 6, output: 24, cache_read: 0.6 },
+              },
+              'claude-opus-5-5': {
+                id: 'claude-opus-5-5',
+                name: 'Claude Opus 5.5 Dash',
+                release_date: '2026-12-18',
+                cost: { input: 4, output: 20, cache_read: 0.2 },
+              },
+            },
+          },
+          google: {
+            models: {
+              'gemini-neon': {
+                id: 'gemini-neon',
+                name: 'Gemini Neon',
+                release_date: '2026-12-20',
+                cost: { input: 2.5, output: 15, cache_read: 0.25 },
+              },
+            },
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    },
+    execImpl: (cmd) => {
+      if (cmd === 'agy') return 'brand-new-unpriced-high\tGemini Unpriced Nova (High)\n';
+      if (cmd === 'opencode') return 'opencode-go/opc-unpriced\tOpenCode Unpriced Nova\n';
+      return '';
+    },
+    disableAutoSync: true,
+  });
+
+  await registry.refresh({ force: true, nowMs: NOW });
+
+  // Finding #10: dotted & hyphenated Claude IDs coexist verbatim in models.dev
+  const dot = registry.resolveModelPricing('claude-opus-5.5', { timestampMs: NOW });
+  const dash = registry.resolveModelPricing('claude-opus-5-5', { timestampMs: NOW });
+  assert.equal(dot.canonicalId, 'claude-opus-5.5');
+  assert.equal(dot.in, 6);
+  assert.equal(dash.canonicalId, 'claude-opus-5-5');
+  assert.equal(dash.in, 4);
+
+  // Finding #11: unknown prefix-fallback models never collapse to family labels; known baseline free appends (Free)
+  assert.equal(registry.formatModelDisplayName('gpt-5-mini'), 'gpt-5-mini');
+  assert.equal(registry.formatModelDisplayName('o3-mini'), 'o3-mini');
+  assert.equal(registry.formatModelDisplayName('claude-haiku-5-5-free'), 'Claude Haiku 5.5 (Free)');
+
+  // Finding #9: unpriced AGY & OpenCode CLI models still resolve official display names
+  assert.equal(registry.formatModelDisplayName('brand-new-unpriced (High)'), 'Gemini Unpriced Nova (High)');
+  assert.equal(registry.formatModelDisplayName('opc-unpriced'), 'OpenCode Unpriced Nova');
+
+  // Finding #8: getCatalogSnapshot uses the same live canonicalId as resolveModelPricing
+  const snap = registry.getCatalogSnapshot({
+    activeModels: [{ id: 'Gemini Neon (High)', platform: 'AGY' }],
+    nowMs: NOW,
+  });
+  const activeNeon = snap.activeModels.find((m) => m.displayName === 'Gemini Neon');
+  assert.ok(activeNeon);
+  assert.equal(activeNeon.canonicalId, 'gemini-neon');
+  assert.equal(activeNeon.in, 2.5);
 });
