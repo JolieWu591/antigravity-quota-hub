@@ -691,11 +691,107 @@ export function compareModelsNewestFirst(a, b) {
 /* Canonical model normalization                                       */
 /* ------------------------------------------------------------------ */
 
-const MODEL_LABEL_TIER_PAREN_RE =
-  /\s*\((?:none|minimal|low|medium|high|xhigh|max|standard|free)\)\s*$/i;
-const MODEL_TRAILING_TIER_PAREN_CAPTURE_RE =
-  /\s*(\((?:none|minimal|low|medium|high|xhigh|max|standard|free)\))\s*$/i;
+const MODEL_TIER_EFFORT_IDENT = '[a-z][a-z0-9_-]{0,19}';
+const MODEL_TIER_PAREN_TOKEN = `(?:free\\s*\\u00b7\\s*${MODEL_TIER_EFFORT_IDENT}|${MODEL_TIER_EFFORT_IDENT})`;
+const MODEL_LABEL_TIER_PAREN_RE = new RegExp(
+  `\\s*\\(\\s*${MODEL_TIER_PAREN_TOKEN}\\s*\\)\\s*$`,
+  'i',
+);
+const MODEL_TRAILING_TIER_PAREN_CAPTURE_RE = new RegExp(
+  `\\s*(\\(\\s*${MODEL_TIER_PAREN_TOKEN}\\s*\\))\\s*$`,
+  'i',
+);
 const MODEL_FREE_SUFFIX_RE = /(?:^|[\s/])[^\s()]*(?:-free|:free)(?:\s*\([^)]*\))?$/i;
+
+const REASONING_EFFORT_ALIASES = Object.freeze({
+  xhigh: 'XHigh',
+  'x-high': 'XHigh',
+  x_high: 'XHigh',
+  extra_high: 'XHigh',
+  'extra-high': 'XHigh',
+  high: 'High',
+  medium: 'Medium',
+  med: 'Medium',
+  low: 'Low',
+  minimal: 'Minimal',
+  min: 'Minimal',
+  max: 'Max',
+  thinking: 'Thinking',
+  think: 'Thinking',
+});
+const REASONING_EFFORT_EMPTY_VALUES = new Set(['default', 'standard', 'none', 'off']);
+const REASONING_EFFORT_IDENTIFIER_RE = /^[a-z][a-z0-9_-]{0,19}$/i;
+
+/**
+ * Normalize a raw reasoning-effort value into its display suffix label.
+ * Missing/empty/default/none/off/standard values deliberately return '' so
+ * historical records never get a fabricated effort tier.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function normalizeReasoningEffort(raw) {
+  if (typeof raw !== 'string') return '';
+  const key = raw.trim().toLowerCase();
+  if (!key) return '';
+  if (REASONING_EFFORT_EMPTY_VALUES.has(key)) return '';
+  if (Object.prototype.hasOwnProperty.call(REASONING_EFFORT_ALIASES, key)) {
+    return REASONING_EFFORT_ALIASES[key];
+  }
+  if (!REASONING_EFFORT_IDENTIFIER_RE.test(key)) return '';
+  return key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+function parseModelTierParenInner(inner) {
+  const raw = String(inner ?? '').trim();
+  if (!raw) return { free: false, effort: '' };
+  const combined = raw.match(/^free\s*·\s*(.+)$/i);
+  if (combined) return { free: true, effort: combined[1].trim() };
+  if (/^free$/i.test(raw)) return { free: true, effort: '' };
+  return { free: false, effort: raw };
+}
+
+function collapseTrailingTierParens(rawText) {
+  let base = String(rawText ?? '').trim();
+  let free = false;
+  let effort = '';
+  for (;;) {
+    const match = base.match(MODEL_TRAILING_TIER_PAREN_CAPTURE_RE);
+    if (!match) break;
+    const parsed = parseModelTierParenInner(match[1].slice(1, -1));
+    if (parsed.free) free = true;
+    if (parsed.effort && !effort) effort = parsed.effort;
+    base = base.slice(0, base.length - match[0].length).trimEnd();
+  }
+  if (free && effort) return `${base} (Free · ${effort})`;
+  if (free) return `${base} (Free)`;
+  if (effort) return `${base} (${effort})`;
+  return base;
+}
+
+/**
+ * Append a canonical `(Effort)` suffix to a raw model id/label unless the
+ * normalized effort is empty or the label already carries an effort suffix.
+ * A trailing `(Free)` marker is merged into `(Free · Effort)` instead of
+ * creating a second parenthetical group.
+ *
+ * @param {unknown} rawModel
+ * @param {unknown} rawEffort
+ * @returns {string}
+ */
+export function appendEffortToModel(rawModel, rawEffort) {
+  const base = String(rawModel ?? '').trim();
+  const eff = normalizeReasoningEffort(rawEffort);
+  if (!eff) return base;
+  const freeOnlyRe = /\(\s*free\s*\)\s*$/i;
+  if (freeOnlyRe.test(base)) {
+    return base.replace(freeOnlyRe, `(Free · ${eff})`);
+  }
+  if (MODEL_TRAILING_TIER_PAREN_CAPTURE_RE.test(base)) {
+    return base;
+  }
+  return `${base} (${eff})`;
+}
 
 function stripProviderPrefixesLower(text) {
   let out = String(text ?? '').trim().toLowerCase();
@@ -842,6 +938,26 @@ export function normalizePricingModelId(raw) {
     }
   }
 
+  // Orchestrator aliases carry flavor qualifiers in parens (Carbon / Argon /
+  // Neon) that must not be mistaken for trailing effort tiers.
+  if (text.startsWith('orchestrator')) {
+    if (text.includes('neon')) return 'gemini-4-neon';
+    if (text.includes('argon')) return 'gemini-4-argon';
+    if (text.includes('hydrogen')) return 'gemini-4-hydrogen';
+    if (text.includes('carbon')) return 'gemini-4-carbon';
+  }
+
+  // Strip trailing parenthetical effort/tier qualifiers (possibly repeated)
+  // before friendly-alias or whitespace normalization. Check friendly aliases
+  // after each strip so labels like "Orchestrator (Carbon)" stay intact.
+  for (;;) {
+    if (FRIENDLY_MODEL_ALIASES[text]) return FRIENDLY_MODEL_ALIASES[text];
+    const match = text.match(MODEL_TRAILING_TIER_PAREN_CAPTURE_RE);
+    if (!match) break;
+    text = text.slice(0, text.length - match[0].length).trimEnd();
+  }
+  if (!text) return '';
+
   // Strip free wrapper suffixes.
   changed = true;
   while (changed) {
@@ -884,6 +1000,8 @@ export function normalizePricingModelId(raw) {
     text = text.replace(/\./g, '-');
   }
 
+  // For non-whitespace IDs (e.g. gpt-6.3-astra, deepseek-v4.1-flash-fast)
+  // keep version dots verbatim so model lookup hits the exact catalog key.
   return text;
 }
 
@@ -1727,7 +1845,10 @@ function normalizeHolidayDays(days) {
 /* ------------------------------------------------------------------ */
 
 const EFFORT_SUFFIX_RE = /-(?:none|minimal|low|medium|high|xhigh|max)$/i;
-const EFFORT_PAREN_SUFFIX_RE = /\s*\((?:none|minimal|low|medium|high|xhigh|max)\)\s*$/i;
+const EFFORT_PAREN_SUFFIX_RE = new RegExp(
+  `\\s*\\(\\s*${MODEL_TIER_PAREN_TOKEN}\\s*\\)\\s*$`,
+  'i',
+);
 const AGY_NON_MODEL_LINE_RE =
   /^(?:fetching|error|warn|warning|fatal|failed|usage|help|note|hint|info|available|models?|id|loading|timeout)\b/i;
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -2551,17 +2672,18 @@ export function createPricingRegistry(options = {}) {
       return rawText;
     }
 
-    const tierMatch = rawText.match(MODEL_TRAILING_TIER_PAREN_CAPTURE_RE);
-    const tierSuffix = tierMatch ? ` ${tierMatch[1]}` : '';
+    const normalizedText = collapseTrailingTierParens(rawText);
+    const tierMatch = normalizedText.match(MODEL_TRAILING_TIER_PAREN_CAPTURE_RE);
+    const tierSuffix = tierMatch ? ` (${tierMatch[1].slice(1, -1).trim()})` : '';
     const withoutTier = tierMatch
-      ? rawText.slice(0, rawText.length - tierMatch[0].length).trimEnd()
-      : rawText;
+      ? normalizedText.slice(0, normalizedText.length - tierMatch[0].length).trimEnd()
+      : normalizedText;
     const hasFreeSuffix =
-      MODEL_FREE_SUFFIX_RE.test(rawText) || MODEL_FREE_SUFFIX_RE.test(withoutTier);
+      MODEL_FREE_SUFFIX_RE.test(normalizedText) || MODEL_FREE_SUFFIX_RE.test(withoutTier);
 
     const basicId = normalizeBasicModelId(withoutTier);
-    const cleanLabel = normalizeModelLabelKey(rawText);
-    const { canonicalId, entry } = resolveEntryForInput(rawText);
+    const cleanLabel = normalizeModelLabelKey(normalizedText);
+    const { canonicalId, entry } = resolveEntryForInput(normalizedText);
 
     // Check unpriced live CLI models first when pricing fell back to fallback/prefix.
     let directLiveName = '';
@@ -2586,7 +2708,10 @@ export function createPricingRegistry(options = {}) {
         entry.source === 'models.dev' ||
         entry.source === 'override' ||
         (entry.source === 'baseline' &&
-          BASELINE_EXPLICIT_DISPLAY_NAME_IDS.has(canonicalId));
+          (BASELINE_EXPLICIT_DISPLAY_NAME_IDS.has(canonicalId) ||
+            BASELINE_EXPLICIT_DISPLAY_NAME_IDS.has(
+              String(canonicalId || '').replace(/(?:-ultra-fast|-fast)$/i, ''),
+            )));
       if (hasOfficialName) {
         baseName = String(
           entry.hasCustomDisplayName ? entry.displayName : liveName || entry.displayName || '',
@@ -2596,17 +2721,46 @@ export function createPricingRegistry(options = {}) {
       baseName = directLiveName;
     }
 
-    if (!baseName) return rawText;
+    if (!baseName) return normalizedText;
 
     let out = baseName;
-    const hasFreeAlready = /free/i.test(baseName) || /free/i.test(tierSuffix);
-    if (hasFreeSuffix && !hasFreeAlready) {
-      out += ' (Free)';
+    const tierRaw = tierMatch ? tierMatch[1].slice(1, -1).trim() : '';
+    const tierParsed = parseModelTierParenInner(tierRaw);
+    const tierIsFreeOnly = tierParsed.free && !tierParsed.effort;
+    const tierCombinedMatch = tierRaw.match(/^free\s*·\s*(.+)$/i);
+    const tierEffort = tierParsed.effort;
+    const tierParen = tierRaw
+      ? tierParsed.free
+        ? tierEffort
+          ? `(Free · ${tierEffort})`
+          : '(Free)'
+        : `(${tierEffort})`
+      : '';
+    const hasEffortTier = Boolean(tierEffort);
+    const hasFreeAlready = /free/i.test(baseName) || /free/i.test(tierRaw);
+    const baseEndsWithFreeParen = /\(\s*free\s*\)\s*$/i.test(out);
+    let tierEmitted = false;
+    if (hasFreeSuffix && !hasFreeAlready && !tierCombinedMatch) {
+      if (hasEffortTier) {
+        out += ` (Free · ${tierEffort})`;
+        tierEmitted = true;
+      } else {
+        out += ' (Free)';
+      }
     }
-    if (tierSuffix) {
-      const duplicateFree =
-        /\(\s*free\s*\)\s*$/i.test(out) && /^\(\s*free\s*\)$/i.test(tierSuffix.trim());
-      if (!duplicateFree) out += tierSuffix;
+    if (tierParen) {
+      if (tierEmitted) {
+        // Free + effort suffix was already merged into one canonical paren.
+      } else if (tierCombinedMatch) {
+        const cleaned = out.replace(/\s*\(\s*free\s*\)\s*$/i, '');
+        if (!/free/i.test(cleaned)) out = `${cleaned} ${tierParen}`;
+      } else if (tierIsFreeOnly) {
+        if (!baseEndsWithFreeParen) out += ` ${tierParen}`;
+      } else if (baseEndsWithFreeParen) {
+        out = out.replace(/\s*\(\s*free\s*\)\s*$/i, ` (Free · ${tierEffort})`);
+      } else {
+        out += ` ${tierParen}`;
+      }
     }
     return out;
   }

@@ -19,6 +19,7 @@ import {
   PROVIDER_DISPLAY_NAMES,
   PROVIDER_LOGO_URL,
   __internals,
+  appendEffortToModel,
   compareModelsNewestFirst,
   createPricingRegistry,
   estimateCallCost,
@@ -27,6 +28,7 @@ import {
   isDeepSeekOffPeak,
   isMulticolorBrandSvg,
   normalizePricingModelId,
+  normalizeReasoningEffort,
   parseAgyModelsDetailed,
   parseAgyModelsOutput,
   parseOpenCodeModelsOutput,
@@ -2864,4 +2866,143 @@ test('Codex review regressions: DeepSeek missing cache_read inherits baseline, v
   );
   const reg2 = createPricingRegistry({ dataDir: dir2, nowFn: () => NOW, fetchFn: null, disableAutoSync: true });
   assert.equal(reg2.getBrandLogos().syncedAt, null, 'incomplete platform logo cache must not lock 24h TTL');
+});
+
+/* ------------------------------------------------------------------ */
+/* Reasoning effort normalization & pricing compatibility              */
+/* ------------------------------------------------------------------ */
+
+test('normalizeReasoningEffort canonicalizes aliases and never fabricates effort for empty/default/none', () => {
+  assert.equal(normalizeReasoningEffort('high'), 'High');
+  assert.equal(normalizeReasoningEffort('  HIGH  '), 'High');
+  assert.equal(normalizeReasoningEffort('xhigh'), 'XHigh');
+  assert.equal(normalizeReasoningEffort('x-high'), 'XHigh');
+  assert.equal(normalizeReasoningEffort('x_high'), 'XHigh');
+  assert.equal(normalizeReasoningEffort('extra_high'), 'XHigh');
+  assert.equal(normalizeReasoningEffort('extra-high'), 'XHigh');
+  assert.equal(normalizeReasoningEffort('medium'), 'Medium');
+  assert.equal(normalizeReasoningEffort('med'), 'Medium');
+  assert.equal(normalizeReasoningEffort('low'), 'Low');
+  assert.equal(normalizeReasoningEffort('minimal'), 'Minimal');
+  assert.equal(normalizeReasoningEffort('min'), 'Minimal');
+  assert.equal(normalizeReasoningEffort('max'), 'Max');
+  assert.equal(normalizeReasoningEffort('thinking'), 'Thinking');
+  assert.equal(normalizeReasoningEffort('think'), 'Thinking');
+  assert.equal(normalizeReasoningEffort('ultra'), 'Ultra');
+  assert.equal(normalizeReasoningEffort('ULTRA_FAST'), 'Ultra_fast');
+  for (const blank of [undefined, null, '', '   ', 42, {}, 'default', 'DEFAULT', 'standard', 'none', 'off', 'high effort']) {
+    assert.equal(normalizeReasoningEffort(blank), '', `expected blank effort for ${JSON.stringify(blank)}`);
+  }
+});
+
+test('appendEffortToModel appends canonical effort once and is idempotent', () => {
+  assert.equal(appendEffortToModel('gpt-6.3-astra', 'high'), 'gpt-6.3-astra (High)');
+  assert.equal(appendEffortToModel('  gpt-6.3-astra  ', 'xhigh'), 'gpt-6.3-astra (XHigh)');
+  assert.equal(appendEffortToModel('deepseek-v4.1-flash', 'thinking'), 'deepseek-v4.1-flash (Thinking)');
+  assert.equal(appendEffortToModel('gpt-6.3-astra', 'default'), 'gpt-6.3-astra');
+  assert.equal(appendEffortToModel('gpt-6.3-astra', 'none'), 'gpt-6.3-astra');
+  assert.equal(appendEffortToModel('gpt-6.3-astra', ''), 'gpt-6.3-astra');
+  assert.equal(appendEffortToModel('gpt-6.3-astra (High)', 'high'), 'gpt-6.3-astra (High)');
+  assert.equal(appendEffortToModel('gpt-6.3-astra (High)', 'xhigh'), 'gpt-6.3-astra (High)');
+  assert.equal(appendEffortToModel('gpt-6.3-astra (Thinking)', 'high'), 'gpt-6.3-astra (Thinking)');
+  assert.equal(appendEffortToModel('gpt-6.3-astra (Free · High)', 'xhigh'), 'gpt-6.3-astra (Free · High)');
+  assert.equal(appendEffortToModel('deepseek-v4.1-flash-free (Free · High)', 'high'), 'deepseek-v4.1-flash-free (Free · High)');
+  assert.equal(appendEffortToModel('deepseek-v4.1-flash-free (High)', 'xhigh'), 'deepseek-v4.1-flash-free (High)');
+  assert.equal(appendEffortToModel('DeepSeek V4.1 Flash (Free)', 'high'), 'DeepSeek V4.1 Flash (Free · High)');
+  assert.equal(appendEffortToModel('DeepSeek V4.1 Flash (Free)', 'default'), 'DeepSeek V4.1 Flash (Free)');
+});
+
+test('formatModelDisplayName merges free and effort suffixes and formats reasoning models cleanly', () => {
+  assert.equal(formatModelDisplayName('deepseek-v4.1-flash-free (High)'), 'DeepSeek V4.1 Flash (Free · High)');
+  assert.equal(formatModelDisplayName('deepseek-v4.1-flash-free'), 'DeepSeek V4.1 Flash (Free)');
+  assert.equal(formatModelDisplayName('deepseek-v4.1-flash (High)'), 'DeepSeek V4.1 Flash (High)');
+  assert.equal(formatModelDisplayName('deepseek-v4.1-flash (Thinking)'), 'DeepSeek V4.1 Flash (Thinking)');
+  assert.equal(formatModelDisplayName('DeepSeek V4.1 Flash (Free · High)'), 'DeepSeek V4.1 Flash (Free · High)');
+  assert.equal(formatModelDisplayName('DeepSeek V4.1 Flash (Thinking)'), 'DeepSeek V4.1 Flash (Thinking)');
+  assert.equal(formatModelDisplayName('gpt-6.3-astra (High)'), 'GPT-6.3 Astra (High)');
+  assert.equal(formatModelDisplayName('GPT-6.3-Astra (XHigh)'), 'GPT-6.3 Astra (XHigh)');
+  // Custom effort tiers and dirty double-parenthetical historical labels.
+  assert.equal(formatModelDisplayName('gpt-6.3-astra (Ultra)'), 'GPT-6.3 Astra (Ultra)');
+  assert.equal(formatModelDisplayName('GPT-6.3 Astra (Ultra)'), 'GPT-6.3 Astra (Ultra)');
+  assert.equal(formatModelDisplayName('deepseek-v4.1-flash-fast (High)'), 'DeepSeek V4.1 Flash (High)');
+  assert.equal(formatModelDisplayName('DeepSeek V4.1 Flash (Free) (High)'), 'DeepSeek V4.1 Flash (Free · High)');
+  assert.equal(formatModelDisplayName('deepseek-v4.1-flash (Free) (High)'), 'DeepSeek V4.1 Flash (Free · High)');
+});
+
+test('resolveModelPricing and estimateCallCost match official rates for reasoning-effort model labels', () => {
+  for (const model of [
+    'gpt-6.3-astra (High)',
+    'GPT-6.3-Astra (High)',
+    'GPT-6.3-Astra (XHigh)',
+    'gpt-6.3-astra (Ultra)',
+    'GPT-6.3 Astra (High)',
+    'GPT-6.3 Astra (Ultra)',
+  ]) {
+    const resolved = resolveModelPricing(model, { timestampMs: NOW });
+    assert.equal(resolved.canonicalId, 'gpt-6.3-astra', `${model} canonicalId`);
+    assert.equal(resolved.in, 8, `${model} in`);
+    assert.equal(resolved.out, 40, `${model} out`);
+    assert.notEqual(resolved.source, 'fallback', `${model} source`);
+    const cost = estimateCallCost({
+      model,
+      inTok: 1000,
+      outTok: 1000,
+      timestampMs: NOW,
+    });
+    assert.equal(cost.costUsd, 0.048, `${model} cost`);
+  }
+  for (const model of [
+    'deepseek-v4.1-flash (High)',
+    'DeepSeek V4.1 Flash (High)',
+    'DeepSeek V4.1 Flash (Free · High)',
+    'DeepSeek V4.1 Flash (Thinking)',
+    'deepseek-v4.1-flash-free (High)',
+    'deepseek-v4.1-flash (Thinking)',
+  ]) {
+    const resolved = resolveModelPricing(model, { timestampMs: NOW });
+    assert.equal(resolved.canonicalId, 'deepseek-v4.1-flash', `${model} canonicalId`);
+    assert.ok(resolved.in > 0, `${model} in should be non-zero`);
+    assert.ok(resolved.out > 0, `${model} out should be non-zero`);
+    assert.notEqual(resolved.source, 'fallback', `${model} source`);
+    const cost = estimateCallCost({
+      model,
+      inTok: 1000,
+      outTok: 1000,
+      timestampMs: NOW,
+    });
+    assert.ok(cost.costUsd > 0, `${model} cost should be > 0`);
+  }
+  // Dotted -fast variant must keep its dot, hit official DeepSeek rates and
+  // preserve off-peak/peak time-of-day discounts.
+  assert.equal(normalizePricingModelId('gpt-6.3-astra (Ultra)'), 'gpt-6.3-astra');
+  assert.equal(normalizePricingModelId('deepseek-v4.1-flash-fast (High)'), 'deepseek-v4.1-flash-fast');
+  for (const model of ['deepseek-v4.1-flash-fast (High)', 'deepseek-v4.1-flash-fast (Ultra)']) {
+    const offPeak = resolveModelPricing(model, { timestampMs: NOW });
+    assert.notEqual(offPeak.source, 'fallback', `${model} off-peak source`);
+    assert.equal(offPeak.in, 0.15, `${model} off-peak in`);
+    assert.equal(offPeak.out, 0.6, `${model} off-peak out`);
+    assert.equal(offPeak.offPeak, true, `${model} off-peak flag`);
+    const offPeakCost = estimateCallCost({
+      model,
+      inTok: 1000,
+      outTok: 1000,
+      timestampMs: NOW,
+    });
+    assert.equal(offPeakCost.offPeak, true, `${model} cost off-peak flag`);
+    assert.ok(Math.abs(offPeakCost.costUsd - 0.00075) < 1e-12, `${model} off-peak cost`);
+
+    const peakTs = Date.parse('2026-12-15T02:00:00.000Z');
+    const peak = resolveModelPricing(model, { timestampMs: peakTs });
+    assert.equal(peak.in, 0.3, `${model} peak in`);
+    assert.equal(peak.out, 1.2, `${model} peak out`);
+    assert.equal(peak.offPeak, false, `${model} peak flag`);
+    const peakCost = estimateCallCost({
+      model,
+      inTok: 1000,
+      outTok: 1000,
+      timestampMs: peakTs,
+    });
+    assert.equal(peakCost.offPeak, false, `${model} cost peak flag`);
+    assert.ok(Math.abs(peakCost.costUsd - 0.0015) < 1e-12, `${model} peak cost`);
+  }
 });

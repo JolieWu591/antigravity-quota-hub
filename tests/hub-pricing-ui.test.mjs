@@ -26,19 +26,26 @@ function readUi() {
 test('Task Package D UI assets: 3-tab pricing drawer, read-only DeepSeek pills, relocated active filters and no ignored-records UI', () => {
   const { html, css, js } = readUi();
 
-  // Entry buttons for pricing drawer + DeepSeek pills
+  // Entry buttons for pricing drawer + DeepSeek pill (single diag entry; Token tab carries no duplicate billing controls)
   for (const marker of [
     'id="qh-diag-curr-sw"',
     'id="qh-diag-fx-pill"',
     'id="qh-diag-ds-pill"',
     'id="qh-diag-pricing-btn"',
+    'id="qh-ta-quota-toggle"',
+    'id="qh-ta-quota-section"',
+    'id="qh-ta-refresh"',
+    '模型单价',
+  ]) {
+    assert.ok(html.includes(marker), `index.html must include ${marker}`);
+  }
+  for (const removed of [
     'id="qh-ta-curr-sw"',
     'id="qh-ta-fx-pill"',
     'id="qh-ta-ds-pill"',
     'id="qh-ta-pricing-btn"',
-    '模型单价',
   ]) {
-    assert.ok(html.includes(marker), `index.html must include ${marker}`);
+    assert.equal(html.includes(removed), false, `index.html must remove duplicate Token control ${removed}`);
   }
 
   // Pricing drawer: symmetrical 3 tabs + cards/breadcrumb/table containers
@@ -187,6 +194,9 @@ test('Task Package D UI assets: 3-tab pricing drawer, read-only DeepSeek pills, 
     false,
     'DeepSeek pills must not be registered as pricing drawer entry points',
   );
+  for (const dead of ['qh-ta-ds-pill', 'qh-ta-curr-sw', 'qh-ta-fx-pill', 'qh-ta-pricing-btn', 'data-ta-cur']) {
+    assert.equal(js.includes(dead), false, `hub.js must not retain dead Token control reference ${dead}`);
+  }
   assert.equal(js.includes('OPC · Zen 等效参考'), false, 'OPC Zen card must use 官方 API 等效价值 label');
   assert.equal(js.includes('免费层'), false, 'hub.js must avoid 免费层 per GLOSSARY.md');
   assert.equal(
@@ -379,8 +389,6 @@ function makeFakeHubEnv({
   const currencyButtons = [
     makeEl('', { diagCur: 'USD' }),
     makeEl('', { diagCur: 'CNY' }),
-    makeEl('', { taCur: 'USD' }),
-    makeEl('', { taCur: 'CNY' }),
     makeEl('', { pricingCur: 'USD' }),
     makeEl('', { pricingCur: 'CNY' }),
   ];
@@ -416,7 +424,6 @@ function makeFakeHubEnv({
   function docQuerySelectorAll(sel) {
     if (sel === '.qh-panel') return panels;
     if (sel === '[data-diag-cur]') return currencyButtons.filter((b) => b.dataset.diagCur !== undefined);
-    if (sel === '[data-ta-cur]') return currencyButtons.filter((b) => b.dataset.taCur !== undefined);
     if (sel === '[data-pricing-cur]') return currencyButtons.filter((b) => b.dataset.pricingCur !== undefined);
     if (sel === '[data-pricing-tab]') return pricingTabButtons;
     if (sel === '[data-brand-logo]') return brandLogoEls;
@@ -1053,7 +1060,7 @@ test('hub.js runtime: read-only DeepSeek pill, 3-tab pricing drill-down, favorit
   assert.equal(cards.hidden, false);
   assert.equal(tbody.innerHTML, '');
 
-  // Shared currency toggle in drawer syncs Tab 2, localStorage, and CNY pricing.
+  // Shared currency toggle in drawer syncs diagnostics + drawer + localStorage (Token tab is locked to USD).
   clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'favorites' });
   const sw = env.elementsById.get('qh-pricing-curr-sw');
   const cnyBtn = env.currencyButtons.find((b) => b.dataset.pricingCur === 'CNY');
@@ -1062,24 +1069,26 @@ test('hub.js runtime: read-only DeepSeek pill, 3-tab pricing drill-down, favorit
   assert.equal(env.elementsById.get('qh-pricing-unit').textContent, '每百万 Token（CNY）');
   const favBodyCny = tbody.innerHTML;
   assert.ok(favBodyCny.includes('¥0.020'), 'CNY cache rate should render ¥0.020');
-  const taCnyBtn = env.currencyButtons.find((b) => b.dataset.taCur === 'CNY');
-  assert.equal(taCnyBtn.classList.contains('active'), true);
+  assert.equal(env.elementsById.has('qh-ta-curr-sw'), false, 'Token tab must not expose a currency switcher');
   const diagCnyBtn = env.currencyButtons.find((b) => b.dataset.diagCur === 'CNY');
   assert.equal(diagCnyBtn.classList.contains('active'), true);
 
-  // Switch to Tab 2: topbar pill + model hover tooltip use 忙时/闲时 and shared CNY.
+  // Switch to Tab 2: deduped topbar (实时配额 + refresh) and USD-locked cost/tooltips even while diagnostics is CNY.
   const tokensTabBtn = env.tabButtons.find((b) => b.dataset.tab === 'tokens');
   env.primaryTabsEl.dispatch('click', { target: tokensTabBtn });
   await new Promise((r) => setTimeout(r, 40));
-  assert.equal(env.elementsById.get('qh-ta-ds-pill').textContent, 'DeepSeek 闲时 5 折');
+  assert.equal(env.elementsById.has('qh-ta-ds-pill'), false, 'Token tab must not render a duplicate DeepSeek pill');
+  assert.ok(env.elementsById.get('qh-ta-quota-toggle'), 'Token tab keeps the 实时配额 toggle');
   const taPanel = env.elementsById.get('qh-ta-tab-panel').innerHTML;
   assert.equal(taPanel.includes('ta-rate-tag'), false, 'Tab 2 model rows must not render verbose inline rate tags');
   assert.ok(taPanel.includes('data-tip-kind="ta-model"'), 'Tab 2 model rows expose the unified cursor-tip hook');
   assert.equal(taPanel.includes('错峰'), false);
   assert.equal(taPanel.includes('高峰'), false);
-  assert.ok(env.elementsById.get('qh-ta-kpi-grid').innerHTML.includes('¥0.08'), 'Tab 2 KPI cost pill should use CNY');
+  const taKpiHtml = env.elementsById.get('qh-ta-kpi-grid').innerHTML;
+  assert.ok(taKpiHtml.includes('≈ $0.01'), 'Tab 2 KPI cost pill must stay USD ($0.01)');
+  assert.equal(taKpiHtml.includes('¥'), false, 'Tab 2 KPI cost pill must never render CNY');
 
-  // Hovering a model row shows official unit price + token breakdown in the shared cursor tooltip (CNY).
+  // Hovering a model row shows official unit price + token breakdown in the shared cursor tooltip (USD).
   const modelHover = env.context.document.createElement('div');
   modelHover.dataset.tipKind = 'ta-model';
   modelHover.dataset.filterModel = 'deepseek-v4.1-flash';
@@ -1088,19 +1097,25 @@ test('hub.js runtime: read-only DeepSeek pill, 3-tab pricing drill-down, favorit
   assert.equal(tipEl.hidden, false, 'hovering a model row shows #qh-cursor-tip');
   assert.ok(tipEl.innerHTML.includes('qh-tt-title'), 'model tooltip uses structured .qh-tt-title');
   assert.ok(
-    tipEl.innerHTML.includes('闲时 ¥1.01/¥0.020/¥4.03 · 忙时 2×'),
-    `model tooltip should contain CNY rate summary in ${tipEl.innerHTML}`,
+    tipEl.innerHTML.includes('官方 API 单价（每 1M Token · USD）'),
+    `model tooltip source label must lock USD in ${tipEl.innerHTML}`,
   );
+  assert.ok(
+    tipEl.innerHTML.includes('闲时 $0.15/$0.003/$0.60 · 忙时 2×'),
+    `model tooltip should contain USD rate summary in ${tipEl.innerHTML}`,
+  );
+  assert.equal(tipEl.innerHTML.includes('¥'), false, 'model tooltip must never render CNY');
   assert.ok(tipEl.innerHTML.includes('新输入'), 'model tooltip includes token breakdown rows');
   dispatchDocEvent(env, 'mouseout', { target: modelHover, relatedTarget: null });
   assert.equal(tipEl.hidden, true, 'mouseout hides #qh-cursor-tip');
 
-  // Hovered heatmap cell tooltip re-renders in the shared currency (CNY).
+  // Hovered heatmap cell tooltip also renders in fixed USD for Token analytics.
   const hmCell = env.context.document.createElement('i');
   hmCell.dataset.hmDate = '2026-12-15';
   dispatchDocEvent(env, 'mouseover', { target: hmCell, clientX: 220, clientY: 180 });
   assert.equal(tipEl.hidden, false, 'heatmap hover shows cursor tip');
-  assert.ok(tipEl.innerHTML.includes('2026-12-15') && tipEl.innerHTML.includes('¥'), 'day tooltip should render hovered day in CNY');
+  assert.ok(tipEl.innerHTML.includes('2026-12-15') && tipEl.innerHTML.includes('$'), 'day tooltip should render hovered day in USD');
+  assert.equal(tipEl.innerHTML.includes('¥'), false, 'day tooltip must never render CNY');
   dispatchDocEvent(env, 'mouseout', { target: hmCell, relatedTarget: null });
 
   // Refresh catalog (force=1) also reloads loaded diag/tokens views.
@@ -1384,7 +1399,7 @@ test('multi-tab favorites/currency storage sync and latest-read toggles prevent 
   }
   assert.equal(env.elementsById.get('qh-pricing-unit').textContent, '每百万 Token（CNY）');
   assert.equal(env.currencyButtons.find((b) => b.dataset.pricingCur === 'CNY').classList.contains('active'), true);
-  assert.equal(env.currencyButtons.find((b) => b.dataset.taCur === 'CNY').classList.contains('active'), true);
+  assert.equal(env.currencyButtons.find((b) => b.dataset.diagCur === 'CNY').classList.contains('active'), true);
 });
 
 test('pricing drawer preserves keyboard focus across drill-down, back, and star toggles', async () => {
@@ -1585,7 +1600,8 @@ test('CSS fixes: low-quota [data-lvl=crit] red styling, scrollbar-gutter stabili
   assert.ok(css.includes('scrollbar-gutter: stable'), 'html must reserve scrollbar gutter to stop tab-switch horizontal jitter');
   assert.ok(css.includes('.qh-ds-tip::after'), 'DeepSeek status pill must use right-aligned themed popover');
   assert.ok(html.includes('id="qh-diag-ds-pill" class="qh-ds-pill diag-badge-tip qh-ds-tip"'));
-  assert.ok(html.includes('id="qh-ta-ds-pill" class="qh-ds-pill diag-badge-tip qh-ds-tip"'));
+  assert.equal(html.includes('id="qh-ta-ds-pill"'), false, 'Token tab must not carry a duplicate DeepSeek status pill');
+  assert.ok(html.includes('id="qh-ta-quota-toggle" class="ta-quota-pill-btn"'), 'Token tab mirrors the 实时配额 pill');
   assert.ok(js.includes('M32.8377 17.282'), 'OpenAI logo must use authentic official models.dev vector SVG path');
   assert.ok(js.includes('M35.6638 9.91965'), 'DeepSeek logo must use authentic official models.dev vector SVG path');
   assert.ok(js.includes('M26.9568 9.88184'), 'Anthropic logo must use authentic official models.dev vector SVG path');
@@ -1811,7 +1827,7 @@ test('hide -> show re-entry resets entire hub to quota/all defaults, closes draw
   assert.equal(env.elementsById.get('qh-rm-drawer-backdrop').hidden, false);
 
   // Open pricing drawer, change tab & search, then hide -> show the hub.
-  env.elementsById.get('qh-ta-pricing-btn').dispatch('click');
+  env.elementsById.get('qh-diag-pricing-btn').dispatch('click');
   await waitMs(20);
   clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'subscriptions' });
   setSearch(env, 'gem');
@@ -2186,7 +2202,7 @@ test('re-clicking already-active primary tab or sub-tab resets ephemeral filters
   assert.equal(urlParam(resetUrl, 'month'), null);
 
   // Pricing drawer: close & reopen resets tab to favorites + clears drill-down & search.
-  env.elementsById.get('qh-ta-pricing-btn').dispatch('click');
+  env.elementsById.get('qh-diag-pricing-btn').dispatch('click');
   await waitMs(25);
   clickDataset(env, 'qh-pricing-tabs', { pricingTab: 'subscriptions' });
   clickDataset(env, 'qh-pricing-cards', { pricingPlatform: 'OPC' });
@@ -2731,7 +2747,7 @@ test('pricing drawer uses models.dev provider terminology, prefers live provider
   assert.equal(fallbackCards.includes(' / '), false, 'provider labels must not contain handmade A / B slash strings');
 });
 
-test('DeepSeek status pills hide on Codex single-platform scope and stay visible on 三端总览 / OpenCode', async () => {
+test('single diag DeepSeek pill hides on Codex scope and stays visible on 三端总览 / OpenCode; Token tab carries no duplicate pill', async () => {
   const { html, js } = readUi();
   const env = makeFakeHubEnv({
     html,
@@ -2743,14 +2759,12 @@ test('DeepSeek status pills hide on Codex single-platform scope and stay visible
   await waitMs(40);
 
   const diagPill = env.elementsById.get('qh-diag-ds-pill');
-  const taPill = env.elementsById.get('qh-ta-ds-pill');
+  assert.equal(env.elementsById.has('qh-ta-ds-pill'), false, 'Token tab must not render a duplicate DeepSeek pill');
   assert.equal(diagPill.hidden, false, 'diag pill visible on default all scope');
-  assert.equal(taPill.hidden, false, 'ta pill visible on default all scope');
 
   clickDataset(env, 'qh-subtabs-quota', { subtab: 'gpt' });
   await waitMs(30);
   assert.equal(diagPill.hidden, true, 'diag pill must hide on Codex-only diag view');
-  assert.equal(taPill.hidden, false, 'ta pill stays visible while tokens scope is still all');
 
   clickDataset(env, 'qh-subtabs-quota', { subtab: 'opc' });
   await waitMs(30);
@@ -2758,20 +2772,19 @@ test('DeepSeek status pills hide on Codex single-platform scope and stay visible
 
   env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
   await waitMs(40);
-  assert.equal(taPill.hidden, false, 'ta pill visible on tokens all scope');
+  assert.equal(diagPill.hidden, false, 'diag pill stays visible while quota scope is OpenCode');
+  const quotaToggle = env.elementsById.get('qh-ta-quota-toggle');
+  assert.ok(quotaToggle, 'Token tab renders the 实时配额 toggle instead of the duplicate DeepSeek pill');
+  assert.equal(quotaToggle.hidden, false);
 
   clickDataset(env, 'qh-subtabs-tokens', { subtab: 'gpt' });
   await waitMs(30);
-  assert.equal(taPill.hidden, true, 'ta pill must hide on Codex-only token view');
   assert.equal(diagPill.hidden, false, 'diag pill stays visible while quota scope is OpenCode');
-
-  clickDataset(env, 'qh-subtabs-tokens', { subtab: 'opc' });
-  await waitMs(30);
-  assert.equal(taPill.hidden, false, 'ta pill visible on OpenCode token scope');
+  assert.equal(env.elementsById.get('qh-ta-quota-toggle').hidden, false);
 
   clickDataset(env, 'qh-subtabs-tokens', { subtab: 'all' });
   await waitMs(30);
-  assert.equal(taPill.hidden, false, 'ta pill visible again on 三端总览');
+  assert.equal(env.elementsById.get('qh-ta-quota-toggle').hidden, false);
 });
 
 test('pricing drawer DeepSeek banner hides on AGY/GPT subscriptions and non-DeepSeek providers, keeps on OPC/deepseek/cards/search', async () => {

@@ -2281,3 +2281,398 @@ test('regression guard: hub diagnostics user-visible fields never leak legacy ab
     ['Gemini', 'Claude', 'GPT', 'OPC · Go', 'OPC · Zen'],
   );
 });
+
+/* ------------------------------------------------------------------ */
+/* Reasoning effort parsing: Codex JSONL + OpenCode SQLite             */
+/* ------------------------------------------------------------------ */
+
+test('hub-diag Codex parses turn_context reasoning effort and invalidates v3 index cache', async (t) => {
+  const root = makeTmpRoot(t);
+  const codexDir = path.join(root, 'codex');
+  const dataDir = path.join(root, 'data');
+  const sessions = path.join(codexDir, 'sessions');
+  fs.mkdirSync(sessions, { recursive: true });
+  const ts = new Date(NOW - 1000).toISOString();
+  fs.writeFileSync(
+    path.join(sessions, 'effort.jsonl'),
+    jsonl([
+      { timestamp: ts, type: 'session_meta', payload: { id: 'effort-gpt', cwd: 'C:\\repo\\effort', model: 'gpt-6.3-astra' } },
+      { timestamp: ts, type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: 'high' } },
+      {
+        timestamp: ts,
+        type: 'token_usage_record',
+        payload: { model: 'gpt-6.3-astra', usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100 } },
+      },
+      // Explicit default clears the prior turn's effort instead of inheriting it.
+      { timestamp: ts, type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: 'default' } },
+      {
+        timestamp: ts,
+        type: 'token_usage_record',
+        payload: { model: 'gpt-6.3-astra', usage: { input_tokens: 500, cached_input_tokens: 0, output_tokens: 50 } },
+      },
+    ]),
+  );
+
+  const query = {
+    scope: 'gpt',
+    rangePreset: 'all',
+    codexDir,
+    dataDir,
+    openCodeDbPath: path.join(root, 'missing.db'),
+    nowMs: NOW,
+  };
+  const first = await queryHubDiagnostics(query);
+  assert.equal(first.items.length, 2);
+  const highItem = first.items.find((it) => it.effort === 'High');
+  assert.ok(highItem, 'expected a High effort item');
+  assert.equal(highItem.model, 'GPT-6.3 Astra (High)');
+  assert.equal(highItem.rawModel, 'gpt-6.3-astra (High)');
+  assert.ok(highItem.costUsd > 0);
+  const plainItem = first.items.find((it) => it.effort === '');
+  assert.ok(plainItem, 'expected the default-effort item to remain unqualified');
+  assert.equal(plainItem.model, 'GPT-6.3 Astra');
+  assert.ok(first.facets.models.includes('GPT-6.3 Astra (High)'));
+  assert.ok(first.facets.models.includes('GPT-6.3 Astra'));
+
+  const filtered = await queryHubDiagnostics({ ...query, model: 'GPT-6.3 Astra (High)' });
+  assert.equal(filtered.items.length, 1);
+  assert.equal(filtered.items[0].effort, 'High');
+
+  // Downgrade the persisted index to v3 with stripped effort fields: must rescan and heal.
+  const indexPath = path.join(dataDir, 'diag-index-codex.json');
+  const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+  assert.equal(index.version, 4);
+  index.version = 3;
+  for (const entry of Object.values(index.files)) {
+    for (const call of entry.conversation.resolvedCalls) {
+      call.model = 'gpt-6.3-astra';
+      call.effort = '';
+    }
+  }
+  fs.writeFileSync(indexPath, JSON.stringify(index));
+
+  const refreshed = await queryHubDiagnostics(query);
+  assert.equal(refreshed.items.some((it) => it.model === 'GPT-6.3 Astra (High)' && it.effort === 'High'), true);
+  const healedIndex = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+  assert.equal(healedIndex.version, 4);
+});
+
+test('hub-diag OpenCode reads session_message model.variant and legacy message parentID fallback', async (t) => {
+  const root = makeTmpRoot(t);
+  const dbPath = path.join(root, 'opencode.db');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, title TEXT);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+      CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.prepare('INSERT INTO session_v2 VALUES (?, ?, ?)').run('diag-v2', 'C:\\repo\\diag-v2', 'Diag V2');
+    db.prepare('INSERT INTO session VALUES (?, ?, ?)').run('diag-v1', 'C:\\repo\\diag-v1', 'Diag V1');
+    const insV2 = db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)');
+    const insV1 = db.prepare('INSERT INTO message VALUES (?, ?, ?, ?)');
+    insV2.run(
+      'diag-high',
+      'diag-v2',
+      'assistant',
+      (NOW_SEC - 300) * 1000,
+      JSON.stringify({
+        model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash', variant: 'high' },
+        tokens: { input: 1000, cache: { read: 0, write: 0 }, output: 100 },
+      }),
+    );
+    insV2.run(
+      'diag-default',
+      'diag-v2',
+      'assistant',
+      (NOW_SEC - 250) * 1000,
+      JSON.stringify({
+        model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash', variant: 'default' },
+        tokens: { input: 800, cache: { read: 0, write: 0 }, output: 80 },
+      }),
+    );
+    insV1.run(
+      'diag-user-parent',
+      'diag-v1',
+      (NOW_SEC - 240) * 1000,
+      JSON.stringify({ role: 'user', model: { variant: 'high' } }),
+    );
+    insV1.run(
+      'diag-legacy-child',
+      'diag-v1',
+      (NOW_SEC - 200) * 1000,
+      JSON.stringify({
+        role: 'assistant',
+        providerID: 'opencode',
+        modelID: 'deepseek-v4.1-flash-free',
+        parentID: 'diag-user-parent',
+        tokens: { input: 600, cache: { read: 0, write: 0 }, output: 60 },
+      }),
+    );
+  } finally {
+    db.close();
+  }
+
+  const result = await queryHubDiagnostics({
+    scope: 'opc',
+    rangePreset: 'all',
+    codexDir: path.join(root, 'empty-codex'),
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: dbPath,
+    nowMs: NOW,
+  });
+  assert.equal(result.items.length, 3);
+  const highItem = result.items.find((it) => it.reqId === 'diag-high');
+  assert.equal(highItem.model, 'DeepSeek V4.1 Flash (High)');
+  assert.equal(highItem.effort, 'High');
+  assert.equal(highItem.rawModel, 'deepseek-v4.1-flash (High)');
+  assert.ok(highItem.costUsd > 0);
+  const defaultItem = result.items.find((it) => it.reqId === 'diag-default');
+  assert.equal(defaultItem.model, 'DeepSeek V4.1 Flash');
+  assert.equal(defaultItem.effort, '');
+  const legacyItem = result.items.find((it) => it.reqId === 'diag-legacy-child');
+  assert.equal(legacyItem.model, 'DeepSeek V4.1 Flash (Free · High)');
+  assert.equal(legacyItem.effort, 'High');
+  assert.ok(legacyItem.costUsd > 0);
+
+  assert.ok(result.facets.models.includes('DeepSeek V4.1 Flash (High)'));
+  assert.ok(result.facets.models.includes('DeepSeek V4.1 Flash'));
+  assert.ok(result.facets.models.includes('DeepSeek V4.1 Flash (Free · High)'));
+
+  const filtered = await queryHubDiagnostics({
+    scope: 'opc',
+    rangePreset: 'all',
+    model: 'DeepSeek V4.1 Flash (High)',
+    codexDir: path.join(root, 'empty-codex'),
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: dbPath,
+    nowMs: NOW,
+  });
+  assert.equal(filtered.items.length, 1);
+  assert.equal(filtered.items[0].reqId, 'diag-high');
+  assert.ok(filtered.summary.totalCostUsd > 0);
+});
+
+test('analyzeConversationCalls treats effort-only switches as same base model for cache_drop', () => {
+  const analyzed = analyzeConversationCalls([
+    makeCall({ stepIdx: 0, ts: NOW_SEC - 120, model: 'gpt-6.3-astra (High)', inTok: 1000, cacheRead: 19000, reqId: 'a' }),
+    makeCall({ stepIdx: 1, ts: NOW_SEC - 60, model: 'gpt-6.3-astra (XHigh)', inTok: 19000, cacheRead: 1000, reqId: 'b' }),
+  ]);
+  const drop = analyzed[1];
+  assert.equal(drop.model, 'gpt-6.3-astra (XHigh)');
+  assert.equal(drop.diagStatus, 'cache_drop');
+  assert.equal(drop.lostCacheTok, 19000);
+  assert.ok(Math.abs(drop.wasteUsd - 0.1444) < 1e-9);
+
+  const switched = analyzeConversationCalls([
+    makeCall({ stepIdx: 0, ts: NOW_SEC - 120, model: 'gpt-6.3-astra (High)', inTok: 1000, cacheRead: 19000, reqId: 'a' }),
+    makeCall({ stepIdx: 1, ts: NOW_SEC - 60, model: 'gpt-6.2-sol (High)', inTok: 19000, cacheRead: 1000, reqId: 'b' }),
+  ]);
+  assert.equal(switched[1].diagStatus, 'model_switch');
+});
+
+test('hub-diag Codex turn_context with missing or null effort clears prior effort', async (t) => {
+  const root = makeTmpRoot(t);
+  const codexDir = path.join(root, 'codex');
+  const dataDir = path.join(root, 'data');
+  const sessions = path.join(codexDir, 'sessions');
+  fs.mkdirSync(sessions, { recursive: true });
+  const ts = new Date(NOW - 1000).toISOString();
+  fs.writeFileSync(
+    path.join(sessions, 'effort-missing.jsonl'),
+    jsonl([
+      { timestamp: ts, type: 'session_meta', payload: { id: 'effort-missing', cwd: 'C:\\repo\\effort-missing', model: 'gpt-6.3-astra' } },
+      { timestamp: ts, type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: 'high' } },
+      {
+        timestamp: ts,
+        type: 'token_usage_record',
+        payload: { model: 'gpt-6.3-astra', usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100 } },
+      },
+      { timestamp: ts, type: 'turn_context', payload: { model: 'gpt-6.3-astra' } },
+      {
+        timestamp: ts,
+        type: 'token_usage_record',
+        payload: { model: 'gpt-6.3-astra', usage: { input_tokens: 500, cached_input_tokens: 0, output_tokens: 50 } },
+      },
+    ]),
+  );
+  fs.writeFileSync(
+    path.join(sessions, 'effort-null.jsonl'),
+    jsonl([
+      { timestamp: ts, type: 'session_meta', payload: { id: 'effort-null', cwd: 'C:\\repo\\effort-null', model: 'gpt-6.3-astra' } },
+      { timestamp: ts, type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: 'high' } },
+      {
+        timestamp: ts,
+        type: 'token_usage_record',
+        payload: { model: 'gpt-6.3-astra', usage: { input_tokens: 1200, cached_input_tokens: 0, output_tokens: 100 } },
+      },
+      { timestamp: ts, type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: null } },
+      {
+        timestamp: ts,
+        type: 'token_usage_record',
+        payload: { model: 'gpt-6.3-astra', usage: { input_tokens: 400, cached_input_tokens: 0, output_tokens: 40 } },
+      },
+    ]),
+  );
+
+  const result = await queryHubDiagnostics({
+    scope: 'gpt',
+    rangePreset: 'all',
+    codexDir,
+    dataDir,
+    openCodeDbPath: path.join(root, 'missing.db'),
+    nowMs: NOW,
+  });
+  assert.equal(result.items.length, 4);
+  assert.equal(result.items.filter((it) => it.effort === 'High').length, 2);
+  const cleared = result.items.filter((it) => it.effort === '');
+  assert.equal(cleared.length, 2);
+  for (const item of cleared) assert.equal(item.model, 'GPT-6.3 Astra');
+});
+
+test('hub-diag OpenCode session_message parent variant fallback and explicit empty variant', async (t) => {
+  const root = makeTmpRoot(t);
+  const dbPath = path.join(root, 'opencode.db');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, title TEXT, model TEXT);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?)').run(
+      'diag-v2',
+      'C:\\repo\\diag-v2',
+      'Diag V2',
+      JSON.stringify({ id: 'deepseek-v4.1-flash', variant: 'low' }),
+    );
+    const ins = db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)');
+    ins.run(
+      'diag-v2-user',
+      'diag-v2',
+      'user',
+      (NOW_SEC - 300) * 1000,
+      JSON.stringify({ model: { variant: 'high' } }),
+    );
+    ins.run(
+      'diag-v2-child',
+      'diag-v2',
+      'assistant',
+      (NOW_SEC - 280) * 1000,
+      JSON.stringify({
+        model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash' },
+        parentID: 'diag-v2-user',
+        tokens: { input: 1000, cache: { read: 0, write: 0 }, output: 100 },
+      }),
+    );
+    ins.run(
+      'diag-v2-empty-user',
+      'diag-v2',
+      'user',
+      (NOW_SEC - 260) * 1000,
+      JSON.stringify({ model: { variant: 'high' } }),
+    );
+    ins.run(
+      'diag-v2-empty-child',
+      'diag-v2',
+      'assistant',
+      (NOW_SEC - 240) * 1000,
+      JSON.stringify({
+        model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash', variant: '' },
+        parentID: 'diag-v2-empty-user',
+        tokens: { input: 700, cache: { read: 0, write: 0 }, output: 70 },
+      }),
+    );
+    ins.run(
+      'diag-v2-empty-top',
+      'diag-v2',
+      'assistant',
+      (NOW_SEC - 220) * 1000,
+      JSON.stringify({
+        model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash' },
+        variant: '',
+        parentID: 'diag-v2-empty-user',
+        tokens: { input: 600, cache: { read: 0, write: 0 }, output: 60 },
+      }),
+    );
+  } finally {
+    db.close();
+  }
+
+  const result = await queryHubDiagnostics({
+    scope: 'opc',
+    rangePreset: 'all',
+    codexDir: path.join(root, 'empty-codex'),
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: dbPath,
+    nowMs: NOW,
+  });
+  assert.equal(result.items.length, 3);
+  const child = result.items.find((it) => it.reqId === 'diag-v2-child');
+  assert.equal(child.model, 'DeepSeek V4.1 Flash (High)');
+  assert.equal(child.effort, 'High');
+  const emptyChild = result.items.find((it) => it.reqId === 'diag-v2-empty-child');
+  assert.equal(emptyChild.model, 'DeepSeek V4.1 Flash');
+  assert.equal(emptyChild.effort, '');
+  const emptyTop = result.items.find((it) => it.reqId === 'diag-v2-empty-top');
+  assert.equal(emptyTop.model, 'DeepSeek V4.1 Flash');
+  assert.equal(emptyTop.effort, '');
+});
+
+test('hub-diag search matches middle-dot display model labels with effort and free tiers', async (t) => {
+  const root = makeTmpRoot(t);
+  const codexDir = path.join(root, 'codex');
+  const dataDir = path.join(root, 'data');
+  const sessions = path.join(codexDir, 'sessions');
+  fs.mkdirSync(sessions, { recursive: true });
+  const ts = new Date(NOW - 1000).toISOString();
+  fs.writeFileSync(
+    path.join(sessions, 'search-dot.jsonl'),
+    jsonl([
+      { timestamp: ts, type: 'session_meta', payload: { id: 'search-dot', cwd: 'C:\\repo\\search-dot', model: 'gpt-6.3-astra' } },
+      { timestamp: ts, type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: 'high' } },
+      {
+        timestamp: ts,
+        type: 'token_usage_record',
+        payload: { model: 'gpt-6.3-astra', usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100 } },
+      },
+    ]),
+  );
+  const dbPath = path.join(root, 'opencode.db');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, title TEXT);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.prepare('INSERT INTO session_v2 VALUES (?, ?, ?)').run('search-dot-opc', 'C:\\repo\\search-dot-opc', 'Search Dot OPC');
+    db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)').run(
+      'search-dot-free',
+      'search-dot-opc',
+      'assistant',
+      (NOW_SEC - 200) * 1000,
+      JSON.stringify({
+        model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash-free', variant: 'high' },
+        tokens: { input: 1200, cache: { read: 0, write: 0 }, output: 120 },
+      }),
+    );
+  } finally {
+    db.close();
+  }
+
+  const baseQuery = {
+    scope: 'all',
+    rangePreset: 'all',
+    codexDir,
+    dataDir,
+    openCodeDbPath: dbPath,
+    nowMs: NOW,
+  };
+  const gptRes = await queryHubDiagnostics({ ...baseQuery, search: 'GPT-6.3 Astra · High' });
+  assert.equal(gptRes.items.length, 1);
+  assert.equal(gptRes.items[0].model, 'GPT-6.3 Astra (High)');
+
+  const freeRes = await queryHubDiagnostics({ ...baseQuery, search: 'DeepSeek V4.1 Flash · Free · High' });
+  assert.equal(freeRes.items.length, 1);
+  assert.equal(freeRes.items[0].model, 'DeepSeek V4.1 Flash (Free · High)');
+});

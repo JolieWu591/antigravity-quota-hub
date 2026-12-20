@@ -5,9 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { buildCodexRecordId, isCompactionRecord, redactTitleCredentials } from './hub-diag.mjs';
 import {
+  appendEffortToModel,
   estimateCallCost,
   formatModelDisplayName,
   getDefaultPricingRegistry,
+  normalizeReasoningEffort,
   resolveModelPricing,
 } from './pricing.mjs';
 
@@ -65,7 +67,7 @@ const HEATMAP_DAYS = HEATMAP_WEEKS * 7;
 const MAX_RECENT_SESSIONS = 30;
 const MAX_SCAN_DEPTH = 8;
 const CLI_TIMEOUT_MS = 6000;
-const CODEX_INDEX_VERSION = 5;
+const CODEX_INDEX_VERSION = 6;
 const UNKNOWN_PROJECT = '未标注项目';
 export const DEFAULT_OPENCODE_DB_PATH = path.join(
   os.homedir(),
@@ -110,6 +112,13 @@ function firstDefined(...values) {
     if (v !== undefined && v !== null && v !== '') return v;
   }
   return undefined;
+}
+
+function firstPresentValue(...values) {
+  for (const v of values) {
+    if (v !== undefined && v !== null) return { present: true, value: v };
+  }
+  return { present: false, value: undefined };
 }
 
 function basenameAny(rawPath) {
@@ -767,6 +776,7 @@ function parseCodexSessionFile(filePath, fallbackMtimeMs, pricingOptions = {}) {
 
   let currentCwd = '';
   let currentModel = '';
+  let currentEffort = '';
   let finalCwd = '';
   let sessionId = '';
   let sessionTitle = '';
@@ -815,6 +825,13 @@ function parseCodexSessionFile(filePath, fallbackMtimeMs, pricingOptions = {}) {
       if (typeof id === 'string' && id.trim()) sessionId = sanitizeId(id);
       const model = firstDefined(payload.model, meta.model);
       if (typeof model === 'string' && model.trim()) currentModel = model.trim();
+      const effortField = firstPresentValue(
+        payload.effort,
+        payload.reasoning_effort,
+        meta.effort,
+        meta.reasoning_effort,
+      );
+      if (effortField.present) currentEffort = normalizeReasoningEffort(effortField.value);
     } else if (type === 'turn_context') {
       if (typeof payload.cwd === 'string' && payload.cwd.trim()) {
         currentCwd = payload.cwd.trim();
@@ -822,6 +839,16 @@ function parseCodexSessionFile(filePath, fallbackMtimeMs, pricingOptions = {}) {
       }
       const model = firstDefined(payload.model, payload.model_name);
       if (typeof model === 'string' && model.trim()) currentModel = model.trim();
+      // A fresh turn_context fully defines the turn's effort: missing or null
+      // values clear any prior turn's effort instead of inheriting it.
+      currentEffort = normalizeReasoningEffort(
+        firstDefined(
+          payload.effort,
+          payload.reasoning_effort,
+          payload.collaboration_mode?.settings?.reasoning_effort,
+          '',
+        ),
+      );
     } else if (typeof payload.cwd === 'string' && payload.cwd.trim() && !currentCwd) {
       currentCwd = payload.cwd.trim();
       finalCwd = currentCwd;
@@ -862,10 +889,14 @@ function parseCodexSessionFile(filePath, fallbackMtimeMs, pricingOptions = {}) {
       const includesReasoningFalse =
         payload.last_usage_includes_reasoning === false ||
         usage.last_usage_includes_reasoning === false;
+      const effort = normalizeReasoningEffort(
+        firstDefined(payload.effort, payload.reasoning_effort, currentEffort, ''),
+      );
       tokenUsageEntries.push({
         ts,
         usage,
         model,
+        effort,
         cwd,
         costRaw,
         lastUsageIncludesReasoning: includesReasoningFalse ? false : undefined,
@@ -883,6 +914,9 @@ function parseCodexSessionFile(filePath, fallbackMtimeMs, pricingOptions = {}) {
       const model = String(
         firstDefined(payload.model, info.model, currentModel, 'unknown'),
       ).trim() || 'unknown';
+      const effort = normalizeReasoningEffort(
+        firstDefined(payload.effort, payload.reasoning_effort, info.effort, currentEffort, ''),
+      );
       const includesReasoningFalse =
         payload.last_usage_includes_reasoning === false ||
         info.last_usage_includes_reasoning === false ||
@@ -911,6 +945,7 @@ function parseCodexSessionFile(filePath, fallbackMtimeMs, pricingOptions = {}) {
           ts,
           usage: last,
           model,
+          effort,
           cwd: currentCwd,
           lastUsageIncludesReasoning: includesReasoningFalse ? false : undefined,
         });
@@ -921,6 +956,7 @@ function parseCodexSessionFile(filePath, fallbackMtimeMs, pricingOptions = {}) {
             ts,
             usage: delta,
             model,
+            effort,
             cwd: currentCwd,
             lastUsageIncludesReasoning: includesReasoningFalse ? false : undefined,
           });
@@ -975,7 +1011,8 @@ function parseCodexSessionFile(filePath, fallbackMtimeMs, pricingOptions = {}) {
       platform: 'gpt',
       tier: 'gpt',
       pool: 'GPT',
-      model: entry.model,
+      model: appendEffortToModel(entry.model, entry.effort),
+      effort: entry.effort || '',
       projectKey,
       projectName: resolvedProjectName,
       sessionId: resolvedSessionId,
@@ -1350,7 +1387,7 @@ function classifyOpenCodeScenario(d, isSubagent) {
   return 'tools';
 }
 
-function buildOpenCodeRecord({ d, row, sessionModel, cls, ts, pricingOptions = {} }) {
+function buildOpenCodeRecord({ d, row, sessionModel, cls, ts, pricingOptions = {}, parentEffort = undefined }) {
   const tokens = normalizeOpenCodeTokens(d.tokens);
   const modelID =
     String(
@@ -1365,6 +1402,17 @@ function buildOpenCodeRecord({ d, row, sessionModel, cls, ts, pricingOptions = {
         'unknown',
       ),
     ).trim() || 'unknown';
+  const effort = normalizeReasoningEffort(
+    firstPresentValue(
+      d.model?.variant,
+      d.variant,
+      d.effort,
+      d.reasoning_effort,
+      parentEffort,
+      sessionModel?.variant,
+    ).value,
+  );
+  const recordModel = appendEffortToModel(modelID, effort);
   const cwd =
     (typeof row.directory === 'string' && row.directory) ||
     (typeof d.path?.cwd === 'string' && d.path.cwd) ||
@@ -1377,7 +1425,7 @@ function buildOpenCodeRecord({ d, row, sessionModel, cls, ts, pricingOptions = {
   const rawTitle = typeof row.session_title === 'string' ? redactTitleCredentials(row.session_title.trim()) : '';
   const title = rawTitle ? (rawTitle.length > 80 ? `${rawTitle.slice(0, 79)}…` : rawTitle) : `OpenCode · ${projectName}`;
   const costUsdExact = estimateCostUsd(
-    modelID,
+    recordModel,
     {
       input: tokens.input,
       cacheRead: tokens.cacheRead,
@@ -1408,7 +1456,8 @@ function buildOpenCodeRecord({ d, row, sessionModel, cls, ts, pricingOptions = {
     tier: cls.tier,
     pool: cls.tier === 'opc-go' ? 'OPC · Go' : cls.tier === 'opc-zen' ? 'OPC · Zen' : cls.label,
     providerID: String(d.providerID ?? d.model?.providerID ?? d.providerID ?? '').trim().toLowerCase(),
-    model: modelID,
+    model: recordModel,
+    effort: effort || '',
     projectKey,
     projectName,
     sessionId,
@@ -1443,128 +1492,166 @@ function readOpenCodeSqliteRecords(DatabaseSyncCtor, dbPath, pricingOptions = {}
 
     const records = [];
     const seenIds = new Set();
+    const parentEffortById = new Map();
 
-    if (hasSessionMessage) {
-      const mCols = getTableColumnMap(db, 'session_message');
-      const hasSessionV2 = tables.has('session_v2');
-      const sCols = hasSessionV2 ? getTableColumnMap(db, 'session_v2') : new Map();
-      if (mCols.has('data')) {
-        const selectParts = [];
-        const idExpr = colRef('m', mCols, 'id');
-        const sessionIdExpr = colRef('m', mCols, 'session_id');
-        const timeExpr = colRef('m', mCols, 'time_created');
-        if (idExpr) selectParts.push(`${idExpr} AS id`);
-        if (sessionIdExpr) selectParts.push(`${sessionIdExpr} AS session_id`);
-        if (timeExpr) selectParts.push(`${timeExpr} AS time_created`);
-        selectParts.push(`${colRef('m', mCols, 'data')} AS data`);
-        if (hasSessionV2) {
-          const dirExpr = colRef('s', sCols, 'directory');
-          if (dirExpr) selectParts.push(`${dirExpr} AS directory`);
-          const titleExpr = colRef('s', sCols, 'title');
-          if (titleExpr) selectParts.push(`${titleExpr} AS session_title`);
-          const parentExpr = colRef('s', sCols, 'parent_id') || colRef('s', sCols, 'parentId');
-          if (parentExpr) selectParts.push(`${parentExpr} AS parent_id`);
-          const modelExpr = colRef('s', sCols, 'model');
-          if (modelExpr) selectParts.push(`${modelExpr} AS session_model`);
-          const providerExpr = colRef('s', sCols, 'provider_id') || colRef('s', sCols, 'providerID');
-          if (providerExpr) selectParts.push(`${providerExpr} AS session_provider_id`);
-          const sessionModelIdExpr =
-            colRef('s', sCols, 'model_id') || colRef('s', sCols, 'modelID');
-          if (sessionModelIdExpr) selectParts.push(`${sessionModelIdExpr} AS session_model_id`);
-        }
-        const typeWhere = mCols.has('type') ? " WHERE m.type = 'assistant'" : '';
-        const join = hasSessionV2 ? ' LEFT JOIN session_v2 s ON s.id = m.session_id' : '';
-        const sql = `SELECT ${selectParts.join(', ')} FROM session_message m${join}${typeWhere}`;
-        const rows = db.prepare(sql).all();
-        for (const row of rows) {
-          const d = parseJsonLoose(row.data);
-          if (!d || typeof d !== 'object' || !d.tokens || typeof d.tokens !== 'object') continue;
-          const id = row.id !== undefined && row.id !== null ? String(row.id) : '';
-          if (id && seenIds.has(id)) continue;
-          const sessionModel = parseSessionModel(row.session_model) || {
-            providerID: row.session_provider_id ?? undefined,
-            id: row.session_model_id ?? undefined,
-          };
-          const providerID = pickProviderId(
-            d.model?.providerID,
-            d.model?.providerId,
-            d.providerID,
-            d.providerId,
-            sessionModel?.providerID,
-            sessionModel?.providerId,
-          );
-          const cls = classifyOpenCodeProvider(providerID);
-          if (!cls) continue;
-          const ts = normalizeTimestampMs(row.time_created);
-          if (!Number.isFinite(ts)) continue;
-          if (id) seenIds.add(id);
-          const record = buildOpenCodeRecord({ d, row, sessionModel, cls, ts, pricingOptions });
-          record.providerID = providerID.toLowerCase();
-          records.push(record);
-        }
+    // Single SELECT per table: parse each row exactly once, collect user-message
+    // explicit variants from the same parsed batch, then process assistant rows.
+    const readParsedRows = (tableName, sessionTable) => {
+      const cols = getTableColumnMap(db, tableName);
+      if (!cols.has('data')) return [];
+      const hasSessionJoin = Boolean(sessionTable && tables.has(sessionTable));
+      const sCols = hasSessionJoin ? getTableColumnMap(db, sessionTable) : new Map();
+      const selectParts = [];
+      const idExpr = colRef('m', cols, 'id');
+      const sessionIdExpr = colRef('m', cols, 'session_id');
+      const timeExpr = colRef('m', cols, 'time_created');
+      const typeExpr = colRef('m', cols, 'type');
+      const msgParentExpr = colRef('m', cols, 'parent_id') || colRef('m', cols, 'parentID');
+      if (idExpr) selectParts.push(`${idExpr} AS id`);
+      if (sessionIdExpr) selectParts.push(`${sessionIdExpr} AS session_id`);
+      if (timeExpr) selectParts.push(`${timeExpr} AS time_created`);
+      if (typeExpr) selectParts.push(`${typeExpr} AS type`);
+      if (msgParentExpr) selectParts.push(`${msgParentExpr} AS msg_parent_id`);
+      selectParts.push(`${colRef('m', cols, 'data')} AS data`);
+      if (hasSessionJoin) {
+        const dirExpr = colRef('s', sCols, 'directory');
+        if (dirExpr) selectParts.push(`${dirExpr} AS directory`);
+        const titleExpr = colRef('s', sCols, 'title');
+        if (titleExpr) selectParts.push(`${titleExpr} AS session_title`);
+        const parentExpr = colRef('s', sCols, 'parent_id') || colRef('s', sCols, 'parentId');
+        if (parentExpr) selectParts.push(`${parentExpr} AS parent_id`);
+        const modelExpr = colRef('s', sCols, 'model');
+        if (modelExpr) selectParts.push(`${modelExpr} AS session_model`);
+        const providerExpr = colRef('s', sCols, 'provider_id') || colRef('s', sCols, 'providerID');
+        if (providerExpr) selectParts.push(`${providerExpr} AS session_provider_id`);
+        const sessionModelIdExpr = colRef('s', sCols, 'model_id') || colRef('s', sCols, 'modelID');
+        if (sessionModelIdExpr) selectParts.push(`${sessionModelIdExpr} AS session_model_id`);
       }
-    }
-
-    if (hasMessage) {
-      const mCols = getTableColumnMap(db, 'message');
-      const hasSession = tables.has('session');
-      const sCols = hasSession ? getTableColumnMap(db, 'session') : new Map();
-      if (mCols.has('data')) {
-        const selectParts = [];
-        const idExpr = colRef('m', mCols, 'id');
-        const sessionIdExpr = colRef('m', mCols, 'session_id');
-        const timeExpr = colRef('m', mCols, 'time_created');
-        if (idExpr) selectParts.push(`${idExpr} AS id`);
-        if (sessionIdExpr) selectParts.push(`${sessionIdExpr} AS session_id`);
-        if (timeExpr) selectParts.push(`${timeExpr} AS time_created`);
-        selectParts.push(`${colRef('m', mCols, 'data')} AS data`);
-        if (hasSession) {
-          const dirExpr = colRef('s', sCols, 'directory');
-          if (dirExpr) selectParts.push(`${dirExpr} AS directory`);
-          const titleExpr = colRef('s', sCols, 'title');
-          if (titleExpr) selectParts.push(`${titleExpr} AS session_title`);
-          const parentExpr = colRef('s', sCols, 'parent_id') || colRef('s', sCols, 'parentId');
-          if (parentExpr) selectParts.push(`${parentExpr} AS parent_id`);
-          const modelExpr = colRef('s', sCols, 'model');
-          if (modelExpr) selectParts.push(`${modelExpr} AS session_model`);
-          const providerExpr = colRef('s', sCols, 'provider_id') || colRef('s', sCols, 'providerID');
-          if (providerExpr) selectParts.push(`${providerExpr} AS session_provider_id`);
-          const sessionModelIdExpr =
-            colRef('s', sCols, 'model_id') || colRef('s', sCols, 'modelID');
-          if (sessionModelIdExpr) selectParts.push(`${sessionModelIdExpr} AS session_model_id`);
-        }
-        const join = hasSession ? ' LEFT JOIN session s ON s.id = m.session_id' : '';
-        const sql = `SELECT ${selectParts.join(', ')} FROM message m${join}`;
-        const rows = db.prepare(sql).all();
+      const join = hasSessionJoin ? ` LEFT JOIN ${sessionTable} s ON s.id = m.session_id` : '';
+      try {
+        const rows = db.prepare(`SELECT ${selectParts.join(', ')} FROM ${tableName} m${join}`).all();
+        const entries = [];
         for (const row of rows) {
           const d = parseJsonLoose(row.data);
           if (!d || typeof d !== 'object') continue;
-          if (d.role !== 'assistant') continue;
-          if (!d.tokens || typeof d.tokens !== 'object') continue;
-          const id = row.id !== undefined && row.id !== null ? String(row.id) : '';
-          if (id && seenIds.has(id)) continue;
-          const sessionModel = parseSessionModel(row.session_model) || {
-            providerID: row.session_provider_id ?? undefined,
-            id: row.session_model_id ?? undefined,
-          };
-          const providerID = pickProviderId(
-            d.providerID,
-            d.providerId,
-            d.model?.providerID,
-            d.model?.providerId,
-            sessionModel?.providerID,
-            sessionModel?.providerId,
-          );
-          const cls = classifyOpenCodeProvider(providerID);
-          if (!cls) continue;
-          const ts = normalizeTimestampMs(row.time_created);
-          if (!Number.isFinite(ts)) continue;
-          if (id) seenIds.add(id);
-          const record = buildOpenCodeRecord({ d, row, sessionModel, cls, ts, pricingOptions });
-          record.providerID = providerID.toLowerCase();
-          records.push(record);
+          entries.push({ row, d });
         }
+        return entries;
+      } catch {
+        return [];
       }
+    };
+
+    const sessionMessageEntries = hasSessionMessage
+      ? readParsedRows('session_message', 'session_v2')
+      : [];
+    const messageEntries = hasMessage ? readParsedRows('message', 'session') : [];
+
+    const captureUserEffort = (entries, isUserRow) => {
+      for (const { row, d } of entries) {
+        if (!isUserRow(row, d)) continue;
+        const variant = firstPresentValue(
+          d.model?.variant,
+          d.variant,
+          d.effort,
+          d.reasoning_effort,
+        );
+        if (!variant.present) continue;
+        const id = row.id !== undefined && row.id !== null ? String(row.id) : '';
+        if (id) parentEffortById.set(id, variant.value);
+      }
+    };
+    captureUserEffort(
+      sessionMessageEntries,
+      (row, d) => String(row.type ?? '').trim().toLowerCase() === 'user' || d.role === 'user',
+    );
+    captureUserEffort(messageEntries, (_row, d) => d.role === 'user');
+
+    const lookupParentEffort = (d, row) => {
+      const parentId = String(
+        firstDefined(
+          d?.parentID,
+          d?.parentId,
+          d?.parent_id,
+          row?.msg_parent_id,
+          row?.parentId,
+          '',
+        ) || '',
+      );
+      if (!parentId || !parentEffortById.has(parentId)) return undefined;
+      return parentEffortById.get(parentId);
+    };
+
+    const resolveSessionModel = (row) =>
+      parseSessionModel(row.session_model) || {
+        providerID: row.session_provider_id ?? undefined,
+        id: row.session_model_id ?? undefined,
+      };
+
+    for (const { row, d } of sessionMessageEntries) {
+      const rowType = String(row.type ?? '').trim().toLowerCase();
+      if (rowType === 'user' || d.role === 'user') continue;
+      if (rowType && rowType !== 'assistant' && d.role !== 'assistant') continue;
+      if (!d.tokens || typeof d.tokens !== 'object') continue;
+      const id = row.id !== undefined && row.id !== null ? String(row.id) : '';
+      if (id && seenIds.has(id)) continue;
+      const sessionModel = resolveSessionModel(row);
+      const providerID = pickProviderId(
+        d.model?.providerID,
+        d.model?.providerId,
+        d.providerID,
+        d.providerId,
+        sessionModel?.providerID,
+        sessionModel?.providerId,
+      );
+      const cls = classifyOpenCodeProvider(providerID);
+      if (!cls) continue;
+      const ts = normalizeTimestampMs(row.time_created);
+      if (!Number.isFinite(ts)) continue;
+      if (id) seenIds.add(id);
+      const record = buildOpenCodeRecord({
+        d,
+        row,
+        sessionModel,
+        cls,
+        ts,
+        pricingOptions,
+        parentEffort: lookupParentEffort(d, row),
+      });
+      record.providerID = providerID.toLowerCase();
+      records.push(record);
+    }
+
+    for (const { row, d } of messageEntries) {
+      if (d.role !== 'assistant') continue;
+      if (!d.tokens || typeof d.tokens !== 'object') continue;
+      const id = row.id !== undefined && row.id !== null ? String(row.id) : '';
+      if (id && seenIds.has(id)) continue;
+      const sessionModel = resolveSessionModel(row);
+      const providerID = pickProviderId(
+        d.providerID,
+        d.providerId,
+        d.model?.providerID,
+        d.model?.providerId,
+        sessionModel?.providerID,
+        sessionModel?.providerId,
+      );
+      const cls = classifyOpenCodeProvider(providerID);
+      if (!cls) continue;
+      const ts = normalizeTimestampMs(row.time_created);
+      if (!Number.isFinite(ts)) continue;
+      if (id) seenIds.add(id);
+      const record = buildOpenCodeRecord({
+        d,
+        row,
+        sessionModel,
+        cls,
+        ts,
+        pricingOptions,
+        parentEffort: lookupParentEffort(d, row),
+      });
+      record.providerID = providerID.toLowerCase();
+      records.push(record);
     }
 
     records.sort((a, b) => a.ts - b.ts);

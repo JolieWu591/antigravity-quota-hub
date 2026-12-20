@@ -112,15 +112,18 @@ test('renderDiagQuotaZone renders Zen 2x3 Step/Token matrix in both all and opc 
   assert.ok(nullCells.every((m) => m[2] === '--'), 'missing Zen metrics must render --');
 });
 
-test('shortDiagModelName preserves normalized official display names and only trims provider prefixes', () => {
+test('shortDiagModelName maps trailing parenthetical effort/plan segments to middle-dot suffixes', () => {
   const js = fs.readFileSync(HUB_JS_PATH, 'utf8');
   const match = js.match(/function shortDiagModelName\(model\)\s*\{[\s\S]*?\n  \}/);
   assert.ok(match, 'shortDiagModelName must exist in hub.js');
   const shortDiagModelName = new Function(`${match[0]}; return shortDiagModelName;`)();
 
-  assert.equal(shortDiagModelName('Gemini Neon (High)'), 'Gemini Neon (High)');
+  assert.equal(shortDiagModelName('Gemini Neon (High)'), 'Gemini Neon · High');
+  assert.equal(shortDiagModelName('GPT-6.3 Astra (High)'), 'GPT-6.3 Astra · High');
+  assert.equal(shortDiagModelName('DeepSeek V4.1 Flash (High)'), 'DeepSeek V4.1 Flash · High');
+  assert.equal(shortDiagModelName('DeepSeek V4.1 Flash (Free · High)'), 'DeepSeek V4.1 Flash · Free · High');
+  assert.equal(shortDiagModelName('DeepSeek V4.1 Flash (Free)'), 'DeepSeek V4.1 Flash · Free');
   assert.equal(shortDiagModelName('GPT-6.3 Astra'), 'GPT-6.3 Astra');
-  assert.equal(shortDiagModelName('DeepSeek V4.1 Flash (Free)'), 'DeepSeek V4.1 Flash (Free)');
   assert.equal(shortDiagModelName('Orchestrator (Neon)'), 'Orch · Neon');
   assert.equal(shortDiagModelName('google/gemini-4-neon'), 'gemini-4-neon');
   assert.equal(shortDiagModelName(''), '--');
@@ -391,14 +394,14 @@ test('all three native page headers render 22x22 family page logos and Token hea
   );
 });
 
-test('conditional DeepSeek pills sit leftmost in both native toolbars ahead of right-pinned controls', () => {
+test('diag toolbar pins 模型单价 left of permanent controls and Token toolbar dedupes to 实时配额 + refresh', () => {
   const { html } = readHubUi();
 
   const diagStart = html.indexOf('<div class="diag-top-right">');
   const diagEnd = html.indexOf('<div id="qh-diag-error"', diagStart);
   assert.ok(diagStart >= 0 && diagEnd > diagStart, 'missing .diag-top-right toolbar');
   const diagActions = html.slice(diagStart, diagEnd);
-  const diagOrder = ['id="qh-diag-ds-pill"', 'id="qh-diag-curr-sw"', 'id="qh-diag-fx-pill"', 'id="qh-diag-pricing-btn"', 'id="qh-diag-refresh"'];
+  const diagOrder = ['id="qh-diag-ds-pill"', 'id="qh-diag-pricing-btn"', 'id="qh-diag-curr-sw"', 'id="qh-diag-fx-pill"', 'id="qh-diag-refresh"'];
   const diagPositions = diagOrder.map((marker) => {
     const idx = diagActions.indexOf(marker);
     assert.ok(idx >= 0, `diag toolbar missing ${marker}`);
@@ -412,7 +415,7 @@ test('conditional DeepSeek pills sit leftmost in both native toolbars ahead of r
   const taEnd = html.indexOf('<div class="ta-controls-row">', taStart);
   assert.ok(taStart >= 0 && taEnd > taStart, 'missing .ta-topbar-actions toolbar');
   const taActions = html.slice(taStart, taEnd);
-  const taOrder = ['id="qh-ta-ds-pill"', 'id="qh-ta-curr-sw"', 'id="qh-ta-fx-pill"', 'id="qh-ta-pricing-btn"', 'id="qh-ta-refresh"'];
+  const taOrder = ['id="qh-ta-quota-toggle"', 'id="qh-ta-refresh"'];
   const taPositions = taOrder.map((marker) => {
     const idx = taActions.indexOf(marker);
     assert.ok(idx >= 0, `tokens toolbar missing ${marker}`);
@@ -421,6 +424,19 @@ test('conditional DeepSeek pills sit leftmost in both native toolbars ahead of r
   for (let i = 1; i < taPositions.length; i += 1) {
     assert.ok(taPositions[i] > taPositions[i - 1], `tokens toolbar order broken around ${taOrder[i]}`);
   }
+  for (const gone of ['id="qh-ta-ds-pill"', 'id="qh-ta-curr-sw"', 'id="qh-ta-fx-pill"', 'id="qh-ta-pricing-btn"']) {
+    assert.equal(taActions.includes(gone), false, `tokens toolbar must not contain duplicate control ${gone}`);
+    assert.equal(html.includes(gone), false, `index.html must not contain duplicate control ${gone}`);
+  }
+  assert.ok(taActions.includes('data-qh-tip="按需查询或展开/收起实时配额（默认折叠，绝不后台轮询）"'));
+  assert.ok(taActions.includes('class="ta-quota-pill-btn" data-active="0" aria-expanded="false"'));
+  assert.ok(taActions.includes('<span class="ta-quota-pill-dot" aria-hidden="true"></span>'));
+  assert.ok(taActions.includes('id="qh-ta-quota-toggle-label"'));
+  assert.ok(html.includes('<section id="qh-ta-quota-section" class="ta-quota-zone" aria-label="实时配额"></section>'));
+  const noticeIdx = html.indexOf('id="qh-ta-notice"');
+  const quotaSectionIdx = html.indexOf('id="qh-ta-quota-section"');
+  const kpiIdx = html.indexOf('id="qh-ta-kpi-grid"');
+  assert.ok(noticeIdx > 0 && quotaSectionIdx > noticeIdx && quotaSectionIdx < kpiIdx, 'quota zone must sit between #qh-ta-notice and #qh-ta-kpi-grid');
 });
 
 test('hub CSS locks zero-jitter header geometry, right-pinned toolbars, and scrollbar gutter', () => {
@@ -533,6 +549,7 @@ function runDiagHeaderSync(scope) {
   const elements = {
     'qh-diag-title': { textContent: '' },
     'qh-diag-sub': { textContent: '' },
+    'qh-diag-pricing-btn': { hidden: false },
     'qh-diag-range-sw': { querySelectorAll: () => [] },
     'qh-diag-status-sw': { querySelectorAll: () => [] },
     'qh-diag-search': { value: '' },
@@ -549,7 +566,7 @@ function runDiagHeaderSync(scope) {
   };
   vm.runInNewContext(`${match[0]}\nthis.sync = syncDiagHeaderControls;`, context);
   context.sync();
-  return elements['qh-diag-title'].textContent;
+  return { title: elements['qh-diag-title'].textContent, pricingHidden: elements['qh-diag-pricing-btn'].hidden };
 }
 
 function runTaSyncControls(scope) {
@@ -567,8 +584,7 @@ function runTaSyncControls(scope) {
     },
     taActiveScope: () => scope,
     taState: { tier: 'all', range: '30d', metric: 'weighted', dailyMode: 'heatmap', tab: 'models' },
-    syncCurrencyControls: () => {},
-    syncDeepSeekPills: () => {},
+    taRenderQuotaZone: () => {},
   };
   vm.runInNewContext(`${match[0]}\nthis.sync = taSyncControls;`, context);
   context.sync();
@@ -578,9 +594,15 @@ function runTaSyncControls(scope) {
 test('sibling single-platform headers drop platform suffixes and match Antigravity title grammar', () => {
   const { js } = readHubUi();
 
-  assert.equal(runDiagHeaderSync('all'), '额度与请求诊断 · 三端总览');
-  assert.equal(runDiagHeaderSync('gpt'), '额度与请求诊断');
-  assert.equal(runDiagHeaderSync('opc'), '额度与请求诊断');
+  const diagAll = runDiagHeaderSync('all');
+  const diagGpt = runDiagHeaderSync('gpt');
+  const diagOpc = runDiagHeaderSync('opc');
+  assert.equal(diagAll.title, '额度与请求诊断 · 三端总览');
+  assert.equal(diagGpt.title, '额度与请求诊断');
+  assert.equal(diagOpc.title, '额度与请求诊断');
+  assert.equal(diagAll.pricingHidden, false, '#qh-diag-pricing-btn must be visible on 三端总览');
+  assert.equal(diagGpt.pricingHidden, true, '#qh-diag-pricing-btn must hide on Codex single-platform diag');
+  assert.equal(diagOpc.pricingHidden, true, '#qh-diag-pricing-btn must hide on OpenCode single-platform diag');
 
   assert.equal(runTaSyncControls('all'), 'Token 统计 · 三端总览');
   assert.equal(runTaSyncControls('gpt'), 'Token 统计');
@@ -1074,4 +1096,1144 @@ test('hub.css embed stage/frame use content-driven height flow without rigid 72v
   const paneBlock = css.match(/html\.is-pane\s+\.qh-embed-stage,\s*html\.is-pane\s+\.qh-embed-frame\s*\{([^}]*)\}/);
   assert.ok(paneBlock, 'pane embed rule must exist');
   assert.match(paneBlock[1], /min-height:\s*320px\s*;/);
+});
+
+/* ------------------------------------------------------------------ */
+/* Slice B: header dedupe, on-demand quota zone, effort naming & USD   */
+/* ------------------------------------------------------------------ */
+
+function waitMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function sampleQuotaRuntimePayload() {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const iso = (offsetSec) => new Date((nowSec + offsetSec) * 1000).toISOString();
+  return {
+    ok: true,
+    fetchedAt: new Date().toISOString(),
+    gpt: { ok: true, rem5h: 92, rem7d: 88, reset5hAt: iso(3600), reset7dAt: iso(86400) },
+    opc: {
+      ok: true,
+      go: {
+        ok: true,
+        rolling: { remPct: 95, resetsAt: iso(3600) },
+        weekly: { remPct: 90, resetsAt: iso(86400) },
+        monthly: { remPct: 85, resetsAt: iso(86400 * 12) },
+      },
+      zen: {
+        ok: true,
+        stale: false,
+        todaySteps: 12,
+        weeklySteps: 120,
+        monthlySteps: 480,
+        todayTokens: 1_250_000,
+        weeklyTokens: 5_200_000,
+        monthlyTokens: 20_400_000,
+      },
+    },
+    resetCards: [{ id: 'rc-1', status: 'active', expiresAt: iso(86400) }],
+  };
+}
+
+function createHubRuntimeEnv({ quotaPayload, initialStorage = {}, diagPayload: diagPayloadOverride, overviewPayload } = {}) {
+  const { html, js } = readHubUi();
+  const elementsById = new Map();
+  const docListeners = new Map();
+  const windowListeners = new Map();
+  const intervals = [];
+  const resizeObservers = [];
+  const localStorageMap = new Map(Object.entries(initialStorage));
+
+  function makeEl(id = '', dataset = {}) {
+    const attrs = new Map();
+    const listeners = new Map();
+    const classSet = new Set();
+    const el = {
+      id,
+      hidden: false,
+      disabled: false,
+      textContent: '',
+      _innerHTML: '',
+      value: '',
+      checked: false,
+      title: '',
+      dataset: { ...dataset },
+      style: {},
+      className: '',
+      classList: {
+        add: (...c) => c.forEach((x) => classSet.add(x)),
+        remove: (...c) => c.forEach((x) => classSet.delete(x)),
+        toggle: (c, force) =>
+          force === undefined
+            ? classSet.has(c)
+              ? classSet.delete(c)
+              : classSet.add(c)
+            : force
+              ? classSet.add(c)
+              : classSet.delete(c),
+        contains: (c) => classSet.has(c),
+      },
+      children: [],
+      set innerHTML(v) {
+        this._innerHTML = String(v || '');
+      },
+      get innerHTML() {
+        return this._innerHTML;
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+      },
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      hasAttribute(k) {
+        return attrs.has(k);
+      },
+      addEventListener(t, fn) {
+        if (!listeners.has(t)) listeners.set(t, []);
+        listeners.get(t).push(fn);
+      },
+      dispatch(t, ev = {}) {
+        const event = { preventDefault() {}, stopPropagation() {}, target: el, ...ev };
+        for (const fn of [...(listeners.get(t) || [])]) fn(event);
+      },
+      querySelectorAll() {
+        return [];
+      },
+      querySelector() {
+        return null;
+      },
+      closest(sel) {
+        for (const part of String(sel || '').split(',')) {
+          const m = part.trim().match(/^\[data-([a-z-]+)\]$/);
+          if (!m) continue;
+          const key = m[1].replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+          if (Object.prototype.hasOwnProperty.call(el.dataset, key)) return el;
+        }
+        return null;
+      },
+      reset() {},
+      scrollIntoView() {},
+      focus() {},
+    };
+    return el;
+  }
+
+  for (const m of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) {
+    const el = makeEl(m[1]);
+    if (/\shidden(?=[\s>])/.test(m[0])) el.hidden = true;
+    elementsById.set(m[1], el);
+  }
+
+  const quotaDotEl = makeEl('qh-ta-quota-dot');
+  const quotaToggleEl = elementsById.get('qh-ta-quota-toggle');
+  if (quotaToggleEl) {
+    quotaToggleEl.querySelector = (sel) => (sel === '.ta-quota-pill-dot' ? quotaDotEl : null);
+  }
+
+  const panelDiag = makeEl('p-diag', { panel: 'quota:diag-native' });
+  const panelTokens = makeEl('p-tokens', { panel: 'tokens:native' });
+  const panelReset = makeEl('p-reset', { panel: 'reset:main' });
+  const panels = [panelDiag, panelTokens, panelReset];
+
+  const currencyButtons = [
+    makeEl('', { diagCur: 'USD' }),
+    makeEl('', { diagCur: 'CNY' }),
+    makeEl('', { pricingCur: 'USD' }),
+    makeEl('', { pricingCur: 'CNY' }),
+  ];
+  const pricingTabButtons = [
+    makeEl('', { pricingTab: 'favorites' }),
+    makeEl('', { pricingTab: 'subscriptions' }),
+    makeEl('', { pricingTab: 'all' }),
+  ];
+  const tabButtons = [
+    makeEl('', { tab: 'quota' }),
+    makeEl('', { tab: 'tokens' }),
+    makeEl('', { tab: 'reset' }),
+  ];
+  const primaryTabsEl = elementsById.get('qh-primary-tabs');
+  primaryTabsEl.querySelectorAll = (sel) => (sel === '[data-tab]' ? tabButtons : []);
+  const subTabButtons = {
+    quota: ['all', 'agy-diag', 'gpt', 'opc'].map((subtab) => makeEl('', { subtab })),
+    tokens: ['all', 'agy-token', 'gpt', 'opc'].map((subtab) => makeEl('', { subtab })),
+    reset: ['codex', 'antigravity'].map((subtab) => makeEl('', { subtab })),
+  };
+  for (const [groupKey, btns] of Object.entries(subTabButtons)) {
+    elementsById.get(`qh-subtabs-${groupKey}`).querySelectorAll = (sel) =>
+      sel === '[data-subtab]' ? btns : [];
+  }
+  const brandLogoEls = [];
+  for (const m of html.matchAll(/<span\b[^>]*\bdata-brand-logo="([^"]+)"[^>]*>/g)) {
+    const el = makeEl('', { brandLogo: m[1] });
+    brandLogoEls.push(el);
+    elementsById.set(`brand-logo-${brandLogoEls.length}`, el);
+  }
+
+  const docQuerySelectorAll = (sel) => {
+    if (sel === '.qh-panel') return panels;
+    if (sel === '[data-diag-cur]') return currencyButtons.filter((b) => b.dataset.diagCur !== undefined);
+    if (sel === '[data-pricing-cur]') return currencyButtons.filter((b) => b.dataset.pricingCur !== undefined);
+    if (sel === '[data-pricing-tab]') return pricingTabButtons;
+    if (sel === '[data-brand-logo]') return brandLogoEls;
+    return [];
+  };
+  const docQuerySelector = (sel) => {
+    if (sel === '[data-panel="quota:diag-native"]') return panelDiag;
+    if (sel === '[data-panel="tokens:native"]') return panelTokens;
+    if (sel === '[data-panel="reset:main"]') return panelReset;
+    return null;
+  };
+
+  const documentObj = {
+    documentElement: makeEl('html'),
+    body: makeEl('body'),
+    activeElement: null,
+    visibilityState: 'visible',
+    getElementById: (id) => elementsById.get(id) || null,
+    querySelector: docQuerySelector,
+    querySelectorAll: docQuerySelectorAll,
+    createElement: (tag) => makeEl(tag),
+    addEventListener: (t, fn) => {
+      if (!docListeners.has(t)) docListeners.set(t, []);
+      docListeners.get(t).push(fn);
+    },
+  };
+  const windowObj = {
+    location: { search: '', pathname: '/global' },
+    innerWidth: 1024,
+    innerHeight: 768,
+    addEventListener: (t, fn) => {
+      if (!windowListeners.has(t)) windowListeners.set(t, []);
+      windowListeners.get(t).push(fn);
+    },
+    localStorage: {
+      getItem: (k) => (localStorageMap.has(k) ? localStorageMap.get(k) : null),
+      setItem: (k, v) => localStorageMap.set(k, String(v)),
+    },
+    matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+    scrollTo: () => {},
+  };
+
+  class FakeResizeObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      resizeObservers.push(this);
+    }
+    observe(target) {
+      this.targets.push(target);
+    }
+    unobserve() {}
+    disconnect() {}
+  }
+
+  const jsonResponse = (obj) => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify(obj),
+  });
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const iso = (offsetSec) => new Date((nowSec + offsetSec) * 1000).toISOString();
+  const pricingPayload = {
+    ok: true,
+    syncedAt: '2026-12-17T02:00:00.000Z',
+    fx: { rate: 6.71, mode: 'live', stale: false },
+    deepseekStatus: {
+      offPeak: true,
+      period: 'off_peak',
+      reason: 'off_peak_hour',
+      holidayName: null,
+      nextTransitionAt: '2026-12-17T01:00:00.000Z',
+    },
+    allModels: [],
+    activeModels: [],
+    subscriptions: {
+      AGY: { id: 'AGY', name: 'Antigravity', subtitle: 'Google AI Pro', models: [] },
+      GPT: { id: 'GPT', name: 'Codex', subtitle: 'ChatGPT Plus', models: [] },
+      OPC: { id: 'OPC', name: 'OpenCode', subtitle: 'OpenCode Go / Zen', models: [] },
+    },
+    providers: [],
+  };
+  const diagPayload = {
+    ok: true,
+    scope: 'all',
+    rangePreset: '1h',
+    quotaCards: [
+      {
+        id: 'agy-gemini',
+        platform: 'agy',
+        poolKey: 'Gemini',
+        title: 'Antigravity · Gemini',
+        tierBadge: null,
+        available: true,
+        weekCalls: 0,
+        bars: [
+          { label: '5h 限额', remPct: 8, resetSec: nowSec + 3600, level: 'crit', locked: false },
+          { label: '周限额', remPct: 64, resetSec: nowSec + 86400, level: 'ok', locked: false },
+        ],
+      },
+    ],
+    summary: {
+      totalCalls: 0,
+      totalCostUsd: 0,
+      compactionCalls: 0,
+      cacheDropCalls: 0,
+      avgCacheRate: null,
+      inTok: 0,
+      cacheRead: 0,
+      outTok: 0,
+    },
+    facets: { projects: [], models: [] },
+    pagination: { page: 1, pageSize: 20, totalItems: 0, totalPages: 1 },
+    items: [],
+    fx: { rate: 6.71, mode: 'live', stale: false },
+  };
+  const tokensPayload = {
+    ok: true,
+    generatedAt: '2026-12-17T02:00:00.000Z',
+    view: {
+      kpi: {
+        weighted: 15,
+        total: 15,
+        billable: 15,
+        calls: 1,
+        inputTokens: 10,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 5,
+        thinkingTokens: 0,
+        cacheHitRate: 0,
+        activeDays: 1,
+        windowDays: 1,
+        peakByMetric: null,
+        peakDay: null,
+        costUsd: 0.0123,
+      },
+      daily: [],
+      pools: [],
+      models: [
+        {
+          model: 'deepseek-v4.1-flash',
+          pool: 'OPC · Zen',
+          calls: 1,
+          input: 10,
+          cacheRead: 0,
+          output: 5,
+          total: 15,
+          billable: 15,
+          weighted: 15,
+          costUsd: 0.0123,
+          rateSummary: {
+            in: 0.15,
+            cache: 0.003,
+            out: 0.6,
+            supportsOffPeak: true,
+            peakRate: { in: 0.3, cache: 0.006, out: 1.2 },
+            offPeakRate: { in: 0.15, cache: 0.003, out: 0.6 },
+            longContextThreshold: null,
+            longContextRate: null,
+            approx: false,
+            source: 'models.dev',
+          },
+        },
+      ],
+      scenarios: [],
+      projects: [],
+      topConversations: [],
+    },
+  };
+
+  const fetchCalls = [];
+  const quotaCalls = [];
+  const context = {
+    window: windowObj,
+    document: documentObj,
+    console,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Set,
+    Map,
+    JSON,
+    Date,
+    URLSearchParams,
+    AbortController,
+    ResizeObserver: FakeResizeObserver,
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    setTimeout,
+    clearTimeout,
+    setInterval: (fn, ms) => {
+      intervals.push({ fn, ms });
+      return intervals.length;
+    },
+    clearInterval: () => {},
+    fetch: async (url) => {
+      const s = String(url);
+      fetchCalls.push(s);
+      if (s.includes('/api/quota')) {
+        quotaCalls.push(s);
+        const payload = typeof quotaPayload === 'function' ? quotaPayload(s) : quotaPayload || sampleQuotaRuntimePayload();
+        return jsonResponse(payload);
+      }
+      if (s.includes('/api/hub/pricing')) return jsonResponse(pricingPayload);
+      if (s.includes('/api/hub/tokens')) return jsonResponse(tokensPayload);
+      if (s.includes('/api/hub/diag')) return jsonResponse(diagPayloadOverride || diagPayload);
+      if (s.includes('/api/hub/overview') && overviewPayload !== undefined) {
+        return jsonResponse(typeof overviewPayload === 'function' ? overviewPayload(s) : overviewPayload);
+      }
+      if (s.includes('/api/reset-monitor')) return jsonResponse({ ok: true, banner: null, sync: {} });
+      return jsonResponse({ ok: true, cards: [], events: [], dismissedEvents: [] });
+    },
+  };
+
+  vm.runInNewContext(js, context);
+
+  const clickEl = (id) => {
+    const el = elementsById.get(id);
+    assert.ok(el, `element #${id} should exist`);
+    el.dispatch('click');
+  };
+  const clickDatasetOn = (containerId, dataset) => {
+    const btn = documentObj.createElement('button');
+    Object.assign(btn.dataset, dataset);
+    const container = elementsById.get(containerId);
+    assert.ok(container, `container #${containerId} should exist`);
+    container.dispatch('click', { target: btn });
+  };
+  const fireVisibility = (state) => {
+    documentObj.visibilityState = state;
+    for (const fn of docListeners.get('visibilitychange') || []) fn({});
+  };
+  const dispatchDoc = (type, ev) => {
+    for (const fn of docListeners.get(type) || []) fn(ev);
+  };
+  return {
+    context,
+    elementsById,
+    localStorageMap,
+    primaryTabsEl,
+    tabButtons,
+    quotaDotEl,
+    fetchCalls,
+    quotaCalls,
+    clickEl,
+    clickDatasetOn,
+    fireVisibility,
+    dispatchDoc,
+  };
+}
+
+test('runtime header contracts: diag 模型单价 only on 三端总览, DeepSeek pill hides on Codex, and Token tab wires zero auto quota requests', async () => {
+  const env = createHubRuntimeEnv({ quotaPayload: sampleQuotaRuntimePayload() });
+  await waitMs(50);
+
+  const diagDs = env.elementsById.get('qh-diag-ds-pill');
+  const diagPricing = env.elementsById.get('qh-diag-pricing-btn');
+  assert.equal(diagPricing.hidden, false, '模型单价 visible on 三端总览');
+  assert.equal(diagDs.hidden, false, 'DeepSeek status visible on 三端总览');
+  assert.equal(env.quotaCalls.length, 0, 'boot must never query /api/quota');
+
+  env.clickDatasetOn('qh-subtabs-quota', { subtab: 'gpt' });
+  await waitMs(35);
+  assert.equal(diagPricing.hidden, true, '模型单价 hides on Codex diag');
+  assert.equal(diagDs.hidden, true, 'DeepSeek status hides on Codex diag');
+
+  env.clickDatasetOn('qh-subtabs-quota', { subtab: 'opc' });
+  await waitMs(35);
+  assert.equal(diagPricing.hidden, true, '模型单价 hides on OpenCode diag');
+  assert.equal(diagDs.hidden, false, 'DeepSeek status stays visible on OpenCode diag');
+
+  env.clickDatasetOn('qh-subtabs-quota', { subtab: 'all' });
+  await waitMs(35);
+  assert.equal(diagPricing.hidden, false, '模型单价 returns on 三端总览');
+  assert.equal(diagDs.hidden, false);
+
+  // Token topbar has no duplicate billing controls.
+  for (const gone of ['qh-ta-ds-pill', 'qh-ta-curr-sw', 'qh-ta-fx-pill', 'qh-ta-pricing-btn']) {
+    assert.equal(env.elementsById.has(gone), false, `Token tab must not register #${gone}`);
+  }
+
+  // Entering Token tab and switching every sub-tab never auto-fetches /api/quota.
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(45);
+  assert.equal(env.quotaCalls.length, 0, 'opening Token tab must not query /api/quota');
+  for (const subtab of ['gpt', 'opc', 'all']) {
+    env.clickDatasetOn('qh-subtabs-tokens', { subtab });
+    await waitMs(35);
+  }
+  assert.equal(env.quotaCalls.length, 0, 'switching Token sub-tabs must not query /api/quota');
+
+  const section = env.elementsById.get('qh-ta-quota-section');
+  const toggle = env.elementsById.get('qh-ta-quota-toggle');
+  assert.equal(section.hidden, false);
+  assert.ok(section.innerHTML.includes('class="ta-q-rest-bar"'), 'default collapsed state renders single-line rest bar');
+  assert.ok(section.innerHTML.includes('官方实时配额'));
+  assert.ok(section.innerHTML.includes('可选按需 · 仅手动点击时查询当前作用域实时配额（默认纯离线零请求）'));
+  assert.ok(section.innerHTML.includes('data-ta-quota-action="query"') && section.innerHTML.includes('查询实时配额'));
+  assert.ok(section.innerHTML.includes('data-ta-quota-action="dismiss"') && section.innerHTML.includes('隐藏'));
+  assert.equal(toggle.getAttribute('data-active'), '0');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(env.quotaDotEl.getAttribute('data-tone'), 'muted');
+
+  // Toggle opens & performs the single manual /api/quota request.
+  env.clickEl('qh-ta-quota-toggle');
+  await waitMs(45);
+  assert.equal(env.quotaCalls.length, 1);
+  assert.equal(env.quotaCalls[0], '/api/quota', 'first manual query must not force');
+  assert.equal(toggle.getAttribute('data-active'), '1');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(env.quotaDotEl.getAttribute('data-tone'), 'crit', 'all-scope lowest remaining (Antigravity 8%) maps to crit');
+  assert.ok(section.innerHTML.includes('class="ta-q-sec-bar"'));
+  assert.ok(section.innerHTML.includes('官方实时模型池额度'));
+  assert.ok(section.innerHTML.includes('手动快照'));
+  assert.ok(section.innerHTML.includes('data-ta-quota-action="refresh"') && section.innerHTML.includes('刷新配额'));
+  assert.ok(section.innerHTML.includes('data-ta-quota-action="collapse"') && section.innerHTML.includes('收起'));
+  assert.ok(section.innerHTML.includes('class="ta-q-grid"'));
+  assert.ok(section.innerHTML.includes('Antigravity · Gemini'), 'all scope includes Antigravity cards');
+  assert.ok(section.innerHTML.includes('Codex'), 'all scope includes Codex card');
+  assert.ok(section.innerHTML.includes('OpenCode'), 'all scope includes OpenCode cards');
+  assert.ok(section.innerHTML.includes('92%') && section.innerHTML.includes('88%'));
+  assert.ok(section.innerHTML.includes('今日 Step') && section.innerHTML.includes('今日 Token'));
+
+  // Switching scope re-renders from cached snapshot with zero new requests.
+  env.clickDatasetOn('qh-subtabs-tokens', { subtab: 'gpt' });
+  await waitMs(35);
+  assert.equal(env.quotaCalls.length, 1);
+  assert.equal(env.quotaDotEl.getAttribute('data-tone'), 'ok', 'Codex-only lowest remaining (88%) maps to ok');
+  assert.ok(section.innerHTML.includes('Codex · 5h') || section.innerHTML.includes('Codex'));
+  assert.ok(section.innerHTML.includes('Codex') && section.innerHTML.includes('92%') && section.innerHTML.includes('88%'));
+  assert.equal(section.innerHTML.includes('OpenCode'), false, 'Codex scope hides OpenCode cards');
+  assert.equal(section.innerHTML.includes('Antigravity · Gemini'), false, 'Codex scope hides Antigravity cards');
+  assert.ok(section.innerHTML.includes('张重置卡'), 'Codex card renders reset card chip');
+
+  env.clickDatasetOn('qh-subtabs-tokens', { subtab: 'opc' });
+  await waitMs(35);
+  assert.equal(env.quotaCalls.length, 1);
+  assert.ok(section.innerHTML.includes('OpenCode') && section.innerHTML.includes('Go') && section.innerHTML.includes('Zen'));
+  assert.ok(section.innerHTML.includes('85%') && section.innerHTML.includes('90%') && section.innerHTML.includes('95%'));
+  assert.equal(section.innerHTML.includes('Codex'), false, 'OpenCode scope hides Codex card');
+  assert.equal(section.innerHTML.includes('Antigravity · Gemini'), false, 'OpenCode scope hides Antigravity cards');
+
+  // Collapse -> snapshot rest bar; topbar toggle re-opens from cache without refetch.
+  env.clickDatasetOn('qh-ta-quota-section', { taQuotaAction: 'collapse' });
+  assert.equal(toggle.getAttribute('data-active'), '0');
+  assert.ok(section.innerHTML.includes('class="ta-q-rest-bar"'));
+  assert.ok(section.innerHTML.includes('Codex') === false && section.innerHTML.includes('OpenCode Go'), 'collapsed snapshot reflects current OpenCode scope');
+  assert.ok(section.innerHTML.includes('手动快照'));
+  assert.ok(section.innerHTML.includes('data-ta-quota-action="expand"') && section.innerHTML.includes('展开详情'));
+
+  env.clickEl('qh-ta-quota-toggle');
+  await waitMs(20);
+  assert.equal(env.quotaCalls.length, 1, 're-opening from cached snapshot must not refetch');
+  assert.equal(toggle.getAttribute('data-active'), '1');
+  assert.ok(section.innerHTML.includes('class="ta-q-grid"'));
+
+  // Forced refresh hits ?force=1.
+  env.clickDatasetOn('qh-ta-quota-section', { taQuotaAction: 'refresh' });
+  await waitMs(45);
+  assert.equal(env.quotaCalls.length, 2);
+  assert.ok(env.quotaCalls[1].includes('/api/quota?force=1'), `refresh must force: ${env.quotaCalls[1]}`);
+
+  // Re-entry reset collapses zone but preserves user dismissal preference & cached data (no auto fetch).
+  env.fireVisibility('hidden');
+  env.fireVisibility('visible');
+  await waitMs(70);
+  assert.equal(env.quotaCalls.length, 2, 'hub reset must not auto-query /api/quota');
+  assert.equal(toggle.getAttribute('data-active'), '0');
+  assert.ok(section.innerHTML.includes('class="ta-q-rest-bar"'));
+  assert.ok(section.innerHTML.includes('展开详情'), 'cached snapshot remains available after reset');
+
+  // Dismiss persists and hides the quota zone entirely.
+  env.clickDatasetOn('qh-ta-quota-section', { taQuotaAction: 'dismiss' });
+  assert.equal(env.localStorageMap.get('qh.taQuotaBarDismissed'), '1');
+  assert.equal(section.hidden, true);
+  assert.equal(section.innerHTML, '');
+  assert.equal(toggle.getAttribute('data-active'), '0');
+});
+
+test('Token analytics money and hover pricing stay in USD even when diagnostics is switched to CNY', async () => {
+  const env = createHubRuntimeEnv({
+    quotaPayload: sampleQuotaRuntimePayload(),
+    initialStorage: { 'qh-diag-currency-v1': 'CNY' },
+  });
+  await waitMs(50);
+
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(45);
+
+  const kpiHtml = env.elementsById.get('qh-ta-kpi-grid').innerHTML;
+  assert.ok(kpiHtml.includes('≈ $0.01'), `Token KPI cost pill must stay USD: ${kpiHtml}`);
+  assert.equal(kpiHtml.includes('¥'), false, 'Token KPI must never render CNY');
+
+  const modelHover = env.context.document.createElement('div');
+  modelHover.dataset.tipKind = 'ta-model';
+  modelHover.dataset.filterModel = 'deepseek-v4.1-flash';
+  env.dispatchDoc('mouseover', { target: modelHover, clientX: 300, clientY: 200 });
+  const tipEl = env.elementsById.get('qh-cursor-tip');
+  assert.equal(tipEl.hidden, false, 'model hover shows the unified #qh-cursor-tip');
+  assert.ok(tipEl.innerHTML.includes('官方 API 单价（每 1M Token · USD）'), `tip source must say USD: ${tipEl.innerHTML}`);
+  assert.ok(tipEl.innerHTML.includes('闲时 $0.15/$0.003/$0.60 · 忙时 2×'), `tip rate summary must stay USD: ${tipEl.innerHTML}`);
+  assert.equal(tipEl.innerHTML.includes('¥'), false, 'Token model hover tip must never render CNY');
+  assert.equal(tipEl.innerHTML.includes('随币种切换'), false, 'Token tooltip copy must not mention currency switching');
+  env.dispatchDoc('mouseout', { target: modelHover, relatedTarget: null });
+  assert.equal(tipEl.hidden, true);
+
+  // Diagnostics & pricing drawer still honor the shared CNY preference.
+  env.clickEl('qh-diag-pricing-btn');
+  await waitMs(25);
+  assert.equal(env.elementsById.get('qh-pricing-unit').textContent, '每百万 Token（CNY）');
+});
+
+test('Token analytics topbar CSS locks three-column centering, folds on narrow screens, and styles the quota zone with themed tokens', () => {
+  const { html, css, js } = readHubUi();
+  const controlsRule = cssRuleBlock(css, '.ta-controls-row');
+  assertCssDeclarations(
+    controlsRule,
+    [
+      ['display', 'grid'],
+      ['grid-template-columns', '1fr auto 1fr'],
+      ['align-items', 'center'],
+      ['gap', '8px'],
+    ],
+    '.ta-controls-row',
+  );
+  assertCssDeclarations(cssRuleBlock(css, '.ta-controls-row > #qh-ta-range-group'), [['justify-self', 'start']], 'range group');
+  assertCssDeclarations(cssRuleBlock(css, '.ta-controls-row > #qh-ta-metric-group'), [['justify-self', 'center']], 'metric group');
+  assertCssDeclarations(cssRuleBlock(css, '.ta-controls-row > #qh-ta-tier-group'), [['justify-self', 'end']], 'tier group');
+  const narrowMatch = css.match(/@media\s*\(max-width:\s*820px\)\s*\{[\s\S]*?\.ta-controls-row\s*\{([^}]*)\}/);
+  assert.ok(narrowMatch, '820px narrow-screen .ta-controls-row fallback must exist');
+  for (const decl of [
+    /display:\s*flex\s*;/,
+    /flex-wrap:\s*wrap\s*;/,
+    /align-items:\s*center\s*;/,
+    /justify-content:\s*space-between\s*;/,
+  ]) {
+    assert.match(narrowMatch[1], decl, 'narrow .ta-controls-row must fall back to wrapping flex row');
+  }
+
+  const pillRule = cssRuleBlock(css, '.ta-quota-pill-btn');
+  assertCssDeclarations(
+    pillRule,
+    [
+      ['height', '26px'],
+      ['padding', '0 9px'],
+      ['border-radius', '999px'],
+      ['border', '1px solid var(--ta-border)'],
+      ['background', 'var(--ta-card)'],
+      ['color', 'var(--ta-fg)'],
+      ['font-size', '11.5px'],
+      ['font-weight', '500'],
+      ['gap', '5px'],
+    ],
+    '.ta-quota-pill-btn',
+  );
+  assert.match(css, /\.ta-quota-pill-btn\[data-active='1'\]\s*\{[^}]*\}/, 'active quota pill style must exist');
+  const dotRule = cssRuleBlock(css, '.ta-quota-pill-dot');
+  assertCssDeclarations(dotRule, [['width', '6px'], ['height', '6px']], '.ta-quota-pill-dot');
+  for (const tone of ['ok', 'warn', 'crit', 'muted']) {
+    assert.match(css, new RegExp(`\\.ta-quota-pill-dot\\[data-tone='${tone}'\\]`), `dot tone ${tone} must be styled`);
+  }
+  for (const selector of ['.ta-quota-zone', '.ta-q-rest-bar', '.ta-q-sec-bar', '.ta-q-grid', '.ta-q-card', '.ta-q-bar-row', '.ta-q-bar-track', '.ta-q-bar-fill', '.ta-q-note']) {
+    assert.ok(css.includes(selector), `hub.css must style ${selector}`);
+  }
+  for (const gone of ['id="qh-ta-ds-pill"', 'id="qh-ta-curr-sw"', 'id="qh-ta-fx-pill"', 'id="qh-ta-pricing-btn"']) {
+    assert.equal(html.includes(gone), false, `index.html must not contain ${gone}`);
+  }
+  for (const dead of ['qh-ta-ds-pill', 'qh-ta-curr-sw', 'qh-ta-fx-pill', 'qh-ta-pricing-btn', 'data-ta-cur']) {
+    assert.equal(js.includes(dead), false, `hub.js must remove dead Token control reference ${dead}`);
+  }
+  assert.equal(/\btitle="/.test(html), false, 'index.html must never use native title tooltips');
+  assert.equal(js.includes('title="'), false, 'hub.js must never emit native title tooltip attributes');
+});
+
+/* ------------------------------------------------------------------ */
+/* Slice B1: 11 frontend review regression fixes                       */
+/* ------------------------------------------------------------------ */
+
+function hubJsonResponse(obj, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => JSON.stringify(obj),
+  };
+}
+
+function sampleAgyOverviewPayload() {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const iso = (offsetSec) => new Date((nowSec + offsetSec) * 1000).toISOString();
+  const win = (remPct, offsetSec, windowMs, windowSec) => ({
+    available: true,
+    remPct,
+    resetAt: iso(offsetSec),
+    windowMs,
+    windowSec,
+  });
+  return {
+    ok: true,
+    fetchedAt: new Date().toISOString(),
+    platforms: {
+      agy: {
+        available: true,
+        stale: false,
+        bankedResetsCount: 2,
+        pools: {
+          gemini: {
+            windows: {
+              '5h': win(45, 3600, 18_000_000, 18000),
+              '7d': win(72, 86400, 604_800_000, 604800),
+            },
+          },
+          claude: {
+            windows: {
+              '5h': win(30, 3600, 18_000_000, 18000),
+              '7d': win(64, 86400, 604_800_000, 604800),
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+function extractCssBlock(css, startIndex) {
+  const open = css.indexOf('{', startIndex);
+  assert.ok(open >= 0, 'CSS block must have an opening brace');
+  let depth = 0;
+  for (let i = open; i < css.length; i += 1) {
+    if (css[i] === '{') depth += 1;
+    else if (css[i] === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return { open, close: i, text: css.slice(startIndex, i + 1) };
+      }
+    }
+  }
+  throw new Error('unbalanced CSS block');
+}
+
+test('#3 三端总览 quota refresh concurrently requests /api/hub/overview for Antigravity cards while single-platform refresh stays /api/quota only', async () => {
+  const emptyDiagPayload = {
+    ok: true,
+    scope: 'all',
+    rangePreset: '1h',
+    quotaCards: [],
+    summary: {
+      totalCalls: 0,
+      totalCostUsd: 0,
+      compactionCalls: 0,
+      cacheDropCalls: 0,
+      avgCacheRate: null,
+      inTok: 0,
+      cacheRead: 0,
+      outTok: 0,
+    },
+    facets: { projects: [], models: [] },
+    pagination: { page: 1, pageSize: 20, totalItems: 0, totalPages: 1 },
+    items: [],
+    fx: { rate: 6.71, mode: 'live', stale: false },
+  };
+  const env = createHubRuntimeEnv({
+    quotaPayload: sampleQuotaRuntimePayload(),
+    diagPayload: emptyDiagPayload,
+    overviewPayload: sampleAgyOverviewPayload(),
+  });
+  await waitMs(50);
+
+  let resolveQuota;
+  const deferredQuota = new Promise((resolve) => {
+    resolveQuota = resolve;
+  });
+  let quotaRequestCount = 0;
+  const originalFetch = env.context.fetch;
+  env.context.fetch = async (url, options) => {
+    const s = String(url);
+    if (s.includes('/api/quota')) {
+      env.fetchCalls.push(s);
+      env.quotaCalls.push(s);
+      quotaRequestCount += 1;
+      if (quotaRequestCount === 1) return deferredQuota;
+      return hubJsonResponse(sampleQuotaRuntimePayload());
+    }
+    return originalFetch(url, options);
+  };
+
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(45);
+  assert.equal(env.quotaCalls.length, 0, 'entering Token tab must not query /api/quota');
+
+  env.clickEl('qh-ta-quota-toggle');
+  await waitMs(10);
+  const overviewCalls = () => env.fetchCalls.filter((u) => u.includes('/api/hub/overview'));
+  assert.equal(env.quotaCalls.length, 1, 'toggle must request /api/quota');
+  assert.equal(env.quotaCalls[0], '/api/quota');
+  assert.equal(overviewCalls().length, 1, '三端总览 must request /api/hub/overview while /api/quota is still pending');
+  assert.equal(overviewCalls()[0], '/api/hub/overview');
+
+  const section = env.elementsById.get('qh-ta-quota-section');
+  resolveQuota(hubJsonResponse(sampleQuotaRuntimePayload()));
+  await waitMs(35);
+  assert.equal(env.quotaCalls.length, 1);
+  assert.ok(section.innerHTML.includes('Antigravity · Gemini'), 'overview must render Antigravity Gemini card');
+  assert.ok(section.innerHTML.includes('Antigravity · Claude'), 'overview must render Antigravity Claude card');
+  assert.ok(section.innerHTML.includes('72%'), 'Gemini card must use overview 7d value');
+  assert.ok(section.innerHTML.includes('64%'), 'Claude card must use overview 7d value');
+  assert.ok(section.innerHTML.includes('储备重置 2 次'), 'overview banked resets count must render');
+
+  const quotaCallsBeforeGpt = env.quotaCalls.length;
+  const overviewBeforeGpt = overviewCalls().length;
+  env.clickDatasetOn('qh-subtabs-tokens', { subtab: 'gpt' });
+  await waitMs(35);
+  env.clickDatasetOn('qh-ta-quota-section', { taQuotaAction: 'refresh' });
+  await waitMs(35);
+  assert.equal(env.quotaCalls.length, quotaCallsBeforeGpt + 1, 'gpt refresh must send one /api/quota request');
+  assert.ok(
+    env.quotaCalls[env.quotaCalls.length - 1].includes('/api/quota?force=1'),
+    `gpt refresh must force quota: ${env.quotaCalls[env.quotaCalls.length - 1]}`,
+  );
+  assert.equal(overviewCalls().length, overviewBeforeGpt, 'single-platform refresh must not request /api/hub/overview');
+});
+
+test('#4 server fetchedAt is preserved and stale Zen is marked cached in both rest bar and expanded card', async () => {
+  const historicalMs = Date.now() - 26 * 3600 * 1000;
+  const base = sampleQuotaRuntimePayload();
+  const payload = {
+    ...base,
+    fetchedAt: new Date(historicalMs).toISOString(),
+    opc: {
+      ...base.opc,
+      zen: { ...base.opc.zen, ok: true, stale: true },
+    },
+  };
+  const env = createHubRuntimeEnv({ quotaPayload: payload });
+  await waitMs(50);
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(45);
+  env.clickEl('qh-ta-quota-toggle');
+  await waitMs(35);
+
+  const clockOf = (ms) => {
+    const g = new Date(ms + 8 * 3600 * 1000);
+    const pad = (x) => String(x).padStart(2, '0');
+    return `${pad(g.getUTCHours())}:${pad(g.getUTCMinutes())}`;
+  };
+  const expectedClock = clockOf(historicalMs);
+  const nowClock = clockOf(Date.now());
+  assert.notEqual(expectedClock, nowClock, 'fixture historical clock must differ from current clock');
+
+  const section = env.elementsById.get('qh-ta-quota-section');
+  const openHtml = section.innerHTML;
+  assert.ok(openHtml.includes(`手动快照 ${expectedClock}`), `expanded meta must show server fetchedAt ${expectedClock}`);
+  assert.ok(openHtml.includes('ta-q-badge-stale'), 'stale card must render cached badge');
+  assert.ok(openHtml.includes('Zen 缓存（已陈旧）'), 'stale Zen must be labeled cached');
+  assert.equal(openHtml.includes('Zen CLI 在线'), false, 'stale Zen must not be labeled online');
+
+  env.clickDatasetOn('qh-ta-quota-section', { taQuotaAction: 'collapse' });
+  const restHtml = section.innerHTML;
+  assert.ok(restHtml.includes(`（${expectedClock} 手动快照）`), 'collapsed snapshot must keep server fetchedAt clock');
+  assert.equal(restHtml.includes(`（${nowClock} 手动快照）`), false, 'collapsed snapshot must not fabricate current time');
+  const restSub = restHtml.match(/<span class="ta-q-rest-sub">([\s\S]*?)<\/span>/)?.[1] || '';
+  assert.ok(restSub.includes('OpenCode Zen 缓存'), 'collapsed snapshot must label stale Zen as cached');
+  assert.equal(restSub.includes('OpenCode Zen 在线'), false, 'collapsed snapshot must not call stale Zen online');
+});
+
+test('#9 failed refresh keeps the last successful cards and prepends a .ta-q-note.is-error banner', async () => {
+  let quotaAttempt = 0;
+  const env = createHubRuntimeEnv({
+    quotaPayload: () => {
+      quotaAttempt += 1;
+      if (quotaAttempt === 1) return sampleQuotaRuntimePayload();
+      return { ok: false, error: 'upstream_500' };
+    },
+  });
+  await waitMs(50);
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(45);
+  env.clickEl('qh-ta-quota-toggle');
+  await waitMs(35);
+  const section = env.elementsById.get('qh-ta-quota-section');
+  assert.ok(section.innerHTML.includes('class="ta-q-card'), 'initial successful load renders cards');
+
+  env.clickDatasetOn('qh-ta-quota-section', { taQuotaAction: 'refresh' });
+  await waitMs(35);
+  const html = section.innerHTML;
+  assert.ok(html.includes('class="ta-q-note is-error"'), 'failed refresh must render error note');
+  assert.ok(html.includes('upstream_500'), 'failed refresh must show error reason');
+  assert.ok(html.includes('上次成功快照'), 'failed refresh must explain retained snapshot');
+  assert.ok(html.includes('class="ta-q-card'), 'failed refresh must retain last successful cards');
+  assert.ok(html.includes('class="ta-q-grid"'), 'retained cards must stay inside the grid');
+  assert.ok(html.includes('92%'), 'retained card data must stay visible');
+});
+
+test('#10 Codex reset-card badge counts only active non-expired cards', async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const iso = (offsetSec) => new Date((nowSec + offsetSec) * 1000).toISOString();
+  const payload = {
+    ...sampleQuotaRuntimePayload(),
+    resetCards: [
+      { id: 'valid', status: 'active', expiresAt: iso(86400) },
+      { id: 'expired-flag', status: 'active', expired: true, expiresAt: iso(86400) },
+      { id: 'expired-at', status: 'active', expiresAt: iso(-3600) },
+    ],
+  };
+  const env = createHubRuntimeEnv({ quotaPayload: payload });
+  await waitMs(50);
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(45);
+  env.clickDatasetOn('qh-subtabs-tokens', { subtab: 'gpt' });
+  await waitMs(35);
+  env.clickEl('qh-ta-quota-toggle');
+  await waitMs(35);
+  const html = env.elementsById.get('qh-ta-quota-section').innerHTML;
+  assert.ok(html.includes('1 张重置卡'), 'only one active unexpired reset card may count');
+  assert.equal(html.includes('2 张重置卡'), false, 'expired flag must be excluded');
+  assert.equal(html.includes('3 张重置卡'), false, 'past expiresAt must be excluded');
+});
+
+test('#11 unavailable Go quota shows disconnected hint and never claims 满额未计时', async () => {
+  const base = sampleQuotaRuntimePayload();
+  const payload = {
+    ...base,
+    opc: {
+      ...base.opc,
+      go: { ok: false, error: 'no_api_key' },
+    },
+  };
+  const env = createHubRuntimeEnv({ quotaPayload: payload });
+  await waitMs(50);
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(45);
+  env.clickDatasetOn('qh-subtabs-tokens', { subtab: 'opc' });
+  await waitMs(35);
+  env.clickEl('qh-ta-quota-toggle');
+  await waitMs(35);
+  const html = env.elementsById.get('qh-ta-quota-section').innerHTML;
+  assert.ok(html.includes('暂未连接（no_api_key）'), 'Go card must show disconnected reason');
+  assert.equal(html.includes('满额未计时'), false, 'unconnected/missing window must not be labeled 满额未计时');
+});
+
+test('#12 .ta-q-grid uses auto-fit minmax(260px, 1fr) and the 820px override comes after the base rule', () => {
+  const { css } = readHubUi();
+  const baseMatch = /(?:^|\n)\.ta-q-grid\s*\{([^}]*)\}/.exec(css);
+  assert.ok(baseMatch, 'base .ta-q-grid rule must exist');
+  assert.match(baseMatch[1], /display:\s*grid\s*;/);
+  assert.match(
+    baseMatch[1],
+    /grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(260px,\s*1fr\)\)\s*;/,
+    'base .ta-q-grid must use auto-fit minmax(260px, 1fr)',
+  );
+  const baseIndex = baseMatch.index + baseMatch[0].indexOf('.ta-q-grid');
+
+  let mediaMatch = null;
+  for (const m of css.matchAll(/@media\s*\(max-width:\s*820px\)\s*\{/g)) {
+    const block = extractCssBlock(css, m.index);
+    if (block.text.includes('.ta-q-grid')) {
+      mediaMatch = { index: m.index, block };
+      break;
+    }
+  }
+  assert.ok(mediaMatch, '820px .ta-q-grid media override must exist');
+  assert.ok(mediaMatch.index > baseIndex, '820px media override must appear after the base .ta-q-grid rule');
+  const mediaGrid = /\.ta-q-grid\s*\{([^}]*)\}/.exec(mediaMatch.block.text);
+  assert.ok(mediaGrid, '820px media block must contain .ta-q-grid');
+  assert.match(mediaGrid[1], /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*;/);
+  const mediaGridIndex = mediaMatch.block.text.indexOf(mediaGrid[0]) + mediaMatch.index;
+  assert.ok(mediaGridIndex > baseIndex, 'responsive .ta-q-grid rule must be declared after base rule');
+  const tail = css.slice(mediaMatch.block.close + 1);
+  assert.equal(
+    /(?:^|\n)\.ta-q-grid\s*\{/.test(tail),
+    false,
+    'no later top-level .ta-q-grid rule may clobber the 820px override',
+  );
+});
+
+test('#13 expanded cards render pace marker/forecast and pool card click toggles active pool linkage', async () => {
+  const env = createHubRuntimeEnv({ quotaPayload: sampleQuotaRuntimePayload() });
+  await waitMs(50);
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(45);
+  env.clickEl('qh-ta-quota-toggle');
+  await waitMs(35);
+  const section = env.elementsById.get('qh-ta-quota-section');
+  const html = section.innerHTML;
+  assert.ok(html.includes('class="ta-q-marker"'), 'expanded bars must render cycle marker');
+  assert.ok(html.includes('class="ta-q-forecast"'), 'expanded bars must render pace forecast');
+  assert.ok(
+    html.includes('data-pace="ok"') || html.includes('data-pace="warn"') || html.includes('data-pace="crit"'),
+    'forecast must carry a pace tier',
+  );
+  assert.ok(html.includes('data-ta-quota-pool="GPT"'), 'Codex card must expose pool key');
+  assert.ok(html.includes('data-ta-quota-pool="OPC · Go"'), 'OpenCode Go card must expose pool key');
+  assert.ok(html.includes('data-ta-quota-pool="OPC · Zen"'), 'OpenCode Zen card must expose pool key');
+  assert.equal(html.includes('is-pool-active'), false);
+
+  env.clickDatasetOn('qh-ta-quota-section', { taQuotaPool: 'GPT' });
+  await waitMs(45);
+  const activeHtml = section.innerHTML;
+  assert.ok(
+    activeHtml.includes('class="ta-q-card is-pool-active" data-platform="gpt" data-ta-quota-pool="GPT"'),
+    'clicking GPT pool card must mark it active',
+  );
+  const filters = env.elementsById.get('qh-ta-active-filters');
+  assert.ok(filters.innerHTML.includes('配额池：Codex'), 'pool click must create linked filter chip');
+
+  env.clickDatasetOn('qh-ta-quota-section', { taQuotaPool: 'GPT' });
+  await waitMs(45);
+  assert.equal(section.innerHTML.includes('is-pool-active'), false, 'clicking active pool card again must clear linkage');
+});
+
+test('#14 collapsed .ta-q-rest-bar summarizes only each pool main window with single-line ellipsis CSS', async () => {
+  const env = createHubRuntimeEnv({
+    quotaPayload: sampleQuotaRuntimePayload(),
+    overviewPayload: sampleAgyOverviewPayload(),
+  });
+  await waitMs(50);
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(45);
+  env.clickEl('qh-ta-quota-toggle');
+  await waitMs(35);
+  const section = env.elementsById.get('qh-ta-quota-section');
+  assert.ok(section.innerHTML.includes('Antigravity · Claude'), 'overview cards loaded before collapse');
+
+  env.clickDatasetOn('qh-ta-quota-section', { taQuotaAction: 'collapse' });
+  const restHtml = section.innerHTML;
+  assert.equal((restHtml.match(/class="ta-q-rest-bar"/g) || []).length, 1, 'collapsed view renders a single rest bar');
+  const sub = restHtml.match(/<span class="ta-q-rest-sub">([\s\S]*?)<\/span>/)?.[1] || '';
+  assert.ok(sub.includes('Gemini 周 72%'), `Gemini main window summary missing: ${sub}`);
+  assert.ok(sub.includes('Claude 周 64%'), `Claude main window summary missing: ${sub}`);
+  assert.ok(sub.includes('Codex 周 88%'), `Codex main window summary missing: ${sub}`);
+  assert.ok(sub.includes('OpenCode Go 周 90%'), `OpenCode Go main window summary missing: ${sub}`);
+  assert.ok(sub.includes('OpenCode Zen 在线'), `OpenCode Zen status summary missing: ${sub}`);
+  assert.equal(sub.includes('5h'), false, 'collapsed summary must not list 5h windows');
+  assert.equal(sub.includes('月'), false, 'collapsed summary must not list monthly windows');
+  assert.equal(sub.includes('今日'), false, 'collapsed summary must not dump Zen step/token metrics');
+  assert.equal(sub.split(' · ').length, 5, `expected one main-window segment per pool: ${sub}`);
+
+  const { css } = readHubUi();
+  assertCssDeclarations(
+    cssRuleBlock(css, '.ta-q-rest-bar'),
+    [['display', 'flex'], ['flex-wrap', 'nowrap']],
+    '.ta-q-rest-bar',
+  );
+  assertCssDeclarations(
+    cssRuleBlock(css, '.ta-q-rest-sub'),
+    [['white-space', 'nowrap'], ['overflow', 'hidden'], ['text-overflow', 'ellipsis']],
+    '.ta-q-rest-sub',
+  );
+});
+
+test('#15 collapsing then re-expanding while the first quota query is pending does not send a second /api/quota', async () => {
+  const env = createHubRuntimeEnv({ quotaPayload: sampleQuotaRuntimePayload() });
+  await waitMs(50);
+  let resolveQuota;
+  const deferred = new Promise((resolve) => {
+    resolveQuota = resolve;
+  });
+  let quotaCallsSeen = 0;
+  const originalFetch = env.context.fetch;
+  env.context.fetch = async (url, options) => {
+    const s = String(url);
+    if (s.includes('/api/quota')) {
+      env.fetchCalls.push(s);
+      env.quotaCalls.push(s);
+      quotaCallsSeen += 1;
+      return deferred;
+    }
+    return originalFetch(url, options);
+  };
+
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(45);
+  env.clickEl('qh-ta-quota-toggle');
+  await waitMs(10);
+  assert.equal(env.quotaCalls.length, 1, 'first open must start one /api/quota query');
+  env.clickEl('qh-ta-quota-toggle');
+  await waitMs(5);
+  env.clickEl('qh-ta-quota-toggle');
+  await waitMs(10);
+  assert.equal(env.quotaCalls.length, 1, 're-expanding while pending must not issue a second /api/quota');
+  assert.equal(quotaCallsSeen, 1);
+
+  resolveQuota(hubJsonResponse(sampleQuotaRuntimePayload()));
+  await waitMs(35);
+  const section = env.elementsById.get('qh-ta-quota-section');
+  const toggle = env.elementsById.get('qh-ta-quota-toggle');
+  assert.equal(env.quotaCalls.length, 1);
+  assert.equal(toggle.getAttribute('data-active'), '1');
+  assert.ok(section.innerHTML.includes('class="ta-q-grid"'), 'resolved pending query renders cards');
+  assert.ok(section.innerHTML.includes('Codex'));
+});
+
+test('#16 10.4% remaining rounds to 10 and maps to crit consistently in topbar dot and card bar', async () => {
+  const base = sampleQuotaRuntimePayload();
+  const payload = {
+    ...base,
+    gpt: { ...base.gpt, rem5h: 10.4, rem7d: 66 },
+  };
+  const env = createHubRuntimeEnv({ quotaPayload: payload });
+  await waitMs(50);
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(45);
+  env.clickDatasetOn('qh-subtabs-tokens', { subtab: 'gpt' });
+  await waitMs(35);
+  env.clickEl('qh-ta-quota-toggle');
+  await waitMs(35);
+  assert.equal(
+    env.quotaDotEl.getAttribute('data-tone'),
+    'crit',
+    '10.4% rounds to 10 and maps to crit in topbar dot',
+  );
+  const html = env.elementsById.get('qh-ta-quota-section').innerHTML;
+  assert.ok(
+    html.includes('<strong class="ta-q-bar-pct" data-tone="crit">10%</strong>'),
+    'card bar percentage must render 10% with crit tone',
+  );
+  assert.ok(
+    html.includes('<div class="ta-q-bar-fill" data-tone="crit" style="width:10%"></div>'),
+    'card progress fill must render 10% with crit tone',
+  );
+  assert.equal(
+    /data-tone="(?:warn|ok)">10%<\/strong>/.test(html),
+    false,
+    '10.4% must not be downgraded to warn/ok by floor-based rounding',
+  );
+});
+
+test('#17 dismiss persists qh.taQuotaBarDismissed=1 and topbar toggle re-open clears it back to 0', async () => {
+  const env = createHubRuntimeEnv({ quotaPayload: sampleQuotaRuntimePayload() });
+  await waitMs(50);
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await waitMs(45);
+  const section = env.elementsById.get('qh-ta-quota-section');
+  const toggle = env.elementsById.get('qh-ta-quota-toggle');
+  assert.equal(section.hidden, false);
+
+  env.clickDatasetOn('qh-ta-quota-section', { taQuotaAction: 'dismiss' });
+  assert.equal(env.localStorageMap.get('qh.taQuotaBarDismissed'), '1', 'dismiss must persist flag=1');
+  assert.equal(section.hidden, true, 'dismissed zone must hide');
+  assert.equal(section.innerHTML, '');
+  assert.equal(toggle.getAttribute('data-active'), '0');
+
+  env.clickEl('qh-ta-quota-toggle');
+  assert.equal(
+    env.localStorageMap.get('qh.taQuotaBarDismissed'),
+    '0',
+    're-opening from topbar toggle must clear persisted dismissal to 0',
+  );
+  assert.equal(section.hidden, false);
+  assert.equal(toggle.getAttribute('data-active'), '1');
+  await waitMs(35);
+  assert.equal(env.quotaCalls.length, 1);
+  assert.ok(section.innerHTML.includes('class="ta-q-grid"'));
 });

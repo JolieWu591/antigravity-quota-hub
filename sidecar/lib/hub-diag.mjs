@@ -4,9 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  appendEffortToModel,
   estimateCallCost,
   formatModelDisplayName,
   getDefaultPricingRegistry,
+  normalizeReasoningEffort,
   resolveModelPricing,
 } from './pricing.mjs';
 
@@ -44,7 +46,7 @@ const DEFAULT_OPENCODE_DB_PATH = path.join(
   'opencode.db',
 );
 const CODEX_INDEX_FILE = 'diag-index-codex.json';
-const CODEX_INDEX_VERSION = 3;
+const CODEX_INDEX_VERSION = 4;
 const MAX_CODEX_SCAN_DEPTH = 8;
 
 function num(value) {
@@ -78,6 +80,42 @@ function firstDefined(...values) {
     if (v !== undefined && v !== null && v !== '') return v;
   }
   return undefined;
+}
+
+function firstPresentValue(...values) {
+  for (const v of values) {
+    if (v !== undefined && v !== null) return { present: true, value: v };
+  }
+  return { present: false, value: undefined };
+}
+
+const DIAG_TRAILING_TIER_PAREN_RE =
+  /\s*\(\s*(?:free\s*\u00b7\s*)?[a-z][a-z0-9_-]{0,19}\s*\)\s*$/i;
+
+/**
+ * Canonical model identity for cache-drop continuity. Strips trailing
+ * reasoning-effort parentheticals (e.g. "(High)", "(Free · Ultra)") while
+ * keeping the underlying model id distinct across different base models.
+ */
+function diagBaseModelKey(model) {
+  let text = String(model ?? '').trim().toLowerCase();
+  if (!text) return '';
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const next = text.replace(DIAG_TRAILING_TIER_PAREN_RE, '').trimEnd();
+    if (next !== text) {
+      text = next;
+      changed = true;
+    }
+  }
+  return text.replace(/\s+/g, ' ');
+}
+
+function modelSearchMiddleDotVariant(model) {
+  const text = String(model ?? '').trim();
+  if (!text) return '';
+  return text.replace(/\s*\(([^()]+)\)\s*$/, ' \u00b7 $1');
 }
 
 function basenameAny(rawPath) {
@@ -726,6 +764,7 @@ export function analyzeConversationCalls(
         gIdx: c.gIdx,
         durSec: Number(c.durSec) || 0,
         model: c.model,
+        effort: c.effort || '',
         pool: c.pool,
         reqId: c.reqId || '',
         inTok,
@@ -763,8 +802,11 @@ export function analyzeConversationCalls(
       continue;
     }
 
-    const prevSameModel = prevByModel.get(c.model) || null;
-    const baseline = prevRegular && prevRegular.model === c.model ? prevRegular : prevSameModel;
+    const baseModelKey = diagBaseModelKey(c.model);
+    const prevSameModel = prevByModel.get(baseModelKey) || null;
+    const prevRegularSameBase =
+      prevRegular && diagBaseModelKey(prevRegular.model) === baseModelKey ? prevRegular : null;
+    const baseline = prevRegularSameBase || prevSameModel;
     const deltaSec =
       baseline && baseline.ts > 0 && c.ts >= baseline.ts
         ? c.ts - baseline.ts
@@ -828,6 +870,7 @@ export function analyzeConversationCalls(
       gIdx: c.gIdx,
       durSec: 0,
       model: c.model,
+      effort: c.effort || '',
       pool: c.pool,
       reqId: c.reqId || '',
       inTok,
@@ -860,7 +903,7 @@ export function analyzeConversationCalls(
     item.adviceZh = classifyDropAdvice(item, false);
     analyzed.push(item);
     prevRegular = item;
-    prevByModel.set(c.model, item);
+    prevByModel.set(baseModelKey, item);
     if (c.ts > 0) prevAnyTs = c.ts;
   }
 
@@ -1132,6 +1175,7 @@ function parseCodexDiagFile(filePath, fallbackMtimeMs) {
   let currentCwd = '';
   let finalCwd = '';
   let currentModel = '';
+  let currentEffort = '';
   let sessionId = '';
   let sessionContextWindow = null;
   let userTitle = '';
@@ -1174,6 +1218,13 @@ function parseCodexDiagFile(filePath, fallbackMtimeMs) {
         firstDefined(payload.context_window, meta.context_window, payload.contextWindow),
       );
       if (Number.isFinite(ctxWindow) && ctxWindow > 0) sessionContextWindow = ctxWindow;
+      const effortField = firstPresentValue(
+        payload.effort,
+        payload.reasoning_effort,
+        meta.effort,
+        meta.reasoning_effort,
+      );
+      if (effortField.present) currentEffort = normalizeReasoningEffort(effortField.value);
     } else if (type === 'turn_context') {
       if (typeof payload.cwd === 'string' && payload.cwd.trim()) {
         currentCwd = payload.cwd.trim();
@@ -1181,6 +1232,16 @@ function parseCodexDiagFile(filePath, fallbackMtimeMs) {
       }
       const model = firstDefined(payload.model, payload.model_name);
       if (typeof model === 'string' && model.trim()) currentModel = model.trim();
+      // A fresh turn_context fully defines the turn's effort: missing or null
+      // values clear any prior turn's effort instead of inheriting it.
+      currentEffort = normalizeReasoningEffort(
+        firstDefined(
+          payload.effort,
+          payload.reasoning_effort,
+          payload.collaboration_mode?.settings?.reasoning_effort,
+          '',
+        ),
+      );
     } else if (typeof payload.cwd === 'string' && payload.cwd.trim() && !currentCwd) {
       currentCwd = payload.cwd.trim();
       finalCwd = currentCwd;
@@ -1225,11 +1286,15 @@ function parseCodexDiagFile(filePath, fallbackMtimeMs) {
       const includesReasoningFalse =
         payload.last_usage_includes_reasoning === false ||
         usage.last_usage_includes_reasoning === false;
+      const effort = normalizeReasoningEffort(
+        firstDefined(payload.effort, payload.reasoning_effort, currentEffort, ''),
+      );
       tokenUsageEntries.push({
         ts: tsMs,
         stepIdx: lineIdx,
         usage,
         model,
+        effort,
         cwd,
         costRaw,
         lastUsageIncludesReasoning: includesReasoningFalse ? false : undefined,
@@ -1240,6 +1305,9 @@ function parseCodexDiagFile(filePath, fallbackMtimeMs) {
     if (type === 'event_msg' && payload.type === 'token_count') {
       const info = payload.info && typeof payload.info === 'object' ? payload.info : payload;
       const model = String(firstDefined(payload.model, info.model, currentModel, 'unknown')).trim() || 'unknown';
+      const effort = normalizeReasoningEffort(
+        firstDefined(payload.effort, payload.reasoning_effort, info.effort, currentEffort, ''),
+      );
       const includesReasoningFalse =
         payload.last_usage_includes_reasoning === false ||
         info.last_usage_includes_reasoning === false ||
@@ -1264,6 +1332,7 @@ function parseCodexDiagFile(filePath, fallbackMtimeMs) {
           stepIdx: lineIdx,
           usage: last,
           model,
+          effort,
           cwd: currentCwd,
           lastUsageIncludesReasoning: includesReasoningFalse ? false : undefined,
         });
@@ -1275,6 +1344,7 @@ function parseCodexDiagFile(filePath, fallbackMtimeMs) {
             stepIdx: lineIdx,
             usage: delta,
             model,
+            effort,
             cwd: currentCwd,
             lastUsageIncludesReasoning: includesReasoningFalse ? false : undefined,
           });
@@ -1314,7 +1384,8 @@ function parseCodexDiagFile(filePath, fallbackMtimeMs) {
       gIdx: i,
       ts: Math.floor(entry.ts / 1000),
       durSec: 0,
-      model: entry.model,
+      model: appendEffortToModel(entry.model, entry.effort),
+      effort: entry.effort || '',
       pool: 'GPT',
       reqId: buildCodexRecordId(resolvedSessionId, i, {
         ts: entry.ts,
@@ -1651,7 +1722,7 @@ function readSessionRows(db, tables, tableName) {
   return map;
 }
 
-function buildOpenCodeDiagCall({ d, row, sessionModel, cls, ts, stepIdx }) {
+function buildOpenCodeDiagCall({ d, row, sessionModel, cls, ts, stepIdx, parentEffort = undefined }) {
   const tokens = normalizeOpenCodeTokens(d.tokens);
   const modelID =
     String(
@@ -1666,6 +1737,16 @@ function buildOpenCodeDiagCall({ d, row, sessionModel, cls, ts, stepIdx }) {
         'unknown',
       ),
     ).trim() || 'unknown';
+  const effort = normalizeReasoningEffort(
+    firstPresentValue(
+      d.model?.variant,
+      d.variant,
+      d.effort,
+      d.reasoning_effort,
+      parentEffort,
+      sessionModel?.variant,
+    ).value,
+  );
 
   const createdMs = normalizeTimestampMs(d.time?.created);
   const completedMs = normalizeTimestampMs(d.time?.completed);
@@ -1680,7 +1761,8 @@ function buildOpenCodeDiagCall({ d, row, sessionModel, cls, ts, stepIdx }) {
     gIdx: stepIdx,
     ts,
     durSec,
-    model: modelID,
+    model: appendEffortToModel(modelID, effort),
+    effort: effort || '',
     pool: cls.pool,
     reqId: row.id !== undefined && row.id !== null ? String(row.id) : '',
     inTok: tokens.input,
@@ -1706,9 +1788,84 @@ function readOpenCodeDiagConversations(DatabaseSyncCtor, dbPath, nowMs) {
     const sessionV1 = readSessionRows(db, tables, 'session');
     const groups = new Map();
     const seenIds = new Set();
+    const parentEffortById = new Map();
 
-    const ingestRow = ({ row, sessionRow, cls }) => {
-      const d = parseJsonLoose(row.data);
+    // Single SELECT per table: parse each row exactly once, collect user-message
+    // explicit variants from the same parsed batch, then process assistant rows.
+    const readParsedRows = (tableName) => {
+      const cols = getTableColumnMap(db, tableName);
+      if (!cols.has('data')) return [];
+      const selectParts = [];
+      const idExpr = colRef('m', cols, 'id');
+      const sessionIdExpr = colRef('m', cols, 'session_id');
+      const timeExpr = colRef('m', cols, 'time_created');
+      const typeExpr = colRef('m', cols, 'type');
+      const parentIdExpr = colRef('m', cols, 'parent_id') || colRef('m', cols, 'parentID');
+      if (idExpr) selectParts.push(`${idExpr} AS id`);
+      if (sessionIdExpr) selectParts.push(`${sessionIdExpr} AS session_id`);
+      if (timeExpr) selectParts.push(`${timeExpr} AS time_created`);
+      if (typeExpr) selectParts.push(`${typeExpr} AS type`);
+      if (parentIdExpr) selectParts.push(`${parentIdExpr} AS parent_id`);
+      selectParts.push(`${colRef('m', cols, 'data')} AS data`);
+      try {
+        const rows = db.prepare(`SELECT ${selectParts.join(', ')} FROM ${tableName} m`).all();
+        const entries = [];
+        for (const row of rows) {
+          const d = parseJsonLoose(row.data);
+          if (!d || typeof d !== 'object') continue;
+          entries.push({ row, d });
+        }
+        return entries;
+      } catch {
+        return [];
+      }
+    };
+
+    const sessionMessageEntries = hasSessionMessage ? readParsedRows('session_message') : [];
+    const messageEntries = hasMessage ? readParsedRows('message') : [];
+
+    const captureUserEffort = (entries, isUserRow) => {
+      for (const { row, d } of entries) {
+        if (!isUserRow(row, d)) continue;
+        const variant = firstPresentValue(
+          d.model?.variant,
+          d.variant,
+          d.effort,
+          d.reasoning_effort,
+        );
+        if (!variant.present) continue;
+        const id = row.id !== undefined && row.id !== null ? String(row.id) : '';
+        if (id) parentEffortById.set(id, variant.value);
+      }
+    };
+    captureUserEffort(
+      sessionMessageEntries,
+      (row, d) => String(row.type ?? '').trim().toLowerCase() === 'user' || d.role === 'user',
+    );
+    captureUserEffort(messageEntries, (_row, d) => d.role === 'user');
+
+    const lookupParentEffort = (d, row) => {
+      const parentId = String(
+        firstDefined(
+          d?.parentID,
+          d?.parentId,
+          d?.parent_id,
+          row?.parent_id,
+          row?.parentId,
+          '',
+        ) || '',
+      );
+      if (!parentId || !parentEffortById.has(parentId)) return undefined;
+      return parentEffortById.get(parentId);
+    };
+
+    const resolveSessionModel = (sessionRow) =>
+      parseSessionModel(sessionRow?.model) || {
+        providerID: sessionRow?.provider_id ?? undefined,
+        id: sessionRow?.model_id ?? undefined,
+      };
+
+    const ingestRow = ({ row, d, sessionRow, cls, parentEffort = undefined }) => {
       if (!d || typeof d !== 'object') return;
       if (!d.tokens || typeof d.tokens !== 'object') return;
       const id = row.id !== undefined && row.id !== null ? String(row.id) : '';
@@ -1717,10 +1874,7 @@ function readOpenCodeDiagConversations(DatabaseSyncCtor, dbPath, nowMs) {
       if (!Number.isFinite(tsMs)) return;
       if (id) seenIds.add(id);
       const sessionId = sanitizeId(row.session_id ?? row.sessionId ?? '') || 'session';
-      const sessionModel = parseSessionModel(sessionRow?.model) || {
-        providerID: sessionRow?.provider_id ?? undefined,
-        id: sessionRow?.model_id ?? undefined,
-      };
+      const sessionModel = resolveSessionModel(sessionRow);
       const groupKey = `${sessionId}::${cls.tier}`;
       let group = groups.get(groupKey);
       if (!group) {
@@ -1731,7 +1885,7 @@ function readOpenCodeDiagConversations(DatabaseSyncCtor, dbPath, nowMs) {
         const projectName = safeProjectName(cwd);
         const title =
           (typeof sessionRow?.title === 'string' && redactTitleCredentials(sessionRow.title.trim())) ||
-          `OpenCode · ${projectName}`;
+          `OpenCode \u00b7 ${projectName}`;
         group = {
           cid: sessionId,
           title,
@@ -1755,86 +1909,47 @@ function readOpenCodeDiagConversations(DatabaseSyncCtor, dbPath, nowMs) {
         cls,
         ts: Math.floor(tsMs / 1000),
         stepIdx,
+        parentEffort,
       });
       group.resolvedCalls.push(call);
     };
 
-    if (hasSessionMessage) {
-      const mCols = getTableColumnMap(db, 'session_message');
-      if (mCols.has('data')) {
-        const hasSessionV2 = tables.has('session_v2');
-        const selectParts = [];
-        const idExpr = colRef('m', mCols, 'id');
-        const sessionIdExpr = colRef('m', mCols, 'session_id');
-        const timeExpr = colRef('m', mCols, 'time_created');
-        if (idExpr) selectParts.push(`${idExpr} AS id`);
-        if (sessionIdExpr) selectParts.push(`${sessionIdExpr} AS session_id`);
-        if (timeExpr) selectParts.push(`${timeExpr} AS time_created`);
-        selectParts.push(`${colRef('m', mCols, 'data')} AS data`);
-        const typeWhere = mCols.has('type') ? " WHERE m.type = 'assistant'" : '';
-        const join = hasSessionV2 ? ' LEFT JOIN session_v2 s ON s.id = m.session_id' : '';
-        const sql = `SELECT ${selectParts.join(', ')} FROM session_message m${join}${typeWhere}`;
-        const rows = db.prepare(sql).all();
-        for (const row of rows) {
-          const d = parseJsonLoose(row.data);
-          if (!d || typeof d !== 'object') continue;
-          const sessionRow = sessionV2.get(String(row.session_id ?? ''));
-          const sessionModel = parseSessionModel(sessionRow?.model) || {
-            providerID: sessionRow?.provider_id ?? undefined,
-            id: sessionRow?.model_id ?? undefined,
-          };
-          const providerID = pickProviderId(
-            d.model?.providerID,
-            d.model?.providerId,
-            d.providerID,
-            d.providerId,
-            sessionModel?.providerID,
-            sessionModel?.providerId,
-          );
-          const cls = classifyDiagOpenCodeProvider(providerID);
-          if (!cls) continue;
-          ingestRow({ row, sessionRow, cls });
-        }
-      }
+    for (const { row, d } of sessionMessageEntries) {
+      const rowType = String(row.type ?? '').trim().toLowerCase();
+      if (rowType === 'user' || d.role === 'user') continue;
+      if (rowType && rowType !== 'assistant' && d.role !== 'assistant') continue;
+      if (!d.tokens || typeof d.tokens !== 'object') continue;
+      const sessionRow = sessionV2.get(String(row.session_id ?? ''));
+      const sessionModel = resolveSessionModel(sessionRow);
+      const providerID = pickProviderId(
+        d.model?.providerID,
+        d.model?.providerId,
+        d.providerID,
+        d.providerId,
+        sessionModel?.providerID,
+        sessionModel?.providerId,
+      );
+      const cls = classifyDiagOpenCodeProvider(providerID);
+      if (!cls) continue;
+      ingestRow({ row, d, sessionRow, cls, parentEffort: lookupParentEffort(d, row) });
     }
 
-    if (hasMessage) {
-      const mCols = getTableColumnMap(db, 'message');
-      if (mCols.has('data')) {
-        const hasSession = tables.has('session');
-        const selectParts = [];
-        const idExpr = colRef('m', mCols, 'id');
-        const sessionIdExpr = colRef('m', mCols, 'session_id');
-        const timeExpr = colRef('m', mCols, 'time_created');
-        if (idExpr) selectParts.push(`${idExpr} AS id`);
-        if (sessionIdExpr) selectParts.push(`${sessionIdExpr} AS session_id`);
-        if (timeExpr) selectParts.push(`${timeExpr} AS time_created`);
-        selectParts.push(`${colRef('m', mCols, 'data')} AS data`);
-        const join = hasSession ? ' LEFT JOIN session s ON s.id = m.session_id' : '';
-        const sql = `SELECT ${selectParts.join(', ')} FROM message m${join}`;
-        const rows = db.prepare(sql).all();
-        for (const row of rows) {
-          const d = parseJsonLoose(row.data);
-          if (!d || typeof d !== 'object') continue;
-          if (d.role !== 'assistant') continue;
-          const sessionRow = sessionV1.get(String(row.session_id ?? ''));
-          const sessionModel = parseSessionModel(sessionRow?.model) || {
-            providerID: sessionRow?.provider_id ?? undefined,
-            id: sessionRow?.model_id ?? undefined,
-          };
-          const providerID = pickProviderId(
-            d.providerID,
-            d.providerId,
-            d.model?.providerID,
-            d.model?.providerId,
-            sessionModel?.providerID,
-            sessionModel?.providerId,
-          );
-          const cls = classifyDiagOpenCodeProvider(providerID);
-          if (!cls) continue;
-          ingestRow({ row, sessionRow, cls });
-        }
-      }
+    for (const { row, d } of messageEntries) {
+      if (d.role !== 'assistant') continue;
+      if (!d.tokens || typeof d.tokens !== 'object') continue;
+      const sessionRow = sessionV1.get(String(row.session_id ?? ''));
+      const sessionModel = resolveSessionModel(sessionRow);
+      const providerID = pickProviderId(
+        d.providerID,
+        d.providerId,
+        d.model?.providerID,
+        d.model?.providerId,
+        sessionModel?.providerID,
+        sessionModel?.providerId,
+      );
+      const cls = classifyDiagOpenCodeProvider(providerID);
+      if (!cls) continue;
+      ingestRow({ row, d, sessionRow, cls, parentEffort: lookupParentEffort(d, row) });
     }
 
     const conversations = [];
@@ -3403,7 +3518,7 @@ export async function queryHubDiagnostics(options = {}) {
     if (pool !== 'all' && e.pool !== pool) continue;
     if (model !== 'all' && e.model !== model && e.rawModel !== model) continue;
     if (searchLow) {
-      const hay = `${e.title || ''}\n${e.projectName || ''}\n${e.cid || ''}\n${e.model || ''}\n${e.rawModel || ''}\n${e.reqId || ''}`.toLowerCase();
+      const hay = `${e.title || ''}\n${e.projectName || ''}\n${e.cid || ''}\n${e.model || ''}\n${e.rawModel || ''}\n${modelSearchMiddleDotVariant(e.model)}\n${modelSearchMiddleDotVariant(e.rawModel)}\n${e.reqId || ''}`.toLowerCase();
       if (!hay.includes(searchLow)) continue;
     }
 

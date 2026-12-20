@@ -411,6 +411,7 @@ test('GET /api/quota deduplicates concurrent probes and /api/hub/diag uses stale
     port: 0,
     dataDir,
     codexDir,
+    openCodeDbPath: path.join(root, 'missing-opencode.db'),
     fetchImpl,
     execImpl,
     embedManager,

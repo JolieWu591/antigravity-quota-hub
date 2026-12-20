@@ -2702,3 +2702,349 @@ test('regression guard: token analytics emits canonical labels and fallback titl
   assert.deepEqual(leaks, [], `legacy abbreviations leaked in visible fields: ${JSON.stringify(leaks)}`);
   assert.equal(visible.some(([, text]) => /GPT · Codex|GPT \(Codex/.test(text)), false);
 });
+
+/* ------------------------------------------------------------------ */
+/* Reasoning effort parsing: Codex JSONL + OpenCode SQLite             */
+/* ------------------------------------------------------------------ */
+
+test('token analytics Codex parses turn_context effort, invalidates v5 cache, and filters by qualified model', async (t) => {
+  const root = makeTempDir(t);
+  const codexDir = path.join(root, 'codex');
+  const dataDir = path.join(root, 'data');
+  const ts = '2026-12-15T02:00:00.000Z';
+  writeCodexFile(codexDir, path.join('2026', '12', 'effort.jsonl'), [
+    {
+      timestamp: ts,
+      type: 'session_meta',
+      payload: { id: 'tok-effort', cwd: 'C:\\repo\\tok-effort', model: 'gpt-6.3-astra' },
+    },
+    { timestamp: ts, type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: 'high' } },
+    tokenUsageRecord(
+      ts,
+      { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100, total_tokens: 1100 },
+      { model: 'gpt-6.3-astra' },
+    ),
+    { timestamp: ts, type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: 'none' } },
+    tokenUsageRecord(
+      '2026-12-15T02:05:00.000Z',
+      { input_tokens: 500, cached_input_tokens: 0, output_tokens: 50, total_tokens: 550 },
+      { model: 'gpt-6.3-astra' },
+    ),
+  ]);
+
+  const first = collectCodexTokenAnalytics({ codexDir, dataDir, nowMs: NOW });
+  assert.equal(first.records.length, 2);
+  const highRec = first.records.find((r) => r.effort === 'High');
+  assert.ok(highRec, 'expected a High effort token record');
+  assert.equal(highRec.model, 'gpt-6.3-astra (High)');
+  assert.ok(highRec.costUsd > 0);
+  const noneRec = first.records.find((r) => r.effort === '');
+  assert.ok(noneRec);
+  assert.equal(noneRec.model, 'gpt-6.3-astra');
+
+  const cachePath = path.join(dataDir, 'token-index-codex.json');
+  const cache = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+  assert.equal(cache.version, 6);
+  cache.version = 5;
+  for (const entry of Object.values(cache.files)) {
+    for (const record of entry.records) {
+      record.model = 'gpt-6.3-astra';
+      record.effort = '';
+    }
+  }
+  fs.writeFileSync(cachePath, JSON.stringify(cache));
+
+  const rescanned = collectCodexTokenAnalytics({ codexDir, dataDir, nowMs: NOW });
+  assert.equal(rescanned.parsedFiles, 1);
+  assert.equal(rescanned.cacheHits, 0);
+  assert.ok(rescanned.records.some((r) => r.model === 'gpt-6.3-astra (High)' && r.effort === 'High'));
+  assert.equal(JSON.parse(fs.readFileSync(cachePath, 'utf8')).version, 6);
+
+  const hub = await collectHubTokenAnalytics({
+    codexDir,
+    dataDir,
+    openCodeDbPath: path.join(root, 'missing.db'),
+    scope: 'gpt',
+    range: '30d',
+    nowMs: NOW,
+  });
+  assert.ok(hub.view.models.some((m) => m.model === 'GPT-6.3 Astra (High)'));
+  assert.ok(hub.view.models.some((m) => m.model === 'GPT-6.3 Astra'));
+  assert.ok(hub.view.topConversations.some((c) => c.topModel === 'GPT-6.3 Astra (High)'));
+  const highModelRow = hub.view.models.find((m) => m.model === 'GPT-6.3 Astra (High)');
+  assert.ok(highModelRow.costUsd > 0);
+
+  const filtered = await collectHubTokenAnalytics({
+    codexDir,
+    dataDir,
+    openCodeDbPath: path.join(root, 'missing.db'),
+    scope: 'gpt',
+    range: '30d',
+    model: 'GPT-6.3 Astra (High)',
+    nowMs: NOW,
+  });
+  assert.equal(filtered.view.kpi.calls, 1);
+  assert.equal(filtered.view.kpi.totalTokens, 1100);
+  assert.ok(filtered.view.kpi.costUsd > 0);
+});
+
+test('token analytics OpenCode reads model.variant, legacy parentID variant, prices correctly and filters', async (t) => {
+  const root = makeTempDir(t);
+  const dbPath = path.join(root, 'opencode.db');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, title TEXT);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+      CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.prepare('INSERT INTO session_v2 VALUES (?, ?, ?)').run('tok-v2', 'C:\\repo\\tok-v2', 'Tok V2');
+    db.prepare('INSERT INTO session VALUES (?, ?, ?)').run('tok-v1', 'C:\\repo\\tok-v1', 'Tok V1');
+    const insV2 = db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)');
+    const insV1 = db.prepare('INSERT INTO message VALUES (?, ?, ?, ?)');
+    insV2.run(
+      'tok-high',
+      'tok-v2',
+      'assistant',
+      Date.parse('2026-12-15T02:00:00.000Z'),
+      JSON.stringify({
+        model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash', variant: 'high' },
+        tokens: { input: 1000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } },
+      }),
+    );
+    insV2.run(
+      'tok-default',
+      'tok-v2',
+      'assistant',
+      Date.parse('2026-12-15T02:10:00.000Z'),
+      JSON.stringify({
+        model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash', variant: 'default' },
+        tokens: { input: 800, output: 80, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+    );
+    insV1.run(
+      'tok-user-parent',
+      'tok-v1',
+      Date.parse('2026-12-15T02:20:00.000Z'),
+      JSON.stringify({ role: 'user', model: { variant: 'high' } }),
+    );
+    insV1.run(
+      'tok-legacy-child',
+      'tok-v1',
+      Date.parse('2026-12-15T02:30:00.000Z'),
+      JSON.stringify({
+        role: 'assistant',
+        providerID: 'opencode',
+        modelID: 'deepseek-v4.1-flash-free',
+        parentID: 'tok-user-parent',
+        tokens: { input: 600, output: 60, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+    );
+  } finally {
+    db.close();
+  }
+
+  const raw = await collectOpenCodeTokenAnalytics({ openCodeDbPath: dbPath, range: 'all', nowMs: NOW });
+  assert.equal(raw.available, true);
+  assert.equal(raw.records.length, 3);
+  const rawHigh = raw.records.find((r) => r.recordId === 'tok-high');
+  assert.equal(rawHigh.model, 'deepseek-v4.1-flash (High)');
+  assert.equal(rawHigh.effort, 'High');
+  assert.ok(rawHigh.costUsd > 0);
+  const rawDefault = raw.records.find((r) => r.recordId === 'tok-default');
+  assert.equal(rawDefault.model, 'deepseek-v4.1-flash');
+  assert.equal(rawDefault.effort, '');
+  assert.ok(rawDefault.costUsd > 0);
+  const rawLegacy = raw.records.find((r) => r.recordId === 'tok-legacy-child');
+  assert.equal(rawLegacy.model, 'deepseek-v4.1-flash-free (High)');
+  assert.equal(rawLegacy.effort, 'High');
+  assert.ok(rawLegacy.costUsd > 0);
+
+  const hub = await collectHubTokenAnalytics({
+    codexDir: path.join(root, 'empty-codex'),
+    openCodeDbPath: dbPath,
+    scope: 'opc',
+    range: 'all',
+    nowMs: NOW,
+  });
+  assert.ok(hub.view.models.some((m) => m.model === 'DeepSeek V4.1 Flash (High)'));
+  assert.ok(hub.view.models.some((m) => m.model === 'DeepSeek V4.1 Flash'));
+  assert.ok(hub.view.models.some((m) => m.model === 'DeepSeek V4.1 Flash (Free · High)'));
+  assert.ok(hub.view.topConversations.some((c) => c.topModel === 'DeepSeek V4.1 Flash (High)'));
+  for (const row of hub.view.models) assert.ok(row.costUsd > 0, `${row.model} cost should be > 0`);
+
+  const filteredHigh = await collectHubTokenAnalytics({
+    codexDir: path.join(root, 'empty-codex'),
+    openCodeDbPath: dbPath,
+    scope: 'opc',
+    range: 'all',
+    model: 'DeepSeek V4.1 Flash (High)',
+    nowMs: NOW,
+  });
+  assert.equal(filteredHigh.view.kpi.calls, 1);
+  assert.equal(filteredHigh.view.kpi.totalTokens, 1120);
+  assert.ok(filteredHigh.view.kpi.costUsd > 0);
+
+  const filteredFree = await collectHubTokenAnalytics({
+    codexDir: path.join(root, 'empty-codex'),
+    openCodeDbPath: dbPath,
+    scope: 'opc',
+    range: 'all',
+    model: 'DeepSeek V4.1 Flash (Free · High)',
+    nowMs: NOW,
+  });
+  assert.equal(filteredFree.view.kpi.calls, 1);
+  assert.equal(filteredFree.view.kpi.totalTokens, 660);
+  assert.ok(filteredFree.view.kpi.costUsd > 0);
+});
+
+test('token analytics Codex turn_context with missing or null effort clears prior effort', (t) => {
+  const root = makeTempDir(t);
+  const codexDir = path.join(root, 'codex');
+  const dataDir = path.join(root, 'data');
+  const ts = '2026-12-15T02:00:00.000Z';
+  writeCodexFile(codexDir, path.join('2026', '12', 'effort-missing.jsonl'), [
+    {
+      timestamp: ts,
+      type: 'session_meta',
+      payload: { id: 'tok-effort-missing', cwd: 'C:\\repo\\tok-effort-missing', model: 'gpt-6.3-astra' },
+    },
+    { timestamp: ts, type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: 'high' } },
+    tokenUsageRecord(
+      ts,
+      { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100, total_tokens: 1100 },
+      { model: 'gpt-6.3-astra' },
+    ),
+    { timestamp: ts, type: 'turn_context', payload: { model: 'gpt-6.3-astra' } },
+    tokenUsageRecord(
+      '2026-12-15T02:01:00.000Z',
+      { input_tokens: 500, cached_input_tokens: 0, output_tokens: 50, total_tokens: 550 },
+      { model: 'gpt-6.3-astra' },
+    ),
+  ]);
+  writeCodexFile(codexDir, path.join('2026', '12', 'effort-null.jsonl'), [
+    {
+      timestamp: ts,
+      type: 'session_meta',
+      payload: { id: 'tok-effort-null', cwd: 'C:\\repo\\tok-effort-null', model: 'gpt-6.3-astra' },
+    },
+    { timestamp: ts, type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: 'high' } },
+    tokenUsageRecord(
+      ts,
+      { input_tokens: 1200, cached_input_tokens: 0, output_tokens: 120, total_tokens: 1320 },
+      { model: 'gpt-6.3-astra' },
+    ),
+    { timestamp: ts, type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: null } },
+    tokenUsageRecord(
+      '2026-12-15T02:01:00.000Z',
+      { input_tokens: 400, cached_input_tokens: 0, output_tokens: 40, total_tokens: 440 },
+      { model: 'gpt-6.3-astra' },
+    ),
+  ]);
+
+  const result = collectCodexTokenAnalytics({ codexDir, dataDir, nowMs: NOW });
+  assert.equal(result.records.length, 4);
+  const high = result.records.filter((r) => r.effort === 'High');
+  assert.equal(high.length, 2);
+  for (const record of high) assert.equal(record.model, 'gpt-6.3-astra (High)');
+  const cleared = result.records.filter((r) => r.effort === '');
+  assert.equal(cleared.length, 2);
+  for (const record of cleared) assert.equal(record.model, 'gpt-6.3-astra');
+});
+
+test('token analytics OpenCode session_message parent variant fallback and explicit empty variant', async (t) => {
+  const root = makeTempDir(t);
+  const dbPath = path.join(root, 'opencode.db');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, title TEXT, model TEXT);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?)').run(
+      'tok-v2',
+      'C:\\repo\\tok-v2',
+      'Tok V2',
+      JSON.stringify({ id: 'deepseek-v4.1-flash', variant: 'low' }),
+    );
+    const ins = db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)');
+    ins.run(
+      'tok-v2-user',
+      'tok-v2',
+      'user',
+      Date.parse('2026-12-15T02:00:00.000Z'),
+      JSON.stringify({ model: { variant: 'high' } }),
+    );
+    ins.run(
+      'tok-v2-child',
+      'tok-v2',
+      'assistant',
+      Date.parse('2026-12-15T02:01:00.000Z'),
+      JSON.stringify({
+        model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash' },
+        parentID: 'tok-v2-user',
+        tokens: { input: 1000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } },
+      }),
+    );
+    ins.run(
+      'tok-v2-empty-user',
+      'tok-v2',
+      'user',
+      Date.parse('2026-12-15T02:02:00.000Z'),
+      JSON.stringify({ model: { variant: 'high' } }),
+    );
+    ins.run(
+      'tok-v2-empty-child',
+      'tok-v2',
+      'assistant',
+      Date.parse('2026-12-15T02:03:00.000Z'),
+      JSON.stringify({
+        model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash', variant: '' },
+        parentID: 'tok-v2-empty-user',
+        tokens: { input: 700, output: 70, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+    );
+    ins.run(
+      'tok-v2-empty-top',
+      'tok-v2',
+      'assistant',
+      Date.parse('2026-12-15T02:04:00.000Z'),
+      JSON.stringify({
+        model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash' },
+        variant: '',
+        parentID: 'tok-v2-empty-user',
+        tokens: { input: 600, output: 60, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+    );
+  } finally {
+    db.close();
+  }
+
+  const raw = await collectOpenCodeTokenAnalytics({ openCodeDbPath: dbPath, range: 'all', nowMs: NOW });
+  assert.equal(raw.available, true);
+  assert.equal(raw.records.length, 3);
+  const child = raw.records.find((r) => r.recordId === 'tok-v2-child');
+  assert.equal(child.model, 'deepseek-v4.1-flash (High)');
+  assert.equal(child.effort, 'High');
+  assert.ok(child.costUsd > 0);
+  const emptyChild = raw.records.find((r) => r.recordId === 'tok-v2-empty-child');
+  assert.equal(emptyChild.model, 'deepseek-v4.1-flash');
+  assert.equal(emptyChild.effort, '');
+  assert.ok(emptyChild.costUsd > 0);
+  const emptyTop = raw.records.find((r) => r.recordId === 'tok-v2-empty-top');
+  assert.equal(emptyTop.model, 'deepseek-v4.1-flash');
+  assert.equal(emptyTop.effort, '');
+  assert.ok(emptyTop.costUsd > 0);
+
+  const hub = await collectHubTokenAnalytics({
+    codexDir: path.join(root, 'empty-codex'),
+    openCodeDbPath: dbPath,
+    scope: 'opc',
+    range: 'all',
+    nowMs: NOW,
+  });
+  assert.equal(hub.view.kpi.calls, 3);
+  assert.ok(hub.view.models.some((m) => m.model === 'DeepSeek V4.1 Flash (High)'));
+  assert.ok(hub.view.models.some((m) => m.model === 'DeepSeek V4.1 Flash'));
+});

@@ -70,12 +70,12 @@
             </div>
             <div class="diag-top-right">
               <span id="qh-diag-ds-pill" class="qh-ds-pill diag-badge-tip qh-ds-tip" role="status" tabindex="0" data-tip="DeepSeek 分时计价状态" aria-label="DeepSeek 分时计价状态">DeepSeek …</span>
+              <button type="button" id="qh-diag-pricing-btn" class="diag-btn qh-pricing-open-btn" aria-label="查看官方 API 模型单价目录">模型单价</button>
               <div id="qh-diag-curr-sw" class="diag-seg" role="group" aria-label="币种切换">
                 <button type="button" class="diag-seg-btn active" data-diag-cur="USD" aria-pressed="true">$ USD</button>
                 <button type="button" class="diag-seg-btn" data-diag-cur="CNY" aria-pressed="false">¥ CNY</button>
               </div>
               <span id="qh-diag-fx-pill" class="diag-fx-pill diag-num" aria-label="当前参考汇率" data-qh-tip="当前参考汇率（优先同步实时汇率，离线时回退缓存或默认参考值）">$1 ≈ ¥7.25</span>
-              <button type="button" id="qh-diag-pricing-btn" class="diag-btn qh-pricing-open-btn" aria-label="查看官方 API 模型单价目录">模型单价</button>
               <button type="button" id="qh-diag-refresh" class="diag-icon-btn" aria-label="刷新实时额度与请求明细（Shift+点击强制重扫）" data-qh-tip="刷新（Shift+点击强制重扫）">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M21 12a9 9 0 1 1-2.64-6.36" />
@@ -176,13 +176,10 @@
                 </div>
               </div>
               <div class="ta-topbar-actions">
-                <span id="qh-ta-ds-pill" class="qh-ds-pill diag-badge-tip qh-ds-tip" role="status" tabindex="0" data-tip="DeepSeek 分时计价状态" aria-label="DeepSeek 分时计价状态">DeepSeek …</span>
-                <div id="qh-ta-curr-sw" class="diag-seg" role="group" aria-label="币种切换">
-                  <button type="button" class="diag-seg-btn active" data-ta-cur="USD" aria-pressed="true">$ USD</button>
-                  <button type="button" class="diag-seg-btn" data-ta-cur="CNY" aria-pressed="false">¥ CNY</button>
-                </div>
-                <span id="qh-ta-fx-pill" class="diag-fx-pill diag-num" aria-label="当前参考汇率" data-qh-tip="当前参考汇率（优先同步实时汇率，离线时回退缓存或默认参考值）">$1 ≈ ¥7.25</span>
-                <button type="button" id="qh-ta-pricing-btn" class="diag-btn qh-pricing-open-btn" aria-label="查看官方 API 模型单价目录">模型单价</button>
+                <button type="button" id="qh-ta-quota-toggle" class="ta-quota-pill-btn" data-active="0" aria-expanded="false" data-qh-tip="按需查询或展开/收起实时配额（默认折叠，绝不后台轮询）" aria-label="实时配额">
+                  <span class="ta-quota-pill-dot" aria-hidden="true"></span>
+                  <span id="qh-ta-quota-toggle-label">实时配额</span>
+                </button>
                 <button type="button" id="qh-ta-refresh" class="diag-icon-btn" aria-label="刷新统计数据（Shift+点击强制重算）" data-qh-tip="刷新（Shift+点击强制重算）">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M21 12a9 9 0 1 1-2.64-6.36" />
@@ -220,6 +217,8 @@
 
           <div id="qh-ta-error" class="qh-rm-error-banner" role="alert" hidden></div>
           <div id="qh-ta-notice" class="qh-tok-notice" role="status" hidden></div>
+
+          <section id="qh-ta-quota-section" class="ta-quota-zone" aria-label="实时配额"></section>
 
           <section id="qh-ta-kpi-grid" class="ta-kpi-grid" aria-label="Token 核心指标"></section>
 

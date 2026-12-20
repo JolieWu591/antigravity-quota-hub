@@ -918,14 +918,12 @@
   }
 
   function fmtMoney(usd) {
-    const u = Math.max(0, Number(usd) || 0);
-    const isCny = diagState.currency === 'CNY' && diagState.fxRate > 0;
-    const val = isCny ? u * diagState.fxRate : u;
-    const sym = isCny ? '¥' : '$';
-    if (val <= 0) return `${sym}0.00`;
-    if (val < 0.01) return `<${sym}0.01`;
-    if (val < 10) return `${sym}${val.toFixed(2)}`;
-    return `${sym}${val.toFixed(1)}`;
+    // Token Analytics is locked to USD 1:1 with chuanban-token-analytics; only diagnostics & pricing drawer follow the shared currency pref.
+    const val = Math.max(0, Number(usd) || 0);
+    if (val <= 0) return '$0.00';
+    if (val < 0.01) return '<$0.01';
+    if (val < 10) return `$${val.toFixed(2)}`;
+    return `$${val.toFixed(1)}`;
   }
 
   function fmtUnitPriceNow(usd) {
@@ -938,6 +936,8 @@
     const orchMatch = s.match(/^Orchestrator\s*\((.+)\)$/i);
     if (orchMatch) return `Orch · ${orchMatch[1].trim()}`;
     s = s.replace(/^(?:google|anthropic|openai|deepseek|opencode|xai|meta|mistral)\s*[/:]\s*/i, '');
+    // 1:1 chuanban-diag: trailing "(High)" / "(Free · High)" effort/plan suffix joins with middle dots.
+    s = s.replace(/\s*\(([^()]+)\)$/, ' · $1');
     return s.trim();
   }
 
@@ -975,6 +975,8 @@
 
     syncCurrencyControls();
     syncDeepSeekPills();
+    const pricingBtn = document.getElementById('qh-diag-pricing-btn');
+    if (pricingBtn) pricingBtn.hidden = scope !== 'all';
     const rangeSw = document.getElementById('qh-diag-range-sw');
     if (rangeSw) {
       for (const btn of rangeSw.querySelectorAll('[data-drange]')) {
@@ -1578,6 +1580,29 @@
     calls: { kpiTitle: '总调用次数', label: '调用次数' },
   };
 
+  const TA_QUOTA_DISMISSED_KEY = 'qh.taQuotaBarDismissed';
+
+  function readTaQuotaDismissed() {
+    try {
+      const raw = window.localStorage.getItem(TA_QUOTA_DISMISSED_KEY);
+      return raw === '1' || raw === 'true';
+    } catch {
+      return false;
+    }
+  }
+
+  function writeTaQuotaDismissed(dismissed) {
+    try {
+      window.localStorage.setItem(TA_QUOTA_DISMISSED_KEY, dismissed ? '1' : '0');
+    } catch {}
+  }
+
+  function setTaQuotaDismissed(dismissed) {
+    const next = Boolean(dismissed);
+    taState.quotaBarDismissed = next;
+    writeTaQuotaDismissed(next);
+  }
+
   const taState = {
     range: '30d',
     metric: 'weighted', // weighted | total | billable | calls
@@ -1602,6 +1627,15 @@
     cardsSeq: 0,
     abortController: null,
     searchTimer: null,
+    // On-demand realtime quota zone (folded by default; zero background polling).
+    quotaOpen: false,
+    quotaBarDismissed: readTaQuotaDismissed(),
+    quotaLoading: false,
+    quotaData: null,
+    quotaAgyOverview: null,
+    quotaFetchedAtMs: 0,
+    quotaError: '',
+    quotaFetchSeq: 0,
   };
 
   function resetTokensViewState() {
@@ -1707,8 +1741,732 @@
     for (const btn of document.querySelectorAll('#qh-ta-breakdown-tabs [data-tatab]')) {
       btn.classList.toggle('active', btn.dataset.tatab === taState.tab);
     }
-    syncCurrencyControls();
-    syncDeepSeekPills();
+    taRenderQuotaZone();
+  }
+
+  function taQuotaNumOrNull(v) {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function taQuotaIsoToSec(v) {
+    if (typeof v === 'number' && Number.isFinite(v)) return v > 1e12 ? Math.floor(v / 1000) : Math.floor(v);
+    const ms = Date.parse(String(v || ''));
+    return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
+  }
+
+  function taQuotaTone(remPct) {
+    const raw = taQuotaNumOrNull(remPct);
+    if (raw === null) return 'muted';
+    const n = Math.round(raw);
+    if (n <= 10) return 'crit';
+    if (n <= 25) return 'warn';
+    return 'ok';
+  }
+
+  function taQuotaWindowSec(explicit, labelHint) {
+    const ws = Number(explicit);
+    if (Number.isFinite(ws) && ws > 0) return Math.round(ws);
+    const hay = String(labelHint || '').toLowerCase();
+    if (/月|30d|month/.test(hay)) return 2592000;
+    if (/周|7d|week/.test(hay)) return 604800;
+    if (/5h|5\s*小时|five.?hour/.test(hay)) return 18000;
+    return 0;
+  }
+
+  function taQuotaParseMs(value) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      return value > 1e12 ? Math.round(value) : Math.round(value * 1000);
+    }
+    const ms = Date.parse(String(value || ''));
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  }
+
+  function taQuotaResolveFetchedAtMs(data, agyOverview, overviewJson) {
+    const scope = taActiveScope();
+    const candidates = [];
+    const push = (value) => {
+      const ms = taQuotaParseMs(value);
+      if (ms > 0) candidates.push(ms);
+    };
+    push(data?.fetchedAt);
+    push(data?.observedAt);
+    push(data?.staleAt);
+    push(overviewJson?.fetchedAt);
+    push(agyOverview?.fetchedAt);
+    push(agyOverview?.updatedAt);
+    if (scope === 'all' || scope === 'gpt') {
+      push(data?.gpt?.observedAt);
+      push(data?.gpt?.staleAt);
+    }
+    if (scope === 'all' || scope === 'opc') {
+      push(data?.opc?.go?.observedAt);
+      push(data?.opc?.go?.staleAt);
+      push(data?.opc?.zen?.observedAt);
+      push(data?.opc?.zen?.staleAt);
+    }
+    return candidates.length ? candidates[0] : Date.now();
+  }
+
+  function taQuotaClock(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return '--:--';
+    const g = new Date(n + 8 * 3600 * 1000);
+    if (Number.isNaN(g.getTime())) return '--:--';
+    const pad = (x) => String(x).padStart(2, '0');
+    return `${pad(g.getUTCHours())}:${pad(g.getUTCMinutes())}`;
+  }
+
+  function taQuotaDerivePoolKey(platform, rawPoolKey, subPool, title) {
+    const pk = String(rawPoolKey || '').trim();
+    if (pk) return pk;
+    if (platform === 'gpt') return 'GPT';
+    if (platform === 'opc') {
+      if (subPool === 'Go' || subPool === 'Zen') return `OPC · ${subPool}`;
+      const text = String(title || '');
+      if (/\bgo\b/i.test(text)) return 'OPC · Go';
+      if (/\bzen\b/i.test(text)) return 'OPC · Zen';
+      return '';
+    }
+    if (platform === 'agy') {
+      const text = String(title || '');
+      if (/gemini/i.test(text)) return 'Gemini';
+      if (/claude/i.test(text)) return 'Claude';
+    }
+    return '';
+  }
+
+  function taQuotaNormalizeCard(card) {
+    if (!card || typeof card !== 'object') return null;
+    const platform = String(card.platform || '').toLowerCase();
+    const rawTitle = card.title || platformBaseDisplayName(platform) || '';
+    const bars = (Array.isArray(card.bars) ? card.bars : []).map((b) => {
+      if (!b || typeof b !== 'object') return null;
+      const label = String(b.label || '限额');
+      const shortLabel =
+        b.shortLabel ||
+        (/月/.test(label) ? '月' : /周/.test(label) ? '周' : /5h/i.test(label) ? '5h' : label);
+      const resetSec =
+        b.resetSec !== undefined && b.resetSec !== null
+          ? Number(b.resetSec) || 0
+          : taQuotaIsoToSec(b.resetAt || b.resetsAt);
+      return {
+        label,
+        shortLabel,
+        remPct: taQuotaNumOrNull(b.remPct),
+        resetSec,
+        windowSec: taQuotaWindowSec(b.windowSec, `${shortLabel} ${label}`),
+        locked: Boolean(b.locked),
+      };
+    }).filter(Boolean);
+    return {
+      platform,
+      poolKey: taQuotaDerivePoolKey(platform, card.poolKey, String(card.subPool || ''), rawTitle),
+      title: formalizePlatformPoolTitle(rawTitle),
+      subPool: String(card.subPool || ''),
+      tierBadge: String(card.tierBadge || ''),
+      available: card.available !== false,
+      stale: Boolean(card.stale),
+      unavailableReason: String(card.unavailableReason || ''),
+      resetCardBadge: String(card.resetCardBadge || ''),
+      bars,
+      zenSummary: card.zenSummary && typeof card.zenSummary === 'object' ? card.zenSummary : null,
+    };
+  }
+
+  function taQuotaBuildGptCard(data) {
+    const gpt = data?.gpt;
+    if (!gpt || typeof gpt !== 'object') return null;
+    const ok = Boolean(gpt.ok);
+    const resetCards = Array.isArray(data?.resetCards) ? data.resetCards : [];
+    const activeResetCount = resetCards.filter(
+      (card) =>
+        card &&
+        card.status === 'active' &&
+        !card.expired &&
+        (!card.expiresAt || Date.parse(card.expiresAt) > Date.now()),
+    ).length;
+    const rem5h = ok ? taQuotaNumOrNull(gpt.rem5h) : null;
+    const rem7d = ok ? taQuotaNumOrNull(gpt.rem7d) : null;
+    const weeklyExhausted = ok && rem7d !== null && rem7d <= 0;
+    return taQuotaNormalizeCard({
+      platform: 'gpt',
+      poolKey: 'GPT',
+      title: 'Codex',
+      available: ok,
+      stale: Boolean(ok && gpt.stale),
+      unavailableReason: ok ? '' : gpt.error || '',
+      resetCardBadge: activeResetCount > 0 ? `${activeResetCount} 张重置卡` : '',
+      bars: ok
+        ? [
+            {
+              label: '5h 限额',
+              shortLabel: '5h',
+              remPct: rem5h,
+              resetSec: taQuotaIsoToSec(gpt.reset5hAt),
+              windowSec: 18000,
+              locked: weeklyExhausted,
+            },
+            {
+              label: '周限额',
+              shortLabel: '周',
+              remPct: rem7d,
+              resetSec: taQuotaIsoToSec(gpt.reset7dAt),
+              windowSec: 604800,
+              locked: false,
+            },
+          ]
+        : [],
+    });
+  }
+
+  function taQuotaBuildOpcCards(data) {
+    const opc = data?.opc || null;
+    const go = opc?.go || null;
+    const zen = opc?.zen || null;
+    const cards = [];
+    if (go && typeof go === 'object') {
+      const ok = Boolean(go.ok);
+      const readWin = (win, windowSec) => {
+        if (!ok || !win || typeof win !== 'object') return { remPct: null, resetSec: 0, windowSec };
+        return {
+          remPct: taQuotaNumOrNull(win.remPct),
+          resetSec: taQuotaIsoToSec(win.resetsAt ?? win.resetAt),
+          windowSec,
+        };
+      };
+      const rolling = readWin(go.rolling, 18000);
+      const weekly = readWin(go.weekly, 604800);
+      const monthly = readWin(go.monthly, 2592000);
+      const weeklyExhausted = ok && weekly.remPct !== null && weekly.remPct <= 0;
+      cards.push(
+        taQuotaNormalizeCard({
+          platform: 'opc',
+          poolKey: 'OPC · Go',
+          title: 'OpenCode',
+          subPool: 'Go',
+          available: ok,
+          stale: Boolean(ok && go.stale),
+          unavailableReason: ok ? '' : go.error || '',
+          bars: ok
+            ? [
+                { label: '5h 限额', shortLabel: '5h', remPct: rolling.remPct, resetSec: rolling.resetSec, windowSec: 18000, locked: weeklyExhausted },
+                { label: '周限额', shortLabel: '周', remPct: weekly.remPct, resetSec: weekly.resetSec, windowSec: 604800, locked: false },
+                { label: '月限额', shortLabel: '月', remPct: monthly.remPct, resetSec: monthly.resetSec, windowSec: 2592000, locked: weeklyExhausted },
+              ]
+            : [],
+        }),
+      );
+    }
+    if (zen && typeof zen === 'object') {
+      const ok = Boolean(zen.ok);
+      cards.push(
+        taQuotaNormalizeCard({
+          platform: 'opc',
+          poolKey: 'OPC · Zen',
+          title: 'OpenCode',
+          subPool: 'Zen',
+          available: ok,
+          stale: Boolean(ok && zen.stale),
+          unavailableReason: ok ? '' : zen.error || '',
+          bars: [],
+          zenSummary: {
+            ok,
+            stale: Boolean(zen.stale),
+            todaySteps: zen.todaySteps ?? null,
+            weeklySteps: zen.weeklySteps ?? null,
+            monthlySteps: zen.monthlySteps ?? null,
+            todayTokens: zen.todayTokens ?? null,
+            weeklyTokens: zen.weeklyTokens ?? null,
+            monthlyTokens: zen.monthlyTokens ?? null,
+          },
+        }),
+      );
+    }
+    return cards.filter(Boolean);
+  }
+
+  function taQuotaAgyCardsFromPoolMap(pools, meta = {}) {
+    const out = [];
+    if (!pools || typeof pools !== 'object') return out;
+    const stale = Boolean(meta.stale);
+    const banked = Math.max(0, Math.floor(Number(meta.bankedResetsCount) || 0));
+    const readWin = (win, windowSec) => {
+      if (!win || typeof win !== 'object' || win.available === false) return { remPct: null, resetSec: 0, windowSec };
+      const wsMs = Number(win.windowMs);
+      const wsSec = Number(win.windowSec);
+      return {
+        remPct: taQuotaNumOrNull(win.remPct),
+        resetSec: taQuotaIsoToSec(win.resetAt ?? win.resetsAt ?? win.resetSec),
+        windowSec: Number.isFinite(wsMs) && wsMs > 0
+          ? Math.round(wsMs / 1000)
+          : Number.isFinite(wsSec) && wsSec > 0
+            ? Math.round(wsSec)
+            : windowSec,
+      };
+    };
+    for (const [key, poolKey, title] of [
+      ['gemini', 'Gemini', 'Antigravity · Gemini'],
+      ['claude', 'Claude', 'Antigravity · Claude & GPT'],
+    ]) {
+      const pool = pools[key];
+      if (!pool || typeof pool !== 'object') continue;
+      const w5 = readWin(pool.windows?.['5h'], 18000);
+      const w7 = readWin(pool.windows?.['7d'], 604800);
+      const available = w5.remPct !== null || w7.remPct !== null;
+      const card = taQuotaNormalizeCard({
+        platform: 'agy',
+        poolKey,
+        title,
+        available,
+        stale,
+        unavailableReason: available ? '' : String(meta.unavailableReason || ''),
+        resetCardBadge: banked > 0 ? `储备重置 ${banked} 次` : '',
+        bars: [
+          {
+            label: '5h 限额',
+            shortLabel: '5h',
+            remPct: w5.remPct,
+            resetSec: w5.resetSec,
+            windowSec: w5.windowSec || 18000,
+            locked: false,
+          },
+          {
+            label: '周限额',
+            shortLabel: '周',
+            remPct: w7.remPct,
+            resetSec: w7.resetSec,
+            windowSec: w7.windowSec || 604800,
+            locked: false,
+          },
+        ],
+      });
+      if (card) out.push(card);
+    }
+    return out;
+  }
+
+  function taQuotaAgyOverviewCards() {
+    const agy = taState.quotaAgyOverview;
+    if (!agy || typeof agy !== 'object' || !agy.pools || typeof agy.pools !== 'object') return [];
+    return taQuotaAgyCardsFromPoolMap(agy.pools, {
+      stale: Boolean(agy.stale),
+      bankedResetsCount: agy.bankedResetsCount,
+    });
+  }
+
+  function taQuotaAgyCardsFromPayload(data) {
+    const raw = data?.agy;
+    const out = [];
+    const rawStale = Boolean(raw && typeof raw === 'object' ? raw.stale : false);
+    const pushCard = (c) => {
+      const n = taQuotaNormalizeCard(
+        c && typeof c === 'object' ? { platform: 'agy', ...c, stale: Boolean(rawStale || c.stale) } : null,
+      );
+      if (n) out.push(n);
+    };
+    if (Array.isArray(raw)) {
+      raw.forEach(pushCard);
+      return out;
+    }
+    if (raw && typeof raw === 'object') {
+      if (Array.isArray(raw.quotaCards)) {
+        raw.quotaCards.forEach(pushCard);
+        return out;
+      }
+      if (Array.isArray(raw.cards)) {
+        raw.cards.forEach(pushCard);
+        return out;
+      }
+      if (raw.pools && typeof raw.pools === 'object') {
+        out.push(
+          ...taQuotaAgyCardsFromPoolMap(raw.pools, {
+            stale: rawStale,
+            bankedResetsCount: raw.bankedResetsCount,
+          }),
+        );
+      }
+    }
+    return out;
+  }
+
+  function taQuotaDiagCardsByPlatform(platforms) {
+    if (typeof diagState === 'undefined' || !diagState?.dataByScope) return [];
+    const wanted = new Set(platforms);
+    const scopes = [diagState.dataByScope.all, diagState.dataByScope[diagActiveScope()]];
+    for (const payload of scopes) {
+      const cards = Array.isArray(payload?.quotaCards) ? payload.quotaCards : [];
+      const matched = cards
+        .filter((c) => wanted.has(String(c?.platform || '').toLowerCase()))
+        .map((c) => taQuotaNormalizeCard(c))
+        .filter(Boolean);
+      if (matched.length) return matched;
+    }
+    return [];
+  }
+
+  function taQuotaDiagAgyCards() {
+    return taQuotaDiagCardsByPlatform(['agy']);
+  }
+
+  function taQuotaPayloadCards(data) {
+    const list = Array.isArray(data?.quotaCards) ? data.quotaCards : Array.isArray(data?.cards) ? data.cards : [];
+    return list.map((c) => taQuotaNormalizeCard(c)).filter(Boolean);
+  }
+
+  function taQuotaCardsForScope(scope) {
+    const data = taState.quotaData;
+    if (!data || typeof data !== 'object') return [];
+    const generic = taQuotaPayloadCards(data);
+    const genericOf = (platform) => generic.filter((c) => String(c.platform || '').toLowerCase() === platform);
+    const cards = [];
+    if (scope === 'all') {
+      let agy = [];
+      if (taState.quotaAgyOverview && typeof taState.quotaAgyOverview === 'object') {
+        agy = taQuotaAgyOverviewCards();
+      } else {
+        agy = taQuotaAgyCardsFromPayload(data);
+        if (!agy.length) agy = genericOf('agy');
+        if (!agy.length) agy = taQuotaDiagAgyCards();
+      }
+      cards.push(...agy);
+    }
+    if (scope === 'all' || scope === 'gpt') {
+      let gptCard = taQuotaBuildGptCard(data);
+      if (!gptCard) gptCard = genericOf('gpt')[0] || null;
+      if (!gptCard) gptCard = taQuotaDiagCardsByPlatform(['gpt'])[0] || null;
+      if (gptCard) cards.push(gptCard);
+    }
+    if (scope === 'all' || scope === 'opc') {
+      let opcCards = taQuotaBuildOpcCards(data);
+      if (!opcCards.length) opcCards = genericOf('opc');
+      if (!opcCards.length) opcCards = taQuotaDiagCardsByPlatform(['opc']);
+      cards.push(...opcCards);
+    }
+    return cards;
+  }
+
+  function taQuotaLowestRemaining(scope) {
+    let min = null;
+    for (const card of taQuotaCardsForScope(scope)) {
+      if (card.available === false) continue;
+      for (const b of card.bars || []) {
+        if (b.locked) continue;
+        const n = taQuotaNumOrNull(b.remPct);
+        if (n === null) continue;
+        const rounded = Math.round(n);
+        if (min === null || rounded < min) min = rounded;
+      }
+    }
+    return min;
+  }
+
+  function taQuotaCardShortName(card) {
+    const platform = String(card.platform || '').toLowerCase();
+    if (platform === 'gpt') return 'Codex';
+    if (platform === 'opc') return card.subPool ? `OpenCode ${card.subPool}` : formalizePlatformPoolTitle(card.title || 'OpenCode');
+    if (platform === 'agy') {
+      const poolKey = String(card.poolKey || '').trim();
+      if (poolKey) return formalizePlatformPoolTitle(poolKey);
+      const title = formalizePlatformPoolTitle(card.title || '');
+      const match = title.match(/·\s*(.+)$/);
+      return match ? match[1].trim() : title || 'Antigravity';
+    }
+    return formalizePlatformPoolTitle(card.title || platformBaseDisplayName(platform));
+  }
+
+  function taQuotaCardMainBar(card) {
+    const bars = Array.isArray(card?.bars) ? card.bars : [];
+    if (!bars.length) return null;
+    const week = bars.find((b) => /周|7d|week/i.test(`${b.shortLabel || ''} ${b.label || ''}`));
+    if (week) return week;
+    const fiveHour = bars.find((b) => /5h|5\s*小时|five.?hour/i.test(`${b.shortLabel || ''} ${b.label || ''}`));
+    if (fiveHour) return fiveHour;
+    return bars[0];
+  }
+
+  function taQuotaSnapshotText(scope) {
+    const cards = taQuotaCardsForScope(scope);
+    const parts = [];
+    for (const card of cards) {
+      const name = taQuotaCardShortName(card);
+      const mainBar = taQuotaCardMainBar(card);
+      if (mainBar) {
+        const pct = taQuotaNumOrNull(mainBar.remPct);
+        const pctText = mainBar.locked || pct === null ? '--' : `${Math.round(pct)}%`;
+        const lbl = mainBar.shortLabel || mainBar.label || '限额';
+        const staleTag = card.stale ? '（缓存）' : '';
+        parts.push(`${name} ${lbl} ${pctText}${staleTag}`);
+      } else if (card.zenSummary) {
+        const z = card.zenSummary;
+        const stale = Boolean(card.stale || z.stale);
+        const statusText = !z.ok ? '离线' : stale ? '缓存' : '在线';
+        parts.push(`${name} ${statusText}`);
+      } else if (card.available === false) {
+        parts.push(`${name} 未连接`);
+      }
+    }
+    if (!parts.length) return '暂无可用实时配额';
+    return parts.join(' · ');
+  }
+
+  function taUpdateQuotaToggleBtn() {
+    const btn = document.getElementById('qh-ta-quota-toggle');
+    if (!btn) return;
+    const open = Boolean(taState.quotaOpen);
+    const activeVal = open ? '1' : '0';
+    btn.dataset.active = activeVal;
+    btn.setAttribute('data-active', activeVal);
+    const expandedVal = open ? 'true' : 'false';
+    btn.dataset.expanded = expandedVal;
+    btn.setAttribute('aria-expanded', expandedVal);
+    let dot = null;
+    try {
+      dot = btn.querySelector?.('.ta-quota-pill-dot') || null;
+    } catch {}
+    if (!dot) {
+      try {
+        dot = document.querySelector?.('#qh-ta-quota-toggle .ta-quota-pill-dot') || null;
+      } catch {}
+    }
+    if (dot) {
+      const tone = taState.quotaData ? taQuotaTone(taQuotaLowestRemaining(taActiveScope())) : 'muted';
+      dot.dataset.tone = tone;
+      dot.setAttribute('data-tone', tone);
+    }
+  }
+
+  function taQuotaRestBarHtml() {
+    const hasData = Boolean(taState.quotaData);
+    const sub = hasData
+      ? `${escapeHtml(taQuotaSnapshotText(taActiveScope()))}（${escapeHtml(taQuotaClock(taState.quotaFetchedAtMs))} 手动快照）`
+      : '可选按需 · 仅手动点击时查询当前作用域实时配额（默认纯离线零请求）';
+    const errHtml =
+      taState.quotaError && !taState.quotaLoading
+        ? `<span class="ta-q-rest-err">查询失败：${escapeHtml(taState.quotaError)}</span>`
+        : '';
+    const actions = hasData
+      ? `<button type="button" class="ta-q-btn" data-ta-quota-action="expand">展开详情</button>` +
+        `<button type="button" class="ta-q-btn" data-ta-quota-action="dismiss">隐藏</button>`
+      : `<button type="button" class="ta-q-btn" data-ta-quota-action="query">查询实时配额</button>` +
+        `<button type="button" class="ta-q-btn" data-ta-quota-action="dismiss">隐藏</button>`;
+    return (
+      `<div class="ta-q-rest-bar">` +
+      `<div class="ta-q-rest-left"><span class="ta-q-rest-title">官方实时配额</span><span class="ta-q-rest-sub">${sub}</span>${errHtml}</div>` +
+      `<div class="ta-q-actions">${actions}</div>` +
+      `</div>`
+    );
+  }
+
+  function renderTaQuotaCard(card) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const platform = String(card.platform || '').toLowerCase();
+    const icon = platformIconHtml(platform, 'qh-inline-brand-icon qh-inline-brand-icon--sm');
+    const title = formalizePlatformPoolTitle(card.title || platformBaseDisplayName(platform) || '配额');
+    const subPool = card.subPool ? `<span class="ta-q-subpool-tag">${escapeHtml(card.subPool)}</span>` : '';
+    const tierBadge = card.tierBadge ? `<span class="ta-q-badge">${escapeHtml(card.tierBadge)}</span>` : '';
+    const staleBadge = card.stale ? `<span class="ta-q-badge ta-q-badge-stale">缓存</span>` : '';
+    const headRightParts = [];
+    if (staleBadge) headRightParts.push(staleBadge);
+    if (card.resetCardBadge) {
+      headRightParts.push(`<span class="ta-q-reset-chip qh-num">${escapeHtml(card.resetCardBadge)}</span>`);
+    }
+    const headRight = headRightParts.length
+      ? `<div class="ta-q-head-right">${headRightParts.join('')}</div>`
+      : '';
+    const barsHtml =
+      card.available === false
+        ? ''
+        : (card.bars || [])
+            .filter((b) => {
+              if (!b) return false;
+              const rem = taQuotaNumOrNull(b.remPct);
+              const resetSec = Number(b.resetSec) || 0;
+              if (b.locked) return true;
+              return !(rem === null && !(resetSec > 0));
+            })
+            .map((b) => {
+              const pctNum = taQuotaNumOrNull(b.remPct);
+              const pct = pctNum === null ? null : Math.round(pctNum);
+              const tone = taQuotaTone(pct);
+              const pctText = b.locked || pct === null ? '--' : `${pct}%`;
+              const resetSec = Number(b.resetSec) || 0;
+              const resetRight = b.locked
+                ? '周额度已用完'
+                : resetSec > 0
+                  ? fmtCountdownFromSec(resetSec, nowSec)
+                  : pct !== null && pct >= 100
+                    ? '满额未计时'
+                    : '暂不可用';
+              const fillWidth = b.locked || pct === null || pct <= 0 ? 0 : Math.min(100, Math.max(2, pct));
+              const windowSec = taQuotaWindowSec(b.windowSec, `${b.shortLabel || ''} ${b.label || ''}`);
+              let markerHtml = '';
+              let forecastHtml = '';
+              if (resetSec > nowSec && windowSec > 0) {
+                const markerPct = Math.max(
+                  0,
+                  Math.min(100, Math.round(((resetSec - nowSec) / windowSec) * 1000) / 10),
+                );
+                markerHtml = `<span class="ta-q-marker" style="left:${markerPct}%"></span>`;
+                if (pct !== null && !b.locked) {
+                  let pace = 'ok';
+                  let paceText = '节奏够用';
+                  if (pct < markerPct) {
+                    if (pct >= markerPct * 0.75) {
+                      pace = 'warn';
+                      paceText = '消耗偏快';
+                    } else {
+                      pace = 'crit';
+                      paceText = '预计提前用完';
+                    }
+                  }
+                  forecastHtml = `<div class="ta-q-forecast" data-pace="${pace}">${paceText} · 时间标线 ${markerPct}%</div>`;
+                }
+              }
+              return (
+                `<div class="ta-q-bar-row">` +
+                `<div class="ta-q-bar-top"><span class="ta-q-bar-lbl">${escapeHtml(b.label || '限额')}</span>` +
+                `<span class="ta-q-bar-right qh-num"><strong class="ta-q-bar-pct" data-tone="${tone}">${escapeHtml(pctText)}</strong><span class="ta-q-bar-cd">${escapeHtml(resetRight)}</span></span></div>` +
+                `<div class="ta-q-bar-track"><div class="ta-q-bar-fill" data-tone="${tone}" style="width:${fillWidth}%"></div>${markerHtml}</div>` +
+                forecastHtml +
+                `</div>`
+              );
+            })
+            .join('');
+    let zenHtml = '';
+    if (card.zenSummary && typeof card.zenSummary === 'object') {
+      const z = card.zenSummary;
+      const fmtSteps = (v) =>
+        v === null || v === undefined || !Number.isFinite(Number(v)) ? '--' : Number(v).toLocaleString();
+      const fmtT = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? '--' : fmtTok(v));
+      const cells = [
+        ['今日 Step', fmtSteps(z.todaySteps)],
+        ['7 天 Step', fmtSteps(z.weeklySteps)],
+        ['30 天 Step', fmtSteps(z.monthlySteps)],
+        ['今日 Token', fmtT(z.todayTokens)],
+        ['7 天 Token', fmtT(z.weeklyTokens)],
+        ['30 天 Token', fmtT(z.monthlyTokens)],
+      ];
+      const stale = Boolean(card.stale || z.stale);
+      const status = z.ok ? (stale ? 'Zen 缓存（已陈旧）' : 'Zen CLI 在线') : 'Zen CLI 离线';
+      zenHtml =
+        `<div class="ta-q-card-note">${escapeHtml(status)}</div>` +
+        `<div class="ta-q-zen-grid qh-num">` +
+        cells
+          .map(([label, value]) => `<div class="ta-q-zen-cell"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`)
+          .join('') +
+        `</div>`;
+    }
+    const noteHtml =
+      card.available === false
+        ? `<div class="ta-q-card-note">暂未连接${card.unavailableReason ? `（${escapeHtml(card.unavailableReason)}）` : ''}</div>`
+        : '';
+    const poolKey = String(card.poolKey || '').trim();
+    const poolActive = Boolean(poolKey && taState.pool === poolKey);
+    const poolAttr = poolKey ? ` data-ta-quota-pool="${escapeHtml(poolKey)}"` : '';
+    return (
+      `<div class="ta-q-card${poolActive ? ' is-pool-active' : ''}" data-platform="${escapeHtml(platform)}"${poolAttr}>` +
+      `<div class="ta-q-head"><div class="ta-q-title-wrap">${icon}<span class="ta-q-name">${escapeHtml(title)}</span>${subPool}${tierBadge}</div>${headRight}</div>` +
+      barsHtml +
+      noteHtml +
+      zenHtml +
+      `</div>`
+    );
+  }
+
+  function taQuotaOpenHtml() {
+    const clock = taQuotaClock(taState.quotaFetchedAtMs);
+    const meta = taState.quotaLoading
+      ? '正在查询实时配额…'
+      : taState.quotaData
+        ? `手动快照 ${clock}`
+        : '尚未查询';
+    const head =
+      `<div class="ta-q-sec-bar">` +
+      `<div class="ta-q-sec-left"><h3 class="ta-q-sec-title">官方实时模型池额度</h3><span class="ta-q-sec-meta qh-num">${escapeHtml(meta)}</span></div>` +
+      `<div class="ta-q-actions"><button type="button" class="ta-q-btn" data-ta-quota-action="refresh"${taState.quotaLoading ? ' disabled' : ''}>刷新配额</button>` +
+      `<button type="button" class="ta-q-btn" data-ta-quota-action="collapse">收起</button></div>` +
+      `</div>`;
+    let body = '';
+    const hasData = Boolean(taState.quotaData);
+    if (taState.quotaError && hasData) {
+      const cards = taQuotaCardsForScope(taActiveScope());
+      const gridHtml = cards.length
+        ? `<div class="ta-q-grid">${cards.map((c) => renderTaQuotaCard(c)).join('')}</div>`
+        : `<div class="ta-q-note">当前作用域暂无实时配额数据。</div>`;
+      body =
+        `<div class="ta-q-note is-error" role="status">实时配额查询失败：${escapeHtml(taState.quotaError)}（以下展示上次成功快照）</div>` +
+        gridHtml;
+    } else if (taState.quotaLoading) {
+      body = `<div class="ta-q-note">正在查询实时配额，请稍候…</div>`;
+    } else if (taState.quotaError) {
+      body = `<div class="ta-q-note is-error" role="status">实时配额查询失败：${escapeHtml(taState.quotaError)}</div>`;
+    } else if (!taState.quotaData) {
+      body = `<div class="ta-q-note">尚未查询实时配额，点击「刷新配额」按需读取当前作用域快照。</div>`;
+    } else {
+      const cards = taQuotaCardsForScope(taActiveScope());
+      body = cards.length
+        ? `<div class="ta-q-grid">${cards.map((c) => renderTaQuotaCard(c)).join('')}</div>`
+        : `<div class="ta-q-note">当前作用域暂无实时配额数据。</div>`;
+    }
+    return head + body;
+  }
+
+  function taRenderQuotaZone() {
+    taUpdateQuotaToggleBtn();
+    const section = document.getElementById('qh-ta-quota-section');
+    if (!section) return;
+    if (!taState.quotaOpen && taState.quotaBarDismissed) {
+      section.hidden = true;
+      section.innerHTML = '';
+      return;
+    }
+    section.hidden = false;
+    section.innerHTML = taState.quotaOpen ? taQuotaOpenHtml() : taQuotaRestBarHtml();
+  }
+
+  async function loadTaQuota({ force = false } = {}) {
+    if (taState.quotaLoading && !force) return;
+    const seq = ++taState.quotaFetchSeq;
+    taState.quotaLoading = true;
+    taState.quotaError = '';
+    taRenderQuotaZone();
+    const qs = force ? '?force=1' : '';
+    const scope = taActiveScope();
+    try {
+      const quotaPromise = apiFetch(`/api/quota${qs}`).then((res) => readApiResponse(res));
+      const overviewPromise =
+        scope === 'all'
+          ? apiFetch(`/api/hub/overview${qs}`)
+              .then((res) => readApiResponse(res))
+              .catch(() => null)
+          : Promise.resolve(null);
+      const [quotaRes, overviewRes] = await Promise.all([quotaPromise, overviewPromise]);
+      if (seq !== taState.quotaFetchSeq) return;
+      const { ok, json, status } = quotaRes;
+      if (!ok || !json || json.ok === false) {
+        throw new Error(json?.error || `HTTP ${status}`);
+      }
+      const overviewJson =
+        overviewRes && overviewRes.ok && overviewRes.json && overviewRes.json.ok !== false
+          ? overviewRes.json
+          : null;
+      const agyOverview = overviewJson?.platforms?.agy;
+      if (agyOverview && typeof agyOverview === 'object') {
+        taState.quotaAgyOverview = agyOverview;
+      }
+      taState.quotaData = json;
+      taState.quotaFetchedAtMs = taQuotaResolveFetchedAtMs(json, agyOverview, overviewJson);
+    } catch (err) {
+      if (seq !== taState.quotaFetchSeq) return;
+      taState.quotaError = err?.message || 'request_failed';
+    } finally {
+      if (seq === taState.quotaFetchSeq) {
+        taState.quotaLoading = false;
+        taRenderQuotaZone();
+      }
+    }
   }
 
   function taRenderActiveFilters() {
@@ -3190,18 +3948,13 @@
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
-    for (const btn of document.querySelectorAll('[data-ta-cur]')) {
-      const active = btn.dataset.taCur === cur;
-      btn.classList.toggle('active', active);
-      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-    }
     for (const btn of document.querySelectorAll('[data-pricing-cur]')) {
       const active = btn.dataset.pricingCur === cur;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
     const fxText = `$1 ≈ ¥${Number(diagState.fxRate || 7.25).toFixed(2)}`;
-    for (const id of ['qh-diag-fx-pill', 'qh-ta-fx-pill', 'qh-pricing-fx-pill']) {
+    for (const id of ['qh-diag-fx-pill', 'qh-pricing-fx-pill']) {
       const el = document.getElementById(id);
       if (el) el.textContent = fxText;
     }
@@ -3211,28 +3964,25 @@
     const status = pricingState.data?.deepseekStatus || null;
     const tip = dsTooltip(status);
     const diagHidden = diagActiveScope() === 'gpt';
-    const taHidden = taActiveScope() === 'gpt';
-    for (const id of ['qh-diag-ds-pill', 'qh-ta-ds-pill']) {
-      const el = document.getElementById(id);
-      if (!el) continue;
-      let text = 'DeepSeek …';
-      let cls = 'qh-ds-pill diag-badge-tip qh-ds-tip';
-      if (status && typeof status === 'object') {
-        if (dsIsOffPeak(status)) {
-          text = 'DeepSeek 闲时 5 折';
-          cls = 'qh-ds-pill diag-badge-tip qh-ds-tip is-offpeak';
-        } else {
-          text = 'DeepSeek 忙时';
-          cls = 'qh-ds-pill diag-badge-tip qh-ds-tip is-peak';
-        }
+    const el = document.getElementById('qh-diag-ds-pill');
+    if (!el) return;
+    let text = 'DeepSeek …';
+    let cls = 'qh-ds-pill diag-badge-tip qh-ds-tip';
+    if (status && typeof status === 'object') {
+      if (dsIsOffPeak(status)) {
+        text = 'DeepSeek 闲时 5 折';
+        cls = 'qh-ds-pill diag-badge-tip qh-ds-tip is-offpeak';
+      } else {
+        text = 'DeepSeek 忙时';
+        cls = 'qh-ds-pill diag-badge-tip qh-ds-tip is-peak';
       }
-      el.textContent = text;
-      el.className = cls;
-      el.hidden = id === 'qh-diag-ds-pill' ? diagHidden : taHidden;
-      el.removeAttribute?.('title');
-      el.setAttribute('data-tip', tip);
-      el.setAttribute('aria-label', tip);
     }
+    el.textContent = text;
+    el.className = cls;
+    el.hidden = diagHidden;
+    el.removeAttribute?.('title');
+    el.setAttribute('data-tip', tip);
+    el.setAttribute('aria-label', tip);
   }
 
   function setSharedCurrency(next) {
@@ -3258,8 +4008,9 @@
 
   function buildRateSummaryTag(rs) {
     if (!rs || typeof rs !== 'object') return '';
-    const cur = diagState.currency;
-    const fx = diagState.fxRate;
+    // Token Analytics hover copy is always USD (independent of the diagnostics currency toggle).
+    const cur = 'USD';
+    const fx = 1;
     if (rs.supportsOffPeak) {
       const off = rs.offPeakRate || { in: rs.in, cache: rs.cache, out: rs.out };
       const peak = rs.peakRate;
@@ -4520,12 +5271,12 @@
     });
   }
 
-  // Shared currency switchers across Tab 1, Tab 2 and the pricing drawer
-  for (const id of ['qh-diag-curr-sw', 'qh-ta-curr-sw', 'qh-pricing-curr-sw']) {
+  // Shared currency switchers for diagnostics & the pricing drawer (Token Analytics is USD-locked)
+  for (const id of ['qh-diag-curr-sw', 'qh-pricing-curr-sw']) {
     document.getElementById(id)?.addEventListener('click', (e) => {
-      const btn = e.target?.closest?.('[data-diag-cur],[data-ta-cur],[data-pricing-cur]');
+      const btn = e.target?.closest?.('[data-diag-cur],[data-pricing-cur]');
       if (!btn) return;
-      const next = btn.dataset.diagCur || btn.dataset.taCur || btn.dataset.pricingCur || 'USD';
+      const next = btn.dataset.diagCur || btn.dataset.pricingCur || 'USD';
       setSharedCurrency(next);
     });
   }
@@ -4538,17 +5289,16 @@
       el.classList.toggle('tip-align-left', Boolean(rect && rect.left < 240));
     } catch {}
   }
-  for (const id of ['qh-diag-ds-pill', 'qh-ta-ds-pill']) {
-    const pill = document.getElementById(id);
-    if (!pill) continue;
-    pill.addEventListener('mouseenter', () => syncDsTipAlignment(pill));
-    pill.addEventListener('focusin', () => syncDsTipAlignment(pill));
+  {
+    const pill = document.getElementById('qh-diag-ds-pill');
+    if (pill) {
+      pill.addEventListener('mouseenter', () => syncDsTipAlignment(pill));
+      pill.addEventListener('focusin', () => syncDsTipAlignment(pill));
+    }
   }
 
-  // Pricing drawer entry points (ONLY the 模型单价 buttons; DeepSeek status pills are read-only) & modal controls
-  for (const id of ['qh-diag-pricing-btn', 'qh-ta-pricing-btn']) {
-    document.getElementById(id)?.addEventListener('click', openPricingDrawer);
-  }
+  // Pricing drawer entry point (ONLY the single 模型单价 button in 额度与诊断 · 三端总览; DeepSeek status pill is read-only) & modal controls
+  document.getElementById('qh-diag-pricing-btn')?.addEventListener('click', openPricingDrawer);
   document.getElementById('qh-pricing-close')?.addEventListener('click', closePricingDrawer);
   document.getElementById('qh-pricing-backdrop')?.addEventListener('click', closePricingDrawer);
   document.getElementById('qh-pricing-refresh')?.addEventListener('click', () => {
@@ -4890,6 +5640,60 @@
   // Tab 2 (Token Analytics) interactions
   document.getElementById('qh-ta-refresh')?.addEventListener('click', (e) => {
     void loadTokens({ force: Boolean(e.shiftKey) });
+  });
+
+  // On-demand realtime quota zone: only manual clicks ever hit /api/quota.
+  document.getElementById('qh-ta-quota-toggle')?.addEventListener('click', () => {
+    if (taState.quotaOpen) {
+      taState.quotaOpen = false;
+      taRenderQuotaZone();
+      return;
+    }
+    taState.quotaOpen = true;
+    setTaQuotaDismissed(false);
+    if (!taState.quotaData) void loadTaQuota({ force: false });
+    else taRenderQuotaZone();
+  });
+  document.getElementById('qh-ta-quota-section')?.addEventListener('click', (e) => {
+    const btn = e.target?.closest?.('[data-ta-quota-action]');
+    if (btn) {
+      const action = btn.dataset.taQuotaAction;
+      if (action === 'query') {
+        taState.quotaOpen = true;
+        setTaQuotaDismissed(false);
+        if (!taState.quotaData) void loadTaQuota({ force: false });
+        else taRenderQuotaZone();
+      } else if (action === 'expand') {
+        taState.quotaOpen = true;
+        setTaQuotaDismissed(false);
+        taRenderQuotaZone();
+      } else if (action === 'refresh') {
+        taState.quotaOpen = true;
+        setTaQuotaDismissed(false);
+        void loadTaQuota({ force: true });
+      } else if (action === 'collapse') {
+        taState.quotaOpen = false;
+        taRenderQuotaZone();
+      } else if (action === 'dismiss') {
+        taState.quotaOpen = false;
+        setTaQuotaDismissed(true);
+        taRenderQuotaZone();
+      }
+      return;
+    }
+    const poolCard = e.target?.closest?.('[data-ta-quota-pool]');
+    if (poolCard) {
+      const poolKey = poolCard.dataset.taQuotaPool || '';
+      if (!poolKey) return;
+      taState.pool = taState.pool === poolKey ? '' : poolKey;
+      taRenderQuotaZone();
+      const scope = taActiveScope();
+      if (!taState.dataByScope[scope] || taState.filterKeyByScope[scope] !== taFilterKey(scope)) {
+        void loadTokens();
+      } else {
+        renderTokensPanel();
+      }
+    }
   });
 
   document.querySelector('[data-panel="tokens:native"]')?.addEventListener('click', (e) => {
@@ -5252,18 +6056,16 @@
     const rate = rs ? buildRateSummaryTag(rs) : '';
     const sourceDesc =
       rs?.source === 'override'
-        ? '自定义覆盖单价（每 1M Token，随币种切换）'
+        ? '自定义覆盖单价（每 1M Token · USD）'
         : rs?.approx
-          ? '估算 API 单价（每 1M Token，随币种切换）'
-          : '官方 API 单价（每 1M Token，随币种切换）';
-    const cur = diagState.currency;
-    const fx = diagState.fxRate;
+          ? '估算 API 单价（每 1M Token · USD）'
+          : '官方 API 单价（每 1M Token · USD）';
     const rows = [];
     if (rs?.longContextThreshold && rs?.longContextRate) {
       const lc = rs.longContextRate;
       rows.push([
         `${fmtLongContextThresholdK(rs.longContextThreshold)} 阶梯`,
-        `入 ${fmtUnitPrice(lc.in, cur, fx)} / 缓 ${fmtUnitPrice(lc.cache, cur, fx)} / 出 ${fmtUnitPrice(lc.out, cur, fx)}`,
+        `入 ${fmtUnitPrice(lc.in, 'USD', 1)} / 缓 ${fmtUnitPrice(lc.cache, 'USD', 1)} / 出 ${fmtUnitPrice(lc.out, 'USD', 1)}`,
       ]);
     }
     if (row) {
@@ -5584,6 +6386,8 @@
       }
       resetDiagViewState();
       resetTokensViewState();
+      taState.quotaOpen = false;
+      taRenderQuotaZone();
       resetResetMonitorViewState();
       resetHubScrollPositions();
       renderNav();
