@@ -5187,6 +5187,450 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* Strictly read-only upstream drift advisory badge & drawer           */
+  /* ------------------------------------------------------------------ */
+
+  const driftState = {
+    open: false,
+    loading: false,
+    data: null,
+    error: '',
+    fetchSeq: 0,
+    copyFeedbackTimer: null,
+    lastTrigger: null,
+  };
+
+  const DRIFT_FIELD_LABELS = Object.freeze({
+    selectors: '选择器',
+    cssVars: 'CSS 变量',
+    ids: 'DOM ID',
+    dataAttrs: 'data 属性',
+    assets: '静态资源',
+    apiRoutes: 'API 路由',
+    exports: '导出符号',
+    domHooks: 'DOM 钩子',
+  });
+
+  function driftNormalizePlugins(data) {
+    const raw = data?.plugins;
+    if (Array.isArray(raw)) return raw.filter((plugin) => plugin && typeof plugin === 'object');
+    if (raw && typeof raw === 'object') {
+      return Object.values(raw).filter((plugin) => plugin && typeof plugin === 'object');
+    }
+    return [];
+  }
+
+  function driftFormatVersion(version) {
+    const text = version === null || version === undefined ? '' : String(version).trim();
+    return text ? `v${text}` : '';
+  }
+
+  function driftPluginVersionBefore(plugin) {
+    return plugin?.versionBefore ?? plugin?.baselineVersion ?? null;
+  }
+
+  function driftPluginVersionAfter(plugin) {
+    return plugin?.versionAfter ?? plugin?.currentVersion ?? null;
+  }
+
+  function driftFormatTime(iso) {
+    const raw = String(iso || '').trim();
+    if (!raw) return '--';
+    const ms = Date.parse(raw);
+    if (!Number.isFinite(ms)) return raw;
+    const d = new Date(ms);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function driftCapField(field) {
+    const text = String(field || '');
+    return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+  }
+
+  function driftFieldLabel(field) {
+    return DRIFT_FIELD_LABELS[field] || String(field || '');
+  }
+
+  function driftCollectSurfaceDiffs(surface) {
+    const out = [];
+    const seen = new Set();
+    const sources = [surface && typeof surface === 'object' ? surface : {}];
+    if (surface && typeof surface === 'object' && surface.diff && typeof surface.diff === 'object') {
+      sources.push(surface.diff);
+    }
+    const pushEntry = (field, added, removed) => {
+      const add = Array.isArray(added) ? added.map((v) => String(v)).filter(Boolean) : [];
+      const rem = Array.isArray(removed) ? removed.map((v) => String(v)).filter(Boolean) : [];
+      if (add.length === 0 && rem.length === 0) return;
+      const key = `${field}|\u0000${add.join('\u0001')}|\u0000${rem.join('\u0001')}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ field, label: driftFieldLabel(field), added: add, removed: rem });
+    };
+    const signatureChanges = Array.isArray(surface?.signatureChanges) ? surface.signatureChanges : [];
+    for (const change of signatureChanges) {
+      if (!change || typeof change !== 'object') continue;
+      pushEntry(String(change.field || ''), change.added, change.removed);
+    }
+    const fields = Object.keys(DRIFT_FIELD_LABELS);
+    for (const source of sources) {
+      for (const field of fields) {
+        const cap = driftCapField(field);
+        const added = source[`added${cap}`];
+        const removed = source[`removed${cap}`];
+        if (Array.isArray(added) || Array.isArray(removed)) pushEntry(field, added, removed);
+      }
+    }
+    return out;
+  }
+
+  function driftDriftedPlugins(data) {
+    return driftNormalizePlugins(data).filter((plugin) => plugin?.status === 'drifted');
+  }
+
+  function driftBadgeTipText(data) {
+    const drifted = driftDriftedPlugins(data);
+    if (drifted.length === 0) {
+      return '检测到第三方上游插件版本或关键结构变化，点击查看只读差异与对齐建议';
+    }
+    const preview = drifted.map((plugin) => {
+      const name = String(plugin.displayName || plugin.id || '第三方插件');
+      const before = driftFormatVersion(driftPluginVersionBefore(plugin));
+      const after = driftFormatVersion(driftPluginVersionAfter(plugin));
+      if (plugin.versionChanged && before && after && before !== after) return `${name} ${before} → ${after}`;
+      const cur = after || before;
+      return cur ? `${name} ${cur} · 内容变动` : `${name} 内容变动`;
+    });
+    return `检测到第三方上游插件变化（点击查看只读差异与对齐建议）：${preview.join('；')}`;
+  }
+
+  function buildDriftBadgeTipHtml() {
+    const data = driftState.data;
+    const drifted = driftDriftedPlugins(data);
+    const rows = drifted.map((plugin) => {
+      const name = String(plugin.displayName || plugin.id || '第三方插件');
+      const before = driftFormatVersion(driftPluginVersionBefore(plugin));
+      const after = driftFormatVersion(driftPluginVersionAfter(plugin));
+      let delta = '内容变动';
+      if (plugin.versionChanged && before && after && before !== after) delta = `${before} → ${after}`;
+      else if (before || after) delta = `${after || before} · 内容变动`;
+      return [name, delta];
+    });
+    const count = Number(data?.summary?.driftedCount || drifted.length || 0);
+    return qhTipShell({
+      title: `上游有更新 (${count})`,
+      formula: '严格只读 · 点击查看差异与对齐建议',
+      desc: '仅展示第三方上游插件变化与自有插件对齐目标，绝不自动修改任何文件。',
+      rows,
+    });
+  }
+
+  function updateDriftBadge(data) {
+    const badge = document.getElementById('qh-drift-badge');
+    if (!badge) return;
+    const drifted = data?.ok && data.status === 'drifted' && Number(data.summary?.driftedCount || 0) > 0;
+    if (!drifted) {
+      badge.hidden = true;
+      badge.textContent = '';
+      return;
+    }
+    const count = Number(data.summary.driftedCount);
+    badge.textContent = `上游有更新 (${count})`;
+    badge.setAttribute('data-qh-tip', driftBadgeTipText(data));
+    badge.hidden = false;
+  }
+
+  function renderDriftPluginCard(plugin) {
+    const displayName = String(plugin?.displayName || plugin?.id || '第三方插件');
+    const pluginId = String(plugin?.id || '');
+    const before = driftPluginVersionBefore(plugin);
+    const after = driftPluginVersionAfter(plugin);
+    const beforeText = driftFormatVersion(before);
+    const afterText = driftFormatVersion(after);
+    const versionChanged = Boolean(plugin?.versionChanged) && beforeText !== afterText;
+    let versionBadge = '内容变动';
+    if (versionChanged && beforeText && afterText) versionBadge = `${beforeText} → ${afterText}`;
+    else if (versionChanged && afterText) versionBadge = `→ ${afterText}`;
+    else if (versionChanged && beforeText) versionBadge = `${beforeText} → 已移除`;
+    else {
+      const current = afterText || beforeText;
+      if (current) versionBadge = `${current} · 内容变动`;
+    }
+
+    const surfaces = Array.isArray(plugin?.changedSurfaces) ? plugin.changedSurfaces.filter(Boolean) : [];
+    const surfaceHtml =
+      surfaces.length > 0
+        ? surfaces
+            .map((surface) => {
+              const rel = String(surface?.relativePath || '');
+              const kind = String(surface?.kind || 'file');
+              const chips = [];
+              if (surface?.presentChanged) {
+                const presentAfter = Boolean(surface.presentAfter);
+                chips.push(
+                  `<span class="qh-drift-diff-chip is-${presentAfter ? 'add' : 'remove'}">${presentAfter ? '+ 表面新增' : '- 表面移除'}</span>`,
+                );
+              }
+              for (const diff of driftCollectSurfaceDiffs(surface)) {
+                for (const item of diff.added) {
+                  chips.push(
+                    `<span class="qh-drift-diff-chip is-add" data-drift-field="${escapeHtml(diff.field)}">+ ${escapeHtml(diff.label)}：${escapeHtml(item)}</span>`,
+                  );
+                }
+                for (const item of diff.removed) {
+                  chips.push(
+                    `<span class="qh-drift-diff-chip is-remove" data-drift-field="${escapeHtml(diff.field)}">- ${escapeHtml(diff.label)}：${escapeHtml(item)}</span>`,
+                  );
+                }
+              }
+              const chipsHtml = chips.length
+                ? `<div class="qh-drift-chips">${chips.join('')}</div>`
+                : '<div class="qh-drift-surface-note">内容哈希变化（选择器 / CSS 变量等语义签名未变，可能是样式值或实现细节变化）</div>';
+              return (
+                `<div class="qh-drift-surface">` +
+                `<div class="qh-drift-surface-head"><span class="qh-drift-surface-kind">${escapeHtml(kind)}</span><code class="qh-drift-surface-path">${escapeHtml(rel)}</code></div>` +
+                chipsHtml +
+                `</div>`
+              );
+            })
+            .join('')
+        : '<div class="qh-drift-surface-note">仅版本号变化，受监控表面内容指纹未变。</div>';
+
+    const plan = Array.isArray(plugin?.alignmentPlan) ? plugin.alignmentPlan.filter(Boolean) : [];
+    const planHtml =
+      plan.length > 0
+        ? plan
+            .map((entry) => {
+              const targetFile = String(entry?.targetFile || '');
+              const reasons = Array.isArray(entry?.reasons) ? entry.reasons.map((v) => String(v)).filter(Boolean) : [];
+              const advices = Array.isArray(entry?.advices) ? entry.advices.map((v) => String(v)).filter(Boolean) : [];
+              return (
+                `<div class="qh-drift-target">` +
+                `<div class="qh-drift-target-head"><code class="qh-drift-target-file">${escapeHtml(targetFile)}</code></div>` +
+                (reasons.length > 0 ? `<div class="qh-drift-target-reasons">涉及上游：${escapeHtml(reasons.join('；'))}</div>` : '') +
+                (advices.length > 0 ? `<ul class="qh-drift-advices">${advices.map((advice) => `<li>${escapeHtml(advice)}</li>`).join('')}</ul>` : '') +
+                `</div>`
+              );
+            })
+            .join('')
+        : '<div class="qh-drift-surface-note">暂无自动对齐条目，请结合上方「第三方改了哪里」人工核对自有插件。</div>';
+
+    return (
+      `<article class="qh-drift-card" data-drift-plugin="${escapeHtml(pluginId)}">` +
+      `<div class="qh-drift-card-head">` +
+      `<div class="qh-drift-card-title-wrap"><h3 class="qh-drift-card-title">${escapeHtml(displayName)}</h3><span class="qh-drift-card-id">${escapeHtml(pluginId)}</span></div>` +
+      `<span class="qh-drift-version-badge">${escapeHtml(versionBadge)}</span>` +
+      `</div>` +
+      `<section class="qh-drift-section">` +
+      `<h4 class="qh-drift-section-title">第三方改了哪里</h4>` +
+      surfaceHtml +
+      `</section>` +
+      `<section class="qh-drift-section">` +
+      `<h4 class="qh-drift-section-title">自有插件若要对齐，建议检查 / 修改哪里</h4>` +
+      planHtml +
+      `</section>` +
+      `</article>`
+    );
+  }
+
+  function renderDriftDrawer() {
+    const banner = document.getElementById('qh-drift-banner');
+    const body = document.getElementById('qh-drift-body');
+    const copyBtn = document.getElementById('qh-drift-copy');
+    const recheckBtn = document.getElementById('qh-drift-recheck');
+    const data = driftState.data;
+
+    if (recheckBtn) {
+      recheckBtn.disabled = Boolean(driftState.loading);
+      recheckBtn.textContent = driftState.loading ? '检测中…' : '重新检测';
+    }
+    if (copyBtn) {
+      const canCopy = Boolean(data?.copyPrompt);
+      copyBtn.disabled = !canCopy;
+      copyBtn.setAttribute('aria-disabled', canCopy ? 'false' : 'true');
+    }
+
+    if (banner) {
+      const summary = data?.summary || {};
+      const status = data?.status || '';
+      let tone = 'is-neutral';
+      let headline = '尚未取得上游漂移检测结果';
+      if (driftState.error && !data) {
+        tone = 'is-drifted';
+        headline = '暂时无法读取上游漂移检测结果';
+      } else if (status === 'drifted') {
+        tone = 'is-drifted';
+        headline = `检测到 ${Number(summary.driftedCount || 0)} 个第三方上游插件有变化`;
+      } else if (status === 'clean') {
+        tone = 'is-clean';
+        headline = `全部 ${Number(summary.installedCount || 0)} 个已安装第三方上游插件与基准一致`;
+      } else if (status === 'no_baseline') {
+        tone = 'is-neutral';
+        headline = '尚未保存上游基准指纹';
+      }
+      const metaParts = [];
+      if (data?.checkedAt) metaParts.push(`检测于 ${driftFormatTime(data.checkedAt)}`);
+      if (data?.baselineUpdatedAt) metaParts.push(`基准保存于 ${driftFormatTime(data.baselineUpdatedAt)}`);
+      else if (data) metaParts.push('尚未保存基准');
+      const meta = metaParts.join(' · ');
+      banner.className = `qh-drift-banner ${tone}`;
+      banner.innerHTML =
+        `<div class="qh-drift-banner-main"><strong>${escapeHtml(headline)}</strong>${meta ? `<span class="qh-drift-banner-meta">${escapeHtml(meta)}</span>` : ''}</div>` +
+        `<div class="qh-drift-banner-note">严格只读提示：本面板仅展示第三方上游与本机基准的差异及对齐建议，绝不自动修改任何文件或更新基准指纹。</div>`;
+    }
+
+    if (!body) return;
+    if (!data) {
+      body.innerHTML = driftState.loading
+        ? '<div class="qh-drift-empty">正在只读扫描第三方上游插件指纹…</div>'
+        : `<div class="qh-drift-empty">${escapeHtml(driftState.error || '暂无上游漂移检测结果。')}</div>`;
+      return;
+    }
+
+    const plugins = driftNormalizePlugins(data);
+    const drifted = plugins.filter((plugin) => plugin.status === 'drifted');
+    const clean = plugins.filter((plugin) => plugin.status === 'clean');
+    const noBaseline = plugins.filter((plugin) => plugin.status === 'no_baseline');
+    const notInstalled = plugins.filter((plugin) => !plugin.installed || plugin.status === 'not_installed');
+    const parts = [];
+
+    if (driftState.error) {
+      parts.push(`<div class="qh-drift-error-note" role="status">${escapeHtml(driftState.error)}</div>`);
+    }
+
+    if (drifted.length === 0) {
+      let emptyText = '当前没有检测到第三方上游变化。';
+      if (data.status === 'no_baseline') {
+        emptyText = '尚未保存上游基准指纹；请先完成上游对齐，再手动运行 node install.mjs drift --accept-baseline 保存基准。';
+      } else if (data.status === 'clean') {
+        emptyText = '本机第三方插件与基准指纹完全一致，无需对齐。';
+      }
+      parts.push(`<div class="qh-drift-empty">${escapeHtml(emptyText)}</div>`);
+    } else {
+      parts.push(drifted.map((plugin) => renderDriftPluginCard(plugin)).join(''));
+    }
+
+    const summaryLines = [];
+    if (clean.length > 0) {
+      const names = clean.map((plugin) => String(plugin.displayName || plugin.id || '')).filter(Boolean);
+      summaryLines.push(`<div class="qh-drift-clean-line"><span>其余已对齐：</span><strong>${escapeHtml(names.join(' · '))}</strong></div>`);
+    }
+    if (noBaseline.length > 0) {
+      const names = noBaseline.map((plugin) => String(plugin.displayName || plugin.id || '')).filter(Boolean);
+      summaryLines.push(`<div class="qh-drift-clean-line"><span>尚无基准：</span><strong>${escapeHtml(names.join(' · '))}</strong></div>`);
+    }
+    if (notInstalled.length > 0) {
+      const names = notInstalled.map((plugin) => String(plugin.displayName || plugin.id || '')).filter(Boolean);
+      summaryLines.push(`<div class="qh-drift-clean-line"><span>未安装：</span><strong>${escapeHtml(names.join(' · '))}</strong></div>`);
+    }
+    if (summaryLines.length > 0) {
+      parts.push(`<div class="qh-drift-clean-foot">${summaryLines.join('')}</div>`);
+    }
+    body.innerHTML = parts.join('');
+  }
+
+  async function loadUpstreamDrift({ force = false } = {}) {
+    const seq = ++driftState.fetchSeq;
+    driftState.loading = true;
+    if (driftState.open) renderDriftDrawer();
+    let nextData = null;
+    let failed = false;
+    try {
+      const res = await apiFetch(force ? '/api/hub/upstream-drift?force=1' : '/api/hub/upstream-drift');
+      const out = await readApiResponse(res);
+      const json = out.json;
+      if (out.ok && json && typeof json === 'object' && json.ok !== false) nextData = json;
+      else failed = true;
+    } catch {
+      failed = true;
+    }
+    if (seq !== driftState.fetchSeq) return;
+    driftState.loading = false;
+    if (failed) {
+      updateDriftBadge(null);
+      driftState.error = '暂时无法读取上游漂移检测结果（严格只读，未修改任何文件），请稍后点击「重新检测」重试。';
+    } else {
+      driftState.error = '';
+      driftState.data = nextData;
+      updateDriftBadge(nextData);
+    }
+    if (driftState.open) renderDriftDrawer();
+  }
+
+  function openDriftDrawer(triggerEl = null) {
+    const badge = document.getElementById('qh-drift-badge');
+    driftState.lastTrigger = triggerEl || badge || null;
+    driftState.open = true;
+    const backdrop = document.getElementById('qh-drift-backdrop');
+    const drawer = document.getElementById('qh-drift-drawer');
+    if (backdrop) backdrop.hidden = false;
+    if (drawer) drawer.hidden = false;
+    setShellInert(true);
+    renderDriftDrawer();
+    try {
+      drawer?.focus?.();
+    } catch {}
+    if (!driftState.data && !driftState.loading) {
+      void loadUpstreamDrift();
+    }
+  }
+
+  function closeDriftDrawer({ restoreFocus = true } = {}) {
+    hideCursorTip();
+    const wasOpen = driftState.open;
+    driftState.open = false;
+    const backdrop = document.getElementById('qh-drift-backdrop');
+    const drawer = document.getElementById('qh-drift-drawer');
+    if (backdrop) backdrop.hidden = true;
+    if (drawer) drawer.hidden = true;
+    if (!pricingState.open) setShellInert(false);
+    if (driftState.copyFeedbackTimer) {
+      clearTimeout(driftState.copyFeedbackTimer);
+      driftState.copyFeedbackTimer = null;
+    }
+    const statusEl = document.getElementById('qh-drift-copy-status');
+    if (statusEl) statusEl.textContent = '';
+    const target = restoreFocus && wasOpen ? driftState.lastTrigger || document.getElementById('qh-drift-badge') : null;
+    driftState.lastTrigger = null;
+    if (target && target.hidden !== true) {
+      try {
+        if (typeof target.focus === 'function') target.focus();
+      } catch {}
+    }
+  }
+
+  async function copyDriftPrompt() {
+    const prompt = driftState.data?.copyPrompt || '';
+    if (!prompt) return;
+    const ok = await copyTextSafe(prompt);
+    const statusEl = document.getElementById('qh-drift-copy-status');
+    if (statusEl) statusEl.textContent = ok ? '已复制 ✓' : '复制失败，请手动复制';
+    if (driftState.copyFeedbackTimer) clearTimeout(driftState.copyFeedbackTimer);
+    const timer = setTimeout(() => {
+      driftState.copyFeedbackTimer = null;
+      const el = document.getElementById('qh-drift-copy-status');
+      if (el) el.textContent = '';
+    }, 2500);
+    try {
+      timer?.unref?.();
+    } catch {}
+    driftState.copyFeedbackTimer = timer;
+  }
+
+  document.getElementById('qh-drift-badge')?.addEventListener('click', (event) => {
+    openDriftDrawer(event?.currentTarget || document.getElementById('qh-drift-badge'));
+  });
+  document.getElementById('qh-drift-backdrop')?.addEventListener('click', () => closeDriftDrawer());
+  document.getElementById('qh-drift-close')?.addEventListener('click', () => closeDriftDrawer());
+  document.getElementById('qh-drift-recheck')?.addEventListener('click', () => {
+    void loadUpstreamDrift({ force: true });
+  });
+  document.getElementById('qh-drift-copy')?.addEventListener('click', () => {
+    void copyDriftPrompt();
+  });
+
+  /* ------------------------------------------------------------------ */
   /* Primary & Sub-tab navigation + Event wiring                         */
   /* ------------------------------------------------------------------ */
 
@@ -5263,6 +5707,7 @@
     const nextTab = btn.dataset.tab;
     if (!VALID_TABS.has(nextTab)) return;
     if (pricingState.open) closePricingDrawer({ restoreFocus: false });
+    if (driftState.open) closeDriftDrawer({ restoreFocus: false });
     closeRmDrawer();
     navState.primaryTab = nextTab;
     navState.subTabs[nextTab] = DEFAULT_SUBTABS[nextTab];
@@ -5277,6 +5722,7 @@
       const nextSub = btn.dataset.subtab;
       if (!VALID_SUBTABS[groupKey].has(nextSub)) return;
       if (pricingState.open) closePricingDrawer({ restoreFocus: false });
+      if (driftState.open) closeDriftDrawer({ restoreFocus: false });
       closeRmDrawer();
       navState.primaryTab = groupKey;
       navState.subTabs[groupKey] = nextSub;
@@ -5428,6 +5874,40 @@
     } catch {}
   });
   document.addEventListener('keydown', (e) => {
+    if (driftState.open) {
+      if (e.key === 'Escape') {
+        closeDriftDrawer();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const drawer = document.getElementById('qh-drift-drawer');
+        const focusables = getPricingDrawerFocusables(drawer);
+        if (focusables.length === 0) {
+          e.preventDefault?.();
+          try {
+            drawer?.focus?.();
+          } catch {}
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (!active || active === first || active === drawer || !focusables.includes(active)) {
+            e.preventDefault?.();
+            try {
+              last.focus?.();
+            } catch {}
+          }
+        } else if (!active || active === last || active === drawer || !focusables.includes(active)) {
+          e.preventDefault?.();
+          try {
+            first.focus?.();
+          } catch {}
+        }
+      }
+      return;
+    }
     if (!pricingState.open) return;
     if (e.key === 'Escape') {
       closePricingDrawer();
@@ -6189,6 +6669,7 @@
   function buildCursorTipHtml(el) {
     if (!el) return '';
     const ds = el.dataset || {};
+    if (el.id === 'qh-drift-badge' && driftState.data) return buildDriftBadgeTipHtml();
     const kind = ds.tipKind || '';
     if (kind === 'metric') return buildMetricTipHtml(ds.metric || taState.metric);
     if (kind === 'cache-hit') return buildCacheHitTipHtml();
@@ -6224,7 +6705,8 @@
 
   function isPeerSinglePlatformView(el) {
     if (pricingState.open) return false;
-    if (el && typeof el.closest === 'function' && el.closest('#qh-pricing-drawer')) return false;
+    if (driftState.open) return false;
+    if (el && typeof el.closest === 'function' && (el.closest('#qh-pricing-drawer') || el.closest('#qh-drift-drawer'))) return false;
     return navState.primaryTab === 'tokens' && (taActiveScope() === 'gpt' || taActiveScope() === 'opc');
   }
 
@@ -6370,7 +6852,7 @@
       if ('scrollTop' in el) el.scrollTop = 0;
       if ('scrollLeft' in el) el.scrollLeft = 0;
     };
-    for (const id of ['qh-pricing-table-wrap', 'qh-pricing-drawer', 'qh-rm-drawer', 'qh-ta-heatmap-wrap']) {
+    for (const id of ['qh-pricing-table-wrap', 'qh-pricing-drawer', 'qh-rm-drawer', 'qh-ta-heatmap-wrap', 'qh-drift-drawer', 'qh-drift-body']) {
       try {
         resetElScroll(document.getElementById(id));
       } catch {}
@@ -6382,6 +6864,8 @@
       '.qh-rm-drawer',
       '.qh-pricing-drawer',
       '.qh-pricing-table-wrap',
+      '.qh-drift-drawer',
+      '.qh-drift-body',
       '.qh-panel',
     ];
     for (const sel of selectors) {
@@ -6405,6 +6889,7 @@
     try {
       hideCursorTip();
       if (pricingState.open) closePricingDrawer({ restoreFocus: false });
+      if (driftState.open) closeDriftDrawer({ restoreFocus: false });
       closeRmDrawer();
       navState.primaryTab = DEFAULT_PRIMARY_TAB;
       navState.subTabs = { ...DEFAULT_SUBTABS };
@@ -6421,6 +6906,7 @@
       resetHubScrollPositions();
       renderNav();
       void loadPricing();
+      void loadUpstreamDrift();
     } finally {
       Promise.resolve().then(() => {
         hubResetInProgress = false;
@@ -6469,4 +6955,5 @@
   hydrateStaticBrandLogos();
   renderNav();
   void loadPricing();
+  void loadUpstreamDrift();
 })();

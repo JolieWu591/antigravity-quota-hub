@@ -16,6 +16,14 @@
             <div class="qh-brand-copy">
               <div class="qh-brand-line">
                 <h1 class="qh-title">额度中枢</h1>
+                <button
+                  type="button"
+                  id="qh-drift-badge"
+                  class="qh-drift-badge"
+                  aria-label="第三方上游插件有更新，点击查看只读差异与对齐建议"
+                  data-qh-tip="检测到第三方上游插件版本或关键结构变化，点击查看只读差异与对齐建议"
+                  hidden
+                ></button>
               </div>
               <p class="qh-subtitle">Antigravity · Codex · OpenCode 三端配额诊断、Token 统计与官方重置监控工作台</p>
             </div>
@@ -516,6 +524,32 @@
         </table>
       </div>
       <div id="qh-pricing-foot" class="qh-pricing-foot"></div>
+    </aside>
+
+    <div id="qh-drift-backdrop" class="qh-drift-backdrop" hidden></div>
+    <aside id="qh-drift-drawer" class="qh-drift-drawer" role="dialog" aria-modal="true" aria-labelledby="qh-drift-title" tabindex="-1" hidden>
+      <div class="qh-drift-head">
+        <div class="qh-drift-head-title">
+          <div class="qh-drift-title-row">
+            <h2 id="qh-drift-title" class="qh-drift-title">第三方上游漂移检测</h2>
+            <span class="qh-drift-ro-pill">严格只读</span>
+          </div>
+          <p id="qh-drift-sub" class="qh-drift-sub">对比本机第三方插件与已对齐基准指纹 · 仅提供差异与对齐建议，绝不自动改代码</p>
+        </div>
+        <div class="qh-drift-head-actions">
+          <button type="button" id="qh-drift-recheck" class="diag-btn" aria-label="强制重新扫描第三方插件指纹" data-qh-tip="强制重新扫描本机第三方插件指纹（纯只读，不改动任何文件）">重新检测</button>
+          <button type="button" id="qh-drift-close" class="diag-icon-btn" aria-label="关闭（Esc）">×</button>
+        </div>
+      </div>
+      <div id="qh-drift-banner" class="qh-drift-banner"></div>
+      <div id="qh-drift-body" class="qh-drift-body"></div>
+      <div class="qh-drift-foot">
+        <div class="qh-drift-foot-actions">
+          <button type="button" id="qh-drift-copy" class="diag-btn qh-drift-copy-btn" aria-label="复制给 AI 的对齐排查指令">复制给 AI 的对齐排查指令</button>
+          <span id="qh-drift-copy-status" class="qh-drift-copy-status" role="status" aria-live="polite"></span>
+        </div>
+        <div class="qh-drift-foot-hint">对齐验收后请手动更新基准：<code>node install.mjs drift --accept-baseline</code></div>
+      </div>
     </aside>
 
     <div id="qh-cursor-tip" class="qh-cursor-tip" role="tooltip" hidden></div>
