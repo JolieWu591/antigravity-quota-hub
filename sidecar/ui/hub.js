@@ -5195,10 +5195,21 @@
     loading: false,
     data: null,
     error: '',
+    recheckError: false,
     fetchSeq: 0,
     copyFeedbackTimer: null,
     lastTrigger: null,
   };
+
+  const DRIFT_RECHECK_ERROR_TEXT = '重新检测失败（网络或接口暂不可用），下方仍为上次检测快照，请稍后重试。';
+  const DRIFT_BOOT_ERROR_TEXT = '暂时无法读取上游漂移检测结果（严格只读，未修改任何文件），请稍后点击「重新检测」重试。';
+
+  function hideDriftCopyFallback() {
+    const wrap = document.getElementById('qh-drift-copy-fallback-wrap');
+    const ta = document.getElementById('qh-drift-copy-fallback');
+    if (wrap) wrap.hidden = true;
+    if (ta) ta.value = '';
+  }
 
   const DRIFT_FIELD_LABELS = Object.freeze({
     selectors: '选择器',
@@ -5446,7 +5457,7 @@
       recheckBtn.textContent = driftState.loading ? '检测中…' : '重新检测';
     }
     if (copyBtn) {
-      const canCopy = Boolean(data?.copyPrompt);
+      const canCopy = Boolean(data?.copyPrompt) && !driftState.recheckError;
       copyBtn.disabled = !canCopy;
       copyBtn.setAttribute('aria-disabled', canCopy ? 'false' : 'true');
     }
@@ -5475,8 +5486,13 @@
       else if (data) metaParts.push('尚未保存基准');
       const meta = metaParts.join(' · ');
       banner.className = `qh-drift-banner ${tone}`;
+      const recheckWarnHtml =
+        driftState.recheckError && data
+          ? `<div class="qh-drift-banner-note qh-drift-banner-warn" role="status">${escapeHtml(driftState.error || DRIFT_RECHECK_ERROR_TEXT)}</div>`
+          : '';
       banner.innerHTML =
         `<div class="qh-drift-banner-main"><strong>${escapeHtml(headline)}</strong>${meta ? `<span class="qh-drift-banner-meta">${escapeHtml(meta)}</span>` : ''}</div>` +
+        recheckWarnHtml +
         `<div class="qh-drift-banner-note">严格只读提示：本面板仅展示第三方上游与本机基准的差异及对齐建议，绝不自动修改任何文件或更新基准指纹。</div>`;
     }
 
@@ -5548,12 +5564,21 @@
     if (seq !== driftState.fetchSeq) return;
     driftState.loading = false;
     if (failed) {
-      updateDriftBadge(null);
-      driftState.error = '暂时无法读取上游漂移检测结果（严格只读，未修改任何文件），请稍后点击「重新检测」重试。';
+      if (driftState.data) {
+        // Preserve the last successful snapshot and keep the badge entry point visible.
+        driftState.recheckError = true;
+        driftState.error = DRIFT_RECHECK_ERROR_TEXT;
+      } else {
+        updateDriftBadge(null);
+        driftState.recheckError = false;
+        driftState.error = DRIFT_BOOT_ERROR_TEXT;
+      }
     } else {
       driftState.error = '';
+      driftState.recheckError = false;
       driftState.data = nextData;
       updateDriftBadge(nextData);
+      hideDriftCopyFallback();
     }
     if (driftState.open) renderDriftDrawer();
   }
@@ -5591,9 +5616,10 @@
     }
     const statusEl = document.getElementById('qh-drift-copy-status');
     if (statusEl) statusEl.textContent = '';
+    hideDriftCopyFallback();
     const target = restoreFocus && wasOpen ? driftState.lastTrigger || document.getElementById('qh-drift-badge') : null;
     driftState.lastTrigger = null;
-    if (target && target.hidden !== true) {
+    if (target && !target.hidden) {
       try {
         if (typeof target.focus === 'function') target.focus();
       } catch {}
@@ -5602,10 +5628,27 @@
 
   async function copyDriftPrompt() {
     const prompt = driftState.data?.copyPrompt || '';
-    if (!prompt) return;
+    if (!prompt || driftState.recheckError) return;
     const ok = await copyTextSafe(prompt);
     const statusEl = document.getElementById('qh-drift-copy-status');
-    if (statusEl) statusEl.textContent = ok ? '已复制 ✓' : '复制失败，请手动复制';
+    const wrap = document.getElementById('qh-drift-copy-fallback-wrap');
+    const ta = document.getElementById('qh-drift-copy-fallback');
+    if (ok) {
+      hideDriftCopyFallback();
+      if (statusEl) statusEl.textContent = '已复制 ✓';
+    } else {
+      if (ta) ta.value = prompt;
+      if (wrap) wrap.hidden = false;
+      if (ta) {
+        try {
+          ta.focus?.();
+        } catch {}
+        try {
+          ta.select?.();
+        } catch {}
+      }
+      if (statusEl) statusEl.textContent = '自动复制受限，已展开下方指令框，请按 Ctrl+C 复制';
+    }
     if (driftState.copyFeedbackTimer) clearTimeout(driftState.copyFeedbackTimer);
     const timer = setTimeout(() => {
       driftState.copyFeedbackTimer = null;

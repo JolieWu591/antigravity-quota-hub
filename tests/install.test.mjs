@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -1362,4 +1363,143 @@ test('installer.verify() stays PASS with advisory upstreamDrift when drifted and
   assert.equal(removedRes.upstreamDrift.installedCount, 1);
   assert.equal(removedRes.upstreamDrift.hint, null);
   assert.deepEqual(removedRes.upstreamDrift.driftedPlugins, []);
+});
+
+test('installer.drift({ acceptBaseline: true }) syncs the deployed sidecars/quota_bridge/lib/upstream-baseline.json after install()', async (t) => {
+  const env = createIsolatedEnv(t);
+  const installer = createInstaller({
+    repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
+    homeDir: env.homeDir,
+    geminiDir: env.geminiDir,
+    pluginsRoot: env.pluginsRoot,
+    pluginDir: env.pluginDir,
+    themeUserDir: env.themeUserDir,
+    themePatchDir: env.themePatchDir,
+    upstreamBaselinePath: env.upstreamBaselinePath,
+    themeBackupRoot: env.themeBackupRoot,
+    configJsonPath: env.configJsonPath,
+    port: 1,
+    waitForSidecarMs: 0,
+    fetchImpl: async () => {
+      throw new Error('offline');
+    },
+  });
+
+  const installed = await installer.install();
+  assert.equal(installed.ok, true);
+  const deployedBaselinePath = path.join(
+    env.pluginDir,
+    'sidecars',
+    'quota_bridge',
+    'lib',
+    'upstream-baseline.json',
+  );
+  assert.ok(fs.existsSync(deployedBaselinePath));
+  const deployedBefore = fs.readFileSync(deployedBaselinePath, 'utf8');
+
+  const diagServerPath = path.join(
+    env.pluginsRoot,
+    'chuanban-diag',
+    'sidecars',
+    'diag_server',
+    'server.mjs',
+  );
+  fs.writeFileSync(
+    diagServerPath,
+    "// chuanban-diag changed\nconst R = ['/api/synced-baseline-route'];\nexport function syncedProbe() { return R; }\n",
+    'utf8',
+  );
+
+  const accepted = installer.drift({ acceptBaseline: true });
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.changed, true);
+  assert.equal(accepted.deployedBaselineSynced, true);
+  const repoBaseline = fs.readFileSync(env.upstreamBaselinePath, 'utf8');
+  const deployedAfter = fs.readFileSync(deployedBaselinePath, 'utf8');
+  assert.equal(deployedAfter, repoBaseline);
+  assert.notEqual(deployedAfter, deployedBefore);
+
+  const again = installer.drift({ acceptBaseline: true });
+  assert.equal(again.ok, true);
+  assert.equal(again.changed, false);
+  assert.equal(again.deployedBaselineSynced, false);
+});
+
+test('verify() treats HTTP 200 degraded /api/hub/upstream-drift payload as healthy with degraded flag, no restartRequired', async (t) => {
+  const env = createIsolatedEnv(t);
+  const dataDir = path.join(env.pluginDir, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const port = await startVerifyServer(t, env);
+  const degradedPayload = { ok: false, readOnly: true, status: 'error', plugins: [] };
+  const installer = createInstaller({
+    repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
+    homeDir: env.homeDir,
+    geminiDir: env.geminiDir,
+    pluginsRoot: env.pluginsRoot,
+    pluginDir: env.pluginDir,
+    themeUserDir: env.themeUserDir,
+    themePatchDir: env.themePatchDir,
+    upstreamBaselinePath: env.upstreamBaselinePath,
+    themeBackupRoot: env.themeBackupRoot,
+    configJsonPath: env.configJsonPath,
+    port,
+    waitForSidecarMs: 2000,
+    fetchImpl: async (url, init) => {
+      if (String(url).endsWith('/api/hub/upstream-drift')) {
+        return new Response(JSON.stringify(degradedPayload), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return fetch(url, init);
+    },
+  });
+
+  const installed = await installer.install();
+  assert.equal(installed.ok, true);
+  assert.equal(installed.restartRequired, false);
+  const accepted = installer.drift({ acceptBaseline: true });
+  assert.equal(accepted.ok, true);
+
+  const res = await installer.verify();
+  assert.equal(res.verify, 'PASS');
+  assert.equal(res.upstreamDriftCheck.ok, true);
+  assert.equal(res.upstreamDriftCheck.degraded, true);
+  assert.equal(res.upstreamDriftCheck.status, 'error');
+  assert.equal(res.upstreamDriftCheck.readOnly, true);
+});
+
+test('install.mjs drift --exit-code returns exit code 2 on drift (matching scripts/check-upstream-drift.mjs)', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qh-install-cli-drift-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const homeDir = path.join(root, 'home');
+  const diagBase = path.join(homeDir, '.gemini', 'config', 'plugins', 'chuanban-diag');
+  fs.mkdirSync(path.join(diagBase, 'sidecars', 'diag_server'), { recursive: true });
+  fs.writeFileSync(
+    path.join(diagBase, 'plugin.json'),
+    `${JSON.stringify({ name: 'chuanban-diag', version: '999.0.0' }, null, 2)}\n`,
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(diagBase, 'sidecars', 'diag_server', 'server.mjs'),
+    "const R = ['/api/cli-drift-probe'];\nexport function cliProbe() { return R; }\n",
+    'utf8',
+  );
+  const childEnv = { ...process.env, HOME: homeDir, USERPROFILE: homeDir };
+
+  const withExitCode = spawnSync(
+    process.execPath,
+    [path.join(REPO_ROOT, 'install.mjs'), 'drift', '--exit-code'],
+    { cwd: REPO_ROOT, encoding: 'utf8', env: childEnv },
+  );
+  assert.equal(withExitCode.status, 2, withExitCode.stderr || withExitCode.stdout);
+
+  const withoutExitCode = spawnSync(
+    process.execPath,
+    [path.join(REPO_ROOT, 'install.mjs'), 'drift'],
+    { cwd: REPO_ROOT, encoding: 'utf8', env: childEnv },
+  );
+  assert.equal(withoutExitCode.status, 0, withoutExitCode.stderr || withoutExitCode.stdout);
 });

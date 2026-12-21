@@ -12,7 +12,7 @@ import { probeOpenCode } from './lib/opencode.mjs';
 import { createPricingRegistry } from './lib/pricing.mjs';
 import { createResetCardStore, decorateCards } from './lib/reset-cards.mjs';
 import { createResetMonitor, normalizeResetPlatform } from './lib/reset-monitor.mjs';
-import { checkUpstreamDrift } from './lib/upstream-drift.mjs';
+import { checkUpstreamDrift, sanitizeDriftString } from './lib/upstream-drift.mjs';
 import {
   DEFAULT_OPENCODE_DB_PATH,
   collectCodexTokenAnalytics,
@@ -1226,6 +1226,7 @@ function createQuotaRuntime(options = {}) {
       }
       out = out.replace(/[A-Za-z]:\\{1,2}Users\\{1,2}[^\s"'`,;)]+/g, '[redacted-path]');
       out = out.replace(/\/(?:Users|home)\/[^\s"'`,;)]+/g, '[redacted-path]');
+      out = sanitizeDriftString(out);
       return out;
     };
     const visit = (node) => {

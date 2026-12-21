@@ -1816,3 +1816,53 @@ test('GET /api/hub/upstream-drift enforces Origin protection and degrades gracef
   assert.equal(brokenText.includes(fixture.root.replace(/\\/g, '\\\\')), false);
   assert.equal(brokenText.includes(fixture.root), false);
 });
+
+test('GET /api/hub/upstream-drift sanitizes malicious versions, host paths and secrets from HTML query params', async (t) => {
+  const fixture = createUpstreamDriftFixture(t);
+  const accepted = acceptUpstreamBaseline({
+    baselinePath: fixture.baselinePath,
+    homeDir: fixture.homeDir,
+    geminiDir: fixture.geminiDir,
+    pluginsRoot: fixture.pluginsRoot,
+    themePatchDir: fixture.themePatchDir,
+    themeUserDir: fixture.themeUserDir,
+    nowFn: () => NOW,
+  });
+  assert.equal(accepted.ok, true);
+  const { base } = await startDriftServer(t, fixture);
+
+  const secret = `sk-${'c'.repeat(24)}`;
+  const diagBase = path.join(fixture.pluginsRoot, 'chuanban-diag');
+  writeFixtureFile(
+    path.join(diagBase, 'plugin.json'),
+    `${JSON.stringify({ name: 'chuanban-diag', version: `C:\\Users\\mallory\\leak-${secret}` }, null, 2)}\n`,
+  );
+  const htmlPath = path.join(diagBase, 'sidecars', 'diag_server', 'ui', 'index.html');
+  const html = fs.readFileSync(htmlPath, 'utf8');
+  writeFixtureFile(
+    htmlPath,
+    html.replace(
+      '</body>',
+      `  <script src="/leak.js?token=${secret}"></script>\n  <div id="leak-${secret}"></div>\n</body>`,
+    ),
+  );
+
+  const response = await fetch(`${base}/api/hub/upstream-drift?force=1`);
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  const body = JSON.parse(text);
+  assert.equal(body.ok, true);
+  assert.equal(body.readOnly, true);
+  assert.equal(body.status, 'drifted');
+  assert.equal(text.includes('mallory'), false);
+  assert.equal(text.includes(secret), false);
+  assert.equal(body.reportText.includes(secret), false);
+  assert.equal(body.reportText.includes('mallory'), false);
+  assert.equal(body.copyPrompt.includes(secret), false);
+  assert.equal(body.copyPrompt.includes('mallory'), false);
+  assert.ok(body.reportText.includes('[REDACTED]'));
+  assert.equal(text.includes('token='), false);
+  const diag = body.plugins.find((plugin) => plugin.id === 'chuanban_diag');
+  assert.ok(diag);
+  assert.ok(diag.surfaces.diag_ui_html.addedAssets.includes('/leak.js'));
+});

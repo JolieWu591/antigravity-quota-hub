@@ -22,6 +22,7 @@ import {
   extractJsSignature,
   extractQuotaBarThemeRules,
   formatDriftReport,
+  sanitizeDriftString,
 } from '../sidecar/lib/upstream-drift.mjs';
 import { parseDriftCliArgs, runDriftCli } from '../scripts/check-upstream-drift.mjs';
 
@@ -63,6 +64,8 @@ function makeDiagFixture(env) {
     diagnostics: path.join(base, 'sidecars', 'diag_server', 'lib', 'diagnostics.mjs'),
     parser: path.join(base, 'sidecars', 'diag_server', 'lib', 'parser.mjs'),
     pricing: path.join(base, 'sidecars', 'diag_server', 'lib', 'pricing.mjs'),
+    quota: path.join(base, 'sidecars', 'diag_server', 'lib', 'quota.mjs'),
+    quotaCli: path.join(base, 'sidecars', 'diag_server', 'lib', 'quota-cli.mjs'),
   };
   const p = env.paths.diag;
   writeFile(p.pluginJson, `${JSON.stringify({ name: 'chuanban-diag', version: '1.0.0' }, null, 2)}\n`);
@@ -102,6 +105,8 @@ function makeDiagFixture(env) {
   writeFile(p.diagnostics, 'export function buildDiagnostics(rows) { return rows; }\n');
   writeFile(p.parser, 'export function parseRequests(lines) { return lines; }\n');
   writeFile(p.pricing, 'export function computeCost(tokens, price) { return tokens * price; }\n');
+  writeFile(p.quota, 'export function normalizeQuotaPools(pools) { return pools; }\n');
+  writeFile(p.quotaCli, "export function readCliQuota() { return '/api/quota'; }\n");
 }
 
 function makeTokenFixture(env) {
@@ -113,6 +118,7 @@ function makeTokenFixture(env) {
     appJs: path.join(base, 'sidecars', 'token_analytics', 'app.js'),
     main: path.join(base, 'sidecars', 'token_analytics', 'main.mjs'),
     sqlite: path.join(base, 'sidecars', 'token_analytics', 'sqlite_reader.mjs'),
+    quotaCli: path.join(base, 'sidecars', 'token_analytics', 'quota_cli.mjs'),
   };
   const p = env.paths.token;
   writeFile(p.pluginJson, `${JSON.stringify({ name: 'chuanban-token-analytics', version: '2.0.0' }, null, 2)}\n`);
@@ -150,6 +156,7 @@ function makeTokenFixture(env) {
     '',
   ].join('\n'));
   writeFile(p.sqlite, 'export function readTokenRows(db) { return db; }\n');
+  writeFile(p.quotaCli, 'export function probeRealtimeQuota() { return null; }\n');
 }
 
 function makeQuotaBarProFixture(env) {
@@ -375,6 +382,41 @@ test('extractQuotaBarThemeRules keeps only quota rules incl. @media/@supports wr
   assert.equal(extractQuotaBarThemeRules(reformatted), rules);
 });
 
+test('extractQuotaBarThemeRules includes #ag-quota-tooltip and only --ag-qb-*/--ag-quota-* vars from non-quota selectors', () => {
+  const css = [
+    ':root { --chat-bg: red; --wallpaper-theme: dark; --ag-qb-ring-color: #22c55e; --ag-quota-tip-bg: #111; }',
+    '[data-theme="dark"] {',
+    '  --text-fg: #eee;',
+    '  --ag-qb-ring-color: #16a34a;',
+    '  --ag-quota-tip-border: #333;',
+    '}',
+    '#ag-quota-tooltip {',
+    '  padding: 8px 10px;',
+    '}',
+    '@media (max-width: 700px) {',
+    '  :root { --ag-qb-gap: 2px; --chat-bg: blue; }',
+    '}',
+    '.chat-message { --chat-bg: green; }',
+  ].join('\n');
+  const rules = extractQuotaBarThemeRules(css);
+  assert.ok(rules.includes('--ag-qb-ring-color: #22c55e;'));
+  assert.ok(rules.includes('--ag-quota-tip-bg: #111;'));
+  assert.ok(rules.includes('--ag-qb-ring-color: #16a34a;'));
+  assert.ok(rules.includes('--ag-quota-tip-border: #333;'));
+  assert.ok(rules.includes('#ag-quota-tooltip'));
+  assert.ok(rules.includes('--ag-qb-gap: 2px;'));
+  assert.ok(rules.includes('[data-theme="dark"]'));
+  assert.ok(rules.includes('@media (max-width: 700px)'));
+  assert.ok(rules.includes(':root'));
+  assert.ok(!rules.includes('--chat-bg'));
+  assert.ok(!rules.includes('--wallpaper-theme'));
+  assert.ok(!rules.includes('--text-fg'));
+  assert.ok(!rules.includes('.chat-message'));
+
+  const reformatted = css.replace(/\n/g, '\r\n').replace(/; /g, ';\n  ');
+  assert.equal(extractQuotaBarThemeRules(reformatted), rules);
+});
+
 test('extractCssSignature returns sorted unique selectors + cssVars and skips keyframe/at-rule preludes', () => {
   const css = [
     '/* --commented-var: 1; */',
@@ -406,6 +448,21 @@ test('extractHtmlSignature returns sorted unique ids, dataAttrs, local assets wi
   assert.deepEqual(sig.assets, ['./local.js', '/app.css', '/app.js']);
 });
 
+test('extractHtmlSignature captures local <img src> assets, strips query/hash, and excludes data/remote images', () => {
+  const html = [
+    '<img src="/logo.svg">',
+    '<img src="./avatar.png?v=2#frag">',
+    '<img src="https://cdn.example.com/a.png">',
+    '<img src="data:image/svg+xml,%3Csvg%3E%3C/svg%3E">',
+    '<script src="/app.js?token=sk-aaaaaaaaaaaaaaaaaaaaaaaa"></script>',
+    '<link rel="stylesheet" href="/app.css?v=1">',
+  ].join('\n');
+  const sig = extractHtmlSignature(html);
+  assert.deepEqual(sig.assets, ['./avatar.png', '/app.css', '/app.js', '/logo.svg']);
+  assert.equal(JSON.stringify(sig).includes('sk-'), false);
+  assert.equal(JSON.stringify(sig).includes('token='), false);
+});
+
 test('extractJsSignature returns sorted unique apiRoutes, exports, domHooks', () => {
   const js = [
     "const a = fetch('/api/zeta');",
@@ -421,6 +478,28 @@ test('extractJsSignature returns sorted unique apiRoutes, exports, domHooks', ()
   assert.deepEqual(sig.apiRoutes, ['/api/alpha', '/api/zeta']);
   assert.deepEqual(sig.exports, ['GammaClass', 'alphaHelper', 'betaConst', 'zetaHelper']);
   assert.deepEqual(sig.domHooks, ['#ag-qb-compact-row', '#diag-refresh-btn', 'cursor-tip']);
+});
+
+test('extractJsSignature ignores mid-identifier DOM hook false positives while keeping real hooks', () => {
+  const js = [
+    "import './quota-cli.mjs';",
+    "const a = 'quota-cli.mjs';",
+    "const b = 'data-copy-key';",
+    "const c = 'meta-index';",
+    "const ok = ['#ag-sidebar-quota-wrap', '.ag-qb-compact-val', '#ag-quota-tooltip', 'ta-controls-row', 'diag-topbar', 'cursor-tip'];",
+  ].join('\n');
+  const sig = extractJsSignature(js);
+  assert.deepEqual(sig.domHooks, [
+    '#ag-quota-tooltip',
+    '#ag-sidebar-quota-wrap',
+    'ag-qb-compact-val',
+    'cursor-tip',
+    'diag-topbar',
+    'ta-controls-row',
+  ]);
+  for (const bad of ['ta-cli', 'ta-copy-key', 'ta-index']) {
+    assert.equal(sig.domHooks.some((hook) => hook.includes(bad)), false, `must not extract ${bad}`);
+  }
 });
 
 test('phase drift plugin specs expose canonical display names and portable relative paths', () => {
@@ -545,6 +624,45 @@ test('2. zero false positives: editing EXTERNAL_QUOTA blocks and unrelated .chat
     assert.equal(plugin.status, 'clean');
     assert.equal(plugin.changedSurfaces.length, 0);
   }
+});
+
+test('2b. theme.css :root --chat-bg changes stay clean while --ag-qb-* value and #ag-quota-tooltip changes trigger drift', (t) => {
+  const env = createEnv(t);
+  acceptUpstreamBaseline(env.options);
+  const baseTheme = fs.readFileSync(env.paths.qbp.themeCss, 'utf8');
+
+  // Unrelated :root variables only -> zero drift.
+  fs.writeFileSync(env.paths.qbp.themeCss, `${baseTheme}\n:root { --chat-bg: red; --wallpaper-noise: 1; }\n`, 'utf8');
+  let res = checkUpstreamDrift(env.options);
+  assert.equal(res.status, 'clean');
+
+  // Adding a --ag-qb-* var inside :root -> drift.
+  const withQbVar = `${baseTheme}\n:root { --ag-qb-tip-bg: #111; --chat-bg: red; }\n`;
+  fs.writeFileSync(env.paths.qbp.themeCss, withQbVar, 'utf8');
+  res = checkUpstreamDrift(env.options);
+  assert.equal(res.plugins.quota_bar_pro.status, 'drifted');
+  let surface = res.plugins.quota_bar_pro.surfaces.theme_css_quota_slice;
+  assert.equal(surface.changed, true);
+  assert.ok(surface.addedCssVars.includes('--ag-qb-tip-bg'));
+  assert.equal(res.reportText.includes('--ag-qb-tip-bg'), true);
+  assert.equal(res.reportText.includes('--chat-bg'), false);
+
+  // Accept new baseline, then change the value of the same --ag-qb-* var -> hash drift.
+  acceptUpstreamBaseline(env.options);
+  fs.writeFileSync(env.paths.qbp.themeCss, `${withQbVar}\n:root { --ag-qb-tip-bg: #222; }\n`, 'utf8');
+  res = checkUpstreamDrift(env.options);
+  surface = res.plugins.quota_bar_pro.surfaces.theme_css_quota_slice;
+  assert.equal(res.plugins.quota_bar_pro.status, 'drifted');
+  assert.equal(surface.changed, true);
+
+  // Restore var value, add #ag-quota-tooltip rule -> selector drift.
+  const withTooltip = `${withQbVar}\n#ag-quota-tooltip { padding: 8px 10px; }\n`;
+  fs.writeFileSync(env.paths.qbp.themeCss, withTooltip, 'utf8');
+  res = checkUpstreamDrift(env.options);
+  surface = res.plugins.quota_bar_pro.surfaces.theme_css_quota_slice;
+  assert.equal(res.plugins.quota_bar_pro.status, 'drifted');
+  assert.equal(surface.changed, true);
+  assert.ok(surface.addedSelectors.includes('#ag-quota-tooltip'));
 });
 
 /* ------------------------------------------------------------------ */
@@ -769,6 +887,40 @@ test('5. chuanban-token-analytics drift reports added css var/export and points 
   assert.ok(res.reportText.includes('版本未变（v2.0.0），局部内容变化'));
 });
 
+test('5b. upstream quota modules (diag quota.mjs / quota-cli.mjs, token quota_cli.mjs) are watched and point to hub-overview.mjs', (t) => {
+  const env = createEnv(t);
+  const snap = collectUpstreamSnapshot(env.options);
+  assert.equal(snap.plugins.chuanban_diag.surfaces.diag_lib_quota.present, true);
+  assert.equal(snap.plugins.chuanban_diag.surfaces.diag_lib_quota_cli.present, true);
+  assert.equal(snap.plugins.chuanban_token_analytics.surfaces.token_quota_cli.present, true);
+  acceptUpstreamBaseline(env.options);
+
+  fs.appendFileSync(env.paths.diag.quota, 'export function extraQuotaPool() { return null; }\n', 'utf8');
+  fs.appendFileSync(env.paths.diag.quotaCli, "export const EXTRA_ROUTE = '/api/quota-extra';\n", 'utf8');
+  fs.appendFileSync(env.paths.token.quotaCli, 'export function probeExtra() { return null; }\n', 'utf8');
+
+  const res = checkUpstreamDrift(env.options);
+  assert.equal(res.status, 'drifted');
+  assert.equal(res.summary.driftedCount, 2);
+
+  const diag = res.plugins.chuanban_diag;
+  assert.equal(diag.surfaces.diag_lib_quota.changed, true);
+  assert.ok(diag.surfaces.diag_lib_quota.addedExports.includes('extraQuotaPool'));
+  assert.equal(diag.surfaces.diag_lib_quota_cli.changed, true);
+  assert.ok(diag.surfaces.diag_lib_quota_cli.addedApiRoutes.includes('/api/quota-extra'));
+  const diagOverview = diag.alignmentPlan.find((entry) => entry.targetFile === 'sidecar/lib/hub-overview.mjs');
+  assert.ok(diagOverview, 'diag quota drift must point to sidecar/lib/hub-overview.mjs');
+  assert.ok(diagOverview.reasons.includes('chuanban-diag/sidecars/diag_server/lib/quota.mjs'));
+  assert.ok(diagOverview.reasons.includes('chuanban-diag/sidecars/diag_server/lib/quota-cli.mjs'));
+
+  const token = res.plugins.chuanban_token_analytics;
+  assert.equal(token.surfaces.token_quota_cli.changed, true);
+  assert.ok(token.surfaces.token_quota_cli.addedExports.includes('probeExtra'));
+  const tokenOverview = token.alignmentPlan.find((entry) => entry.targetFile === 'sidecar/lib/hub-overview.mjs');
+  assert.ok(tokenOverview, 'token quota CLI drift must point to sidecar/lib/hub-overview.mjs');
+  assert.ok(tokenOverview.reasons.includes('chuanban-token-analytics/sidecars/token_analytics/quota_cli.mjs'));
+});
+
 /* ------------------------------------------------------------------ */
 /* 6. Uninstalled plugins                                              */
 /* ------------------------------------------------------------------ */
@@ -991,11 +1143,116 @@ test('8b. acceptUpstreamBaseline refuses absolute user paths and secret patterns
   assert.equal(fs.existsSync(envSecret.baselinePath), false);
 });
 
+test('8c. acceptUpstreamBaseline refuses unsafe write paths (third-party/plugins-root/theme-patch/unrelated JSON) without touching content', (t) => {
+  const env = createEnv(t);
+  const diagPluginJson = env.paths.diag.pluginJson;
+  const before = fs.readFileSync(diagPluginJson, 'utf8');
+
+  const res1 = acceptUpstreamBaseline({ ...env.options, baselinePath: diagPluginJson });
+  assert.equal(res1.ok, false);
+  assert.equal(res1.changed, false);
+  assert.equal(res1.error, 'unsafe_baseline_path');
+  assert.equal(typeof res1.reason, 'string');
+  assert.equal(fs.readFileSync(diagPluginJson, 'utf8'), before);
+
+  const io = captureIo();
+  const code = runDriftCli(
+    [
+      '--accept-baseline',
+      '--baseline',
+      diagPluginJson,
+      '--plugins-root',
+      env.pluginsRoot,
+      '--theme-patch-dir',
+      env.themePatchDir,
+    ],
+    io,
+  );
+  assert.equal(code, 1);
+  assert.equal(fs.readFileSync(diagPluginJson, 'utf8'), before);
+  assert.ok(io.stderrText().length > 0);
+
+  const unrelated = path.join(env.root, 'state', 'unrelated.json');
+  writeFile(unrelated, '{"keep":"me"}\n');
+  const res2 = acceptUpstreamBaseline({ ...env.options, baselinePath: unrelated });
+  assert.equal(res2.ok, false);
+  assert.equal(res2.changed, false);
+  assert.equal(res2.error, 'unsafe_baseline_path');
+  assert.equal(fs.readFileSync(unrelated, 'utf8'), '{"keep":"me"}\n');
+
+  const txt = path.join(env.root, 'state', 'baseline.txt');
+  const res3 = acceptUpstreamBaseline({ ...env.options, baselinePath: txt });
+  assert.equal(res3.ok, false);
+  assert.equal(res3.changed, false);
+  assert.equal(res3.error, 'unsafe_baseline_path');
+  assert.equal(fs.existsSync(txt), false);
+
+  const themeBaseline = path.join(env.themePatchDir, 'upstream-baseline.json');
+  const res4 = acceptUpstreamBaseline({ ...env.options, baselinePath: themeBaseline });
+  assert.equal(res4.ok, false);
+  assert.equal(res4.changed, false);
+  assert.equal(res4.error, 'unsafe_baseline_path');
+  assert.equal(fs.existsSync(themeBaseline), false);
+
+  // The only allowed path under pluginsRoot is the deployed plugin baseline.
+  const deployed = path.join(
+    env.pluginsRoot,
+    'external-quota-bar',
+    'sidecars',
+    'quota_bridge',
+    'lib',
+    'upstream-baseline.json',
+  );
+  const res5 = acceptUpstreamBaseline({ ...env.options, baselinePath: deployed });
+  assert.equal(res5.ok, true);
+  assert.equal(res5.changed, true);
+  assert.ok(fs.existsSync(deployed));
+});
+
+test('8d. drift check sanitizes host paths and secrets in versions, HTML tokens, reports and copy prompts', (t) => {
+  const env = createEnv(t);
+  acceptUpstreamBaseline(env.options);
+  const secret = `sk-${'b'.repeat(24)}`;
+  writeFile(
+    env.paths.diag.pluginJson,
+    `${JSON.stringify({ name: 'chuanban-diag', version: `C:\\Users\\alice\\leak-${secret}` }, null, 2)}\n`,
+  );
+  const html = fs.readFileSync(env.paths.diag.html, 'utf8');
+  fs.writeFileSync(
+    env.paths.diag.html,
+    html
+      .replace('</head>', `  <script src="/leak.js?token=${secret}"></script>\n</head>`)
+      .replace('</body>', `  <div id="leak-${secret}"></div>\n</body>`),
+    'utf8',
+  );
+
+  const res = checkUpstreamDrift(env.options);
+  assert.equal(res.status, 'drifted');
+  const serialized = JSON.stringify(res);
+  assert.equal(serialized.includes('alice'), false);
+  assert.equal(serialized.includes(secret), false);
+  assert.equal(res.reportText.includes('alice'), false);
+  assert.equal(res.reportText.includes(secret), false);
+  assert.equal(res.copyPrompt.includes('alice'), false);
+  assert.equal(res.copyPrompt.includes(secret), false);
+  assert.ok(res.reportText.includes('[REDACTED]'));
+
+  const htmlSurface = res.plugins.chuanban_diag.surfaces.diag_ui_html;
+  assert.ok(htmlSurface.addedAssets.includes('/leak.js'));
+  assert.equal(JSON.stringify(htmlSurface).includes('token='), false);
+
+  assert.equal(
+    sanitizeDriftString('C:\\Users\\bob\\file /home/carol/x oc_sk_abcdef123456 Bearer abcdefghijklmnopqrstuvwx'),
+    '[REDACTED] [REDACTED] [REDACTED] [REDACTED]',
+  );
+  assert.equal(sanitizeDriftString('clean version 1.2.3'), 'clean version 1.2.3');
+});
+
 /* ------------------------------------------------------------------ */
 /* 9. CLI parsing + exit-code behaviour                                */
 /* ------------------------------------------------------------------ */
 
-test('9. parseDriftCliArgs + runDriftCli --exit-code only exits 1 when drifted', (t) => {
+test('9. parseDriftCliArgs + runDriftCli --exit-code exits 2 only when drifted', (t) => {
   assert.deepEqual(parseDriftCliArgs([]), {
     json: false,
     exitCode: false,
@@ -1038,13 +1295,13 @@ test('9. parseDriftCliArgs + runDriftCli --exit-code only exits 1 when drifted',
   assert.equal(runDriftCli(cliFixtureArgs(env), driftIo), 0);
   assert.ok(driftIo.stdoutText().includes('版本变化'));
   const driftExitIo = captureIo();
-  assert.equal(runDriftCli(cliFixtureArgs(env, ['--exit-code']), driftExitIo), 1);
+  assert.equal(runDriftCli(cliFixtureArgs(env, ['--exit-code']), driftExitIo), 2);
 
   const spawn = spawnSync(process.execPath, [CLI_PATH, ...cliFixtureArgs(env, ['--exit-code', '--json'])], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
   });
-  assert.equal(spawn.status, 1, spawn.stderr || spawn.stdout);
+  assert.equal(spawn.status, 2, spawn.stderr || spawn.stdout);
   const jsonOut = JSON.parse(spawn.stdout);
   assert.equal(jsonOut.status, 'drifted');
   assert.ok(jsonOut.reportText.includes('chuanban_diag'));

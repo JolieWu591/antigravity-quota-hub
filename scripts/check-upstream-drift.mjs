@@ -8,6 +8,7 @@
  *     [--baseline <path>] [--plugins-root <path>] [--theme-patch-dir <path>]
  *
  * Without --accept-baseline this script NEVER writes anything.
+ * With --exit-code: 0 (clean / no_baseline), 2 (drifted), 1 (accept-baseline error).
  */
 
 import fs from 'node:fs';
@@ -125,7 +126,7 @@ export function runDriftCli(argv = [], io = {}) {
   } else {
     writeOut(result.reportText);
   }
-  if (args.exitCode && result.status === 'drifted') return 1;
+  if (args.exitCode && result.status === 'drifted') return 2;
   return 0;
 }
 

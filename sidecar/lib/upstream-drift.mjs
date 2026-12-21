@@ -30,11 +30,50 @@ export const QUOTA_BAR_PRO_END = '__AG_PLUGIN_QUOTA_BAR_PRO_END__';
 export const DEFAULT_BASELINE_PATH = path.join(__dirname, 'upstream-baseline.json');
 
 const MAX_REPORT_ITEMS = 12;
-const QUOTA_SELECTOR_RE = /ag-sidebar-quota|ag-qb-/i;
+const QUOTA_SELECTOR_RE = /ag-sidebar-quota|ag-qb-|ag-quota-tooltip/i;
+const QUOTA_THEME_VAR_DECL_RE = /^--(?:ag-qb-|ag-quota-)[a-zA-Z0-9_-]*\s*:/;
 
 const ABSOLUTE_USER_PATH_RE = /[A-Za-z]:\\{1,2}Users\\{1,2}|\/Users\/|\/home\//;
 const SECRET_RE = /\b(?:oc_sk_|sk-[a-zA-Z0-9._-]{16,}|Bearer\s+[a-zA-Z0-9._-]{16,})/i;
 const UNSAFE_STATIC_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const SANITIZE_PATH_PATTERNS = [
+  /(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'`<>]+/g,
+  /\/(?:Users|home)\/[^\s"'`<>]+/g,
+];
+const SANITIZE_SECRET_PATTERNS = [
+  { regex: /\boc_sk_[A-Za-z0-9._-]*/gi, replacement: '[REDACTED]' },
+  { regex: /\bsk-[A-Za-z0-9._-]+/gi, replacement: '[REDACTED]' },
+  { regex: /\bBearer\s+[A-Za-z0-9._-]+/gi, replacement: '[REDACTED]' },
+];
+
+/**
+ * Redact absolute host/user paths and secret-like tokens from a string so
+ * drift snapshots, CLI reports, prompts and HTTP output never leak them.
+ */
+export function sanitizeDriftString(value) {
+  let out = String(value ?? '');
+  for (const pattern of SANITIZE_PATH_PATTERNS) {
+    out = out.replace(pattern, '[REDACTED]');
+  }
+  for (const { regex, replacement } of SANITIZE_SECRET_PATTERNS) {
+    out = out.replace(regex, replacement);
+  }
+  return out;
+}
+
+function sanitizeDriftValue(value) {
+  if (typeof value === 'string') return sanitizeDriftString(value);
+  if (Array.isArray(value)) return value.map((item) => sanitizeDriftValue(item));
+  if (isPlainObject(value)) {
+    const out = {};
+    for (const [key, val] of Object.entries(value)) {
+      out[key] = sanitizeDriftValue(val);
+    }
+    return out;
+  }
+  return value;
+}
 
 /* ------------------------------------------------------------------ */
 /* Watched surface specifications                                      */
@@ -79,8 +118,8 @@ export const UPSTREAM_PLUGIN_SPECS = Object.freeze({
         id: 'diag_ui_html',
         kind: 'html',
         relativePath: 'chuanban-diag/sidecars/diag_server/ui/index.html',
-        alignmentTargets: ['sidecar/ui/index.html', 'sidecar/ui/hub.js'],
-        alignmentAdvice: '核对「额度与诊断」单平台页头、顶栏控件与筛选项结构是否需要同步。',
+        alignmentTargets: ['sidecar/ui/index.html', 'sidecar/ui/hub.js', 'sidecar/lib/embed-proxy.mjs'],
+        alignmentAdvice: '核对「额度与诊断」单平台页头、顶栏控件、筛选项结构与静态资源白名单（EMBED_TARGETS.diag.staticAssets）是否需要同步。',
       },
       {
         id: 'diag_ui_css',
@@ -131,6 +170,20 @@ export const UPSTREAM_PLUGIN_SPECS = Object.freeze({
         alignmentTargets: ['sidecar/lib/pricing.mjs', 'sidecar/lib/hub-diag.mjs'],
         alignmentAdvice: '核对模型单价、缓存折算与汇率计算规则是否需要同步。',
       },
+      {
+        id: 'diag_lib_quota',
+        kind: 'js',
+        relativePath: 'chuanban-diag/sidecars/diag_server/lib/quota.mjs',
+        alignmentTargets: ['sidecar/lib/hub-overview.mjs', 'sidecar/lib/hub-diag.mjs'],
+        alignmentAdvice: '核对 Antigravity 配额池归一化、时间窗口与剩余额度字段映射是否需要同步。',
+      },
+      {
+        id: 'diag_lib_quota_cli',
+        kind: 'js',
+        relativePath: 'chuanban-diag/sidecars/diag_server/lib/quota-cli.mjs',
+        alignmentTargets: ['sidecar/lib/hub-overview.mjs', 'sidecar/lib/hub-diag.mjs'],
+        alignmentAdvice: '核对 agy CLI 配额采集与字段解析逻辑是否需要同步。',
+      },
     ],
   },
   chuanban_token_analytics: {
@@ -141,8 +194,8 @@ export const UPSTREAM_PLUGIN_SPECS = Object.freeze({
         id: 'token_ui_html',
         kind: 'html',
         relativePath: 'chuanban-token-analytics/sidecars/token_analytics/index.html',
-        alignmentTargets: ['sidecar/ui/index.html', 'sidecar/ui/hub.js'],
-        alignmentAdvice: '核对「Token 统计」三列控制栏、折叠实时配额条、筛选标签与热力图 DOM 结构。',
+        alignmentTargets: ['sidecar/ui/index.html', 'sidecar/ui/hub.js', 'sidecar/lib/embed-proxy.mjs'],
+        alignmentAdvice: '核对「Token 统计」三列控制栏、折叠实时配额条、筛选标签、热力图 DOM 结构与静态资源白名单（EMBED_TARGETS.token.staticAssets）是否需要同步。',
       },
       {
         id: 'token_ui_css',
@@ -171,6 +224,13 @@ export const UPSTREAM_PLUGIN_SPECS = Object.freeze({
         relativePath: 'chuanban-token-analytics/sidecars/token_analytics/sqlite_reader.mjs',
         alignmentTargets: ['sidecar/lib/token-analytics.mjs', 'sidecar/lib/pricing.mjs'],
         alignmentAdvice: '核对模型/思考强度归并、配额池统计与去重聚合逻辑是否需要同步。',
+      },
+      {
+        id: 'token_quota_cli',
+        kind: 'js',
+        relativePath: 'chuanban-token-analytics/sidecars/token_analytics/quota_cli.mjs',
+        alignmentTargets: ['sidecar/lib/hub-overview.mjs', 'sidecar/lib/token-analytics.mjs'],
+        alignmentAdvice: '核对实时配额 CLI 探测与字段结构是否需要同步。',
       },
     ],
   },
@@ -429,6 +489,46 @@ function indentLines(lines, prefix) {
 const WRAPPING_AT_RULES_RE = /^@(?:media|supports)\b/i;
 const KEYFRAME_TOKEN_RE = /^(?:from|to|\d+(?:\.\d+)?%)$/i;
 
+function splitCssDeclarations(body) {
+  const text = normalizeLineEndings(body);
+  const decls = [];
+  let current = '';
+  let paren = 0;
+  let bracket = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '"' || ch === "'") {
+      const next = skipString(text, i);
+      current += text.slice(i, next);
+      i = next - 1;
+      continue;
+    }
+    if (ch === '(') paren += 1;
+    else if (ch === ')') paren = Math.max(0, paren - 1);
+    else if (ch === '[') bracket += 1;
+    else if (ch === ']') bracket = Math.max(0, bracket - 1);
+    if (ch === ';' && paren === 0 && bracket === 0) {
+      decls.push(current);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  decls.push(current);
+  return decls;
+}
+
+function extractQuotaThemeVarDecls(body) {
+  const out = [];
+  for (const rawDecl of splitCssDeclarations(body)) {
+    const decl = normalizeWhitespace(rawDecl);
+    if (!decl) continue;
+    if (!QUOTA_THEME_VAR_DECL_RE.test(decl)) continue;
+    out.push(`${decl};`);
+  }
+  return out;
+}
+
 function collectQuotaThemeRules(css, out, depth) {
   if (depth > 8) return;
   forEachCssBlock(css, (prelude, body) => {
@@ -442,22 +542,32 @@ function collectQuotaThemeRules(css, out, depth) {
       return;
     }
     if (normalizedPrelude.startsWith('@')) return;
-    if (!QUOTA_SELECTOR_RE.test(normalizedPrelude)) return;
     const selector = normalizeSelectorList(normalizedPrelude);
     if (!selector) return;
-    const bodyLines = normalizeCssBodyLines(body);
-    if (bodyLines.length === 0) {
-      out.push(`${selector} {}`);
-    } else {
-      out.push(`${selector} {\n${indentLines(bodyLines, '  ').join('\n')}\n}`);
+    if (QUOTA_SELECTOR_RE.test(normalizedPrelude)) {
+      const bodyLines = normalizeCssBodyLines(body);
+      if (bodyLines.length === 0) {
+        out.push(`${selector} {}`);
+      } else {
+        out.push(`${selector} {\n${indentLines(bodyLines, '  ').join('\n')}\n}`);
+      }
+      return;
     }
+    // Non-quota selectors (e.g. :root / [data-theme]) contribute ONLY their
+    // --ag-qb-* / --ag-quota-* custom property declarations; unrelated theme
+    // variables (--chat-bg, --wallpaper-*) are discarded.
+    const quotaVarDecls = extractQuotaThemeVarDecls(body);
+    if (quotaVarDecls.length === 0) return;
+    out.push(`${selector} {\n${indentLines(quotaVarDecls, '  ').join('\n')}\n}`);
   });
 }
 
 /**
  * Extract ONLY the CSS rules from theme.css whose selector prelude references
- * ag-sidebar-quota / ag-qb-, preserving @media / @supports wrappers. Comments
- * are stripped and formatting is normalized so unrelated rules never leak in.
+ * ag-sidebar-quota / ag-qb- / ag-quota-tooltip, plus --ag-qb-* / --ag-quota-*
+ * custom property declarations from any selector block (e.g. :root), preserving
+ * @media / @supports wrappers. Comments are stripped and formatting is
+ * normalized so unrelated rules/variables never leak in.
  */
 export function extractQuotaBarThemeRules(cssText) {
   const stripped = stripCssComments(cssText);
@@ -521,17 +631,20 @@ export function extractHtmlSignature(htmlText) {
     dataAttrs.add(match[0]);
   }
 
-  const tagRe = /<(link|script)\b[^>]*>/gi;
+  const tagRe = /<(link|script|img)\b[^>]*>/gi;
   for (const tagMatch of stripped.matchAll(tagRe)) {
     const tagName = tagMatch[1].toLowerCase();
     const tagText = tagMatch[0];
     const attrName = tagName === 'link' ? 'href' : 'src';
-    const attrRe = new RegExp(`\\b${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\\x60]+))`, 'i');
+    const attrRe = new RegExp(`(?:^|\\s)${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\\x60]+))`, 'i');
     const attrMatch = tagText.match(attrRe);
     if (!attrMatch) continue;
-    const value = (attrMatch[1] ?? attrMatch[2] ?? attrMatch[3] ?? '').trim();
+    let value = (attrMatch[1] ?? attrMatch[2] ?? attrMatch[3] ?? '').trim();
     if (!value) continue;
     if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(value)) continue;
+    // Strip query strings / hashes so cache-busters or tokens never leak in.
+    value = value.replace(/[?#][\s\S]*$/, '').trim();
+    if (!value) continue;
     assets.add(value);
   }
 
@@ -560,7 +673,9 @@ export function extractJsSignature(jsText) {
   for (const match of text.matchAll(/\bexport\s+(?:const|let|var|class)\s+([A-Za-z_$][\w$]*)/g)) {
     exportsSet.add(match[1]);
   }
-  for (const match of text.matchAll(/#?(?:ag-sidebar-quota|ag-qb-|diag-|ta-|cursor-tip)[a-zA-Z0-9_-]*/g)) {
+  for (const match of text.matchAll(
+    /(?<![a-zA-Z0-9_-])(#?(?:ag-sidebar-quota|ag-qb-|ag-quota-tooltip|diag-|ta-|cursor-tip)[a-zA-Z0-9_-]*)/g,
+  )) {
     domHooks.add(match[0]);
   }
 
@@ -959,7 +1074,7 @@ export function compareUpstreamDrift(baseline, current, { nowFn } = {}) {
     for (const spec of Object.values(UPSTREAM_PLUGIN_SPECS)) {
       plugins[spec.id] = buildPluginListing(spec, currentPlugins[spec.id]);
     }
-    return {
+    return sanitizeDriftValue({
       ok: true,
       readOnly: true,
       schemaVersion: UPSTREAM_DRIFT_SCHEMA_VERSION,
@@ -968,7 +1083,7 @@ export function compareUpstreamDrift(baseline, current, { nowFn } = {}) {
       checkedAt,
       summary: buildSummary(plugins),
       plugins,
-    };
+    });
   }
 
   const plugins = {};
@@ -978,7 +1093,7 @@ export function compareUpstreamDrift(baseline, current, { nowFn } = {}) {
     plugins[spec.id] = buildPluginComparison(spec, baselinePlugin, currentPlugin);
   }
   const summary = buildSummary(plugins);
-  return {
+  return sanitizeDriftValue({
     ok: true,
     readOnly: true,
     schemaVersion: UPSTREAM_DRIFT_SCHEMA_VERSION,
@@ -987,7 +1102,7 @@ export function compareUpstreamDrift(baseline, current, { nowFn } = {}) {
     checkedAt,
     summary,
     plugins,
-  };
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1076,7 +1191,9 @@ export function formatDriftReport(result) {
     return '尚未建立上游基准指纹；请在上游对齐完成后运行 node install.mjs drift --accept-baseline 保存基准（本次检查严格只读，未修改任何文件）。';
   }
   if (result.status !== 'drifted') {
-    return `上游变化检测状态：${String(result.status ?? 'unknown')}（严格只读，未修改任何文件）。`;
+    return sanitizeDriftString(
+      `上游变化检测状态：${String(result.status ?? 'unknown')}（严格只读，未修改任何文件）。`,
+    );
   }
 
   const plugins = isPlainObject(result.plugins) ? result.plugins : {};
@@ -1090,7 +1207,7 @@ export function formatDriftReport(result) {
   }
   lines.push('');
   lines.push('只读提示：本次检测未修改任何文件，也未改动第三方插件；确认对齐后请手动运行：node install.mjs drift --accept-baseline');
-  return lines.join('\n');
+  return sanitizeDriftString(lines.join('\n'));
 }
 
 /**
@@ -1099,13 +1216,15 @@ export function formatDriftReport(result) {
 export function buildAlignmentPrompt(result) {
   if (!isPlainObject(result) || result.status !== 'drifted') return '';
   const report = formatDriftReport(result);
-  return [
-    '以下是上游第三方插件变化检测报告：',
-    '',
-    report,
-    '',
-    '请先逐项帮我核对上面哪些上游改动需要同步到 external-quota-bar、给出具体修改方案等我确认后再动手，绝不要未经我同意直接改代码或更新基准指纹。',
-  ].join('\n');
+  return sanitizeDriftString(
+    [
+      '以下是上游第三方插件变化检测报告：',
+      '',
+      report,
+      '',
+      '请先逐项帮我核对上面哪些上游改动需要同步到 external-quota-bar、给出具体修改方案等我确认后再动手，绝不要未经我同意直接改代码或更新基准指纹。',
+    ].join('\n'),
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -1134,9 +1253,9 @@ export function checkUpstreamDrift(options = {}) {
   const baselinePath = options.baselinePath || DEFAULT_BASELINE_PATH;
   const { baseline } = readBaselineFile(baselinePath);
   const current = collectUpstreamSnapshot(options);
-  const result = compareUpstreamDrift(baseline, current, { nowFn: options.nowFn });
-  const reportText = formatDriftReport(result);
-  const copyPrompt = buildAlignmentPrompt(result);
+  const result = sanitizeDriftValue(compareUpstreamDrift(baseline, current, { nowFn: options.nowFn }));
+  const reportText = sanitizeDriftString(formatDriftReport(result));
+  const copyPrompt = sanitizeDriftString(buildAlignmentPrompt(result));
   return {
     ...result,
     baselinePath,
@@ -1157,12 +1276,90 @@ function snapshotSummary(snapshot) {
   };
 }
 
+function normalizePathForContainment(targetPath) {
+  const resolved = path.resolve(targetPath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isPathWithinDir(parentDir, targetPath) {
+  if (typeof parentDir !== 'string' || !parentDir) return false;
+  const parent = normalizePathForContainment(parentDir);
+  const target = normalizePathForContainment(targetPath);
+  const rel = path.relative(parent, target);
+  if (rel === '') return true;
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+/**
+ * Guard the baseline write target: only a JSON file outside the theme-patch
+ * tree, never inside a third-party plugin, and never overwriting an existing
+ * unrelated JSON/config file.
+ */
+export function assertSafeBaselineWritePath(resolvedPath, { pluginsRoot, themePatchDir } = {}) {
+  const target = path.resolve(String(resolvedPath));
+  if (!/\.json$/i.test(target)) {
+    return { ok: false, reason: 'baseline_path_must_end_with_json' };
+  }
+  if (themePatchDir && isPathWithinDir(themePatchDir, target)) {
+    return { ok: false, reason: 'baseline_path_inside_theme_patch' };
+  }
+  if (pluginsRoot && isPathWithinDir(pluginsRoot, target)) {
+    const allowedDeployed = path.resolve(
+      pluginsRoot,
+      'external-quota-bar',
+      'sidecars',
+      'quota_bridge',
+      'lib',
+      'upstream-baseline.json',
+    );
+    if (normalizePathForContainment(target) !== normalizePathForContainment(allowedDeployed)) {
+      return { ok: false, reason: 'baseline_path_inside_plugins_root' };
+    }
+  }
+  let exists = false;
+  try {
+    exists = fs.existsSync(target);
+  } catch {
+    exists = false;
+  }
+  if (exists && path.basename(target) !== 'upstream-baseline.json') {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(fs.readFileSync(target, 'utf8'));
+    } catch {
+      parsed = null;
+    }
+    const isBaselineShape =
+      isPlainObject(parsed) &&
+      typeof parsed.schemaVersion === 'number' &&
+      isPlainObject(parsed.plugins);
+    if (!isBaselineShape) {
+      return { ok: false, reason: 'existing_file_is_not_upstream_baseline' };
+    }
+  }
+  return { ok: true, reason: null };
+}
+
 /**
  * Accept the live snapshot as the new baseline. Writes a single deterministic
  * sorted-key JSON file atomically, and performs 0 disk writes when unchanged.
  */
 export function acceptUpstreamBaseline(options = {}) {
   const baselinePath = options.baselinePath || DEFAULT_BASELINE_PATH;
+  const env = resolveEnv(options);
+  const safety = assertSafeBaselineWritePath(baselinePath, {
+    pluginsRoot: env.pluginsRoot,
+    themePatchDir: env.themePatchDir,
+  });
+  if (!safety.ok) {
+    return {
+      ok: false,
+      changed: false,
+      baselinePath,
+      error: 'unsafe_baseline_path',
+      reason: safety.reason,
+    };
+  }
   const current = collectUpstreamSnapshot(options);
   const updatedAt = resolveNow(options.nowFn);
   const summary = snapshotSummary(current);

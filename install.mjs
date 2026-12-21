@@ -742,7 +742,6 @@ export function createInstaller(options = {}) {
           typeof pricingJson.subscriptions?.OPC?.source === 'string' &&
           Array.isArray(pricingJson?.providers) &&
           hasBrandLogos &&
-          upstreamDriftJson?.ok === true &&
           upstreamDriftJson?.readOnly === true &&
           typeof upstreamDriftJson?.status === 'string' &&
           Array.isArray(upstreamDriftJson?.plugins),
@@ -960,7 +959,42 @@ export function createInstaller(options = {}) {
       themeUserDir,
     };
     if (acceptBaseline === true) {
-      return acceptUpstreamBaseline(driftOptions);
+      const res = acceptUpstreamBaseline(driftOptions);
+      if (res && res.ok === true) {
+        const deployedLibDir = path.join(sidecarDir, 'lib');
+        const deployedBaselinePath = path.join(deployedLibDir, 'upstream-baseline.json');
+        let sidecarDirExists = false;
+        let libDirExists = false;
+        try {
+          sidecarDirExists = fs.statSync(sidecarDir).isDirectory();
+          libDirExists = fs.statSync(deployedLibDir).isDirectory();
+        } catch {
+          sidecarDirExists = false;
+          libDirExists = false;
+        }
+        const canSyncDeployed =
+          sidecarDirExists &&
+          libDirExists &&
+          isPathStrictlyInside(pluginsRoot, pluginDir) &&
+          path.basename(pluginDir) === 'external-quota-bar' &&
+          path.resolve(deployedBaselinePath) !== path.resolve(upstreamBaselinePath);
+        let deployedBaselineSynced = false;
+        if (canSyncDeployed && fs.existsSync(upstreamBaselinePath)) {
+          const sourceText = fs.readFileSync(upstreamBaselinePath, 'utf8');
+          let existingDeployedText = null;
+          try {
+            existingDeployedText = fs.readFileSync(deployedBaselinePath, 'utf8');
+          } catch {
+            existingDeployedText = null;
+          }
+          if (existingDeployedText !== sourceText) {
+            writeFileAtomic(deployedBaselinePath, sourceText);
+            deployedBaselineSynced = true;
+          }
+        }
+        res.deployedBaselineSynced = deployedBaselineSynced;
+      }
+      return res;
     }
     return checkUpstreamDrift(driftOptions);
   }
@@ -1297,11 +1331,11 @@ export function createInstaller(options = {}) {
 
       upstreamDriftCheck = await probeJson('/api/hub/upstream-drift', (parsed) => ({
         ok: Boolean(
-          parsed?.ok === true &&
-            parsed?.readOnly === true &&
+          parsed?.readOnly === true &&
             typeof parsed?.status === 'string' &&
             Array.isArray(parsed?.plugins),
         ),
+        degraded: parsed?.ok === false,
         status: typeof parsed?.status === 'string' ? parsed.status : null,
         readOnly: parsed?.readOnly === true,
         driftedCount: parsed?.summary?.driftedCount ?? 0,

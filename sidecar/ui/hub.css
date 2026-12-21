@@ -4869,7 +4869,7 @@ html.is-pane .qh-rm-handbar .qh-embed-btn {
   color: var(--qh-fg);
   border-left: 1px solid var(--qh-border);
   box-shadow: -10px 0 32px rgba(0, 0, 0, 0.24);
-  overflow-y: auto;
+  overflow: hidden;
   outline: none;
   font-family: var(--qh-font-sans);
 }
@@ -4881,6 +4881,7 @@ html.is-pane .qh-rm-handbar .qh-embed-btn {
   flex-wrap: wrap;
   gap: 8px 12px;
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .qh-drift-head-title {
@@ -4947,6 +4948,7 @@ html.is-pane .qh-rm-handbar .qh-embed-btn {
   line-height: 1.45;
   min-width: 0;
   overflow-wrap: anywhere;
+  flex-shrink: 0;
 }
 
 .qh-drift-banner.is-drifted {
@@ -4991,12 +4993,20 @@ html.is-pane .qh-rm-handbar .qh-embed-btn {
   line-height: 1.45;
 }
 
+.qh-drift-banner-warn {
+  color: color-mix(in srgb, var(--qh-warn) 82%, var(--qh-fg));
+  font-weight: 600;
+}
+
 .qh-drift-body {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   gap: 10px;
   min-width: 0;
   min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .qh-drift-empty,
@@ -5249,6 +5259,7 @@ html.is-pane .qh-rm-handbar .qh-embed-btn {
   padding-top: 9px;
   border-top: 1px solid var(--qh-border);
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .qh-drift-foot-actions {
@@ -5293,6 +5304,37 @@ html.is-pane .qh-rm-handbar .qh-embed-btn {
   background: var(--qh-soft);
   color: var(--qh-fg);
   overflow-wrap: anywhere;
+}
+
+.qh-drift-copy-fallback {
+  flex: 1 0 100%;
+  width: 100%;
+  min-width: 0;
+}
+
+.qh-drift-copy-fallback[hidden] {
+  display: none;
+}
+
+.qh-drift-copy-textarea {
+  display: block;
+  width: 100%;
+  min-height: 84px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--qh-border);
+  background: var(--qh-bg);
+  color: var(--qh-fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.5;
+  resize: vertical;
+  box-sizing: border-box;
+  outline: none;
+}
+
+.qh-drift-copy-textarea:focus {
+  border-color: color-mix(in srgb, var(--qh-primary) 55%, var(--qh-border));
 }
 
 html.is-pane .qh-pricing-drawer {

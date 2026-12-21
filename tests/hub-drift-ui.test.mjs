@@ -170,6 +170,9 @@ function makeDriftEnv({ driftPayload }) {
   const fetchCalls = [];
   const copiedTexts = [];
   let currentDriftPayload = driftPayload;
+  let driftFetchHandler = null;
+  let clipboardReject = false;
+  let execCommandResult = false;
 
   function makeEl(id = '', dataset = {}) {
     const attrs = new Map();
@@ -250,6 +253,9 @@ function makeDriftEnv({ driftPayload }) {
       },
       reset() {},
       scrollIntoView() {},
+      appendChild() {},
+      removeChild() {},
+      select() {},
       focus() {
         documentObj.activeElement = el;
       },
@@ -332,6 +338,7 @@ function makeDriftEnv({ driftPayload }) {
     querySelector: docQuerySelector,
     querySelectorAll: docQuerySelectorAll,
     createElement: (tag) => makeEl(tag),
+    execCommand: (cmd) => (cmd === 'copy' ? execCommandResult : false),
     addEventListener: (t, fn) => {
       if (!docListeners.has(t)) docListeners.set(t, []);
       docListeners.get(t).push(fn);
@@ -402,6 +409,7 @@ function makeDriftEnv({ driftPayload }) {
     navigator: {
       clipboard: {
         writeText: async (text) => {
+          if (clipboardReject) throw new Error('clipboard denied');
           copiedTexts.push(String(text));
         },
       },
@@ -435,7 +443,10 @@ function makeDriftEnv({ driftPayload }) {
     fetch: async (url) => {
       const s = String(url);
       fetchCalls.push(s);
-      if (s.includes('/api/hub/upstream-drift')) return jsonResponse(currentDriftPayload);
+      if (s.includes('/api/hub/upstream-drift')) {
+        if (driftFetchHandler) return driftFetchHandler(s);
+        return jsonResponse(currentDriftPayload);
+      }
       if (s.includes('/api/hub/pricing')) return jsonResponse(pricingPayload);
       if (s.includes('/api/hub/diag')) return jsonResponse(diagPayload);
       if (s.includes('/api/hub/tokens')) return jsonResponse(tokensPayload);
@@ -459,6 +470,15 @@ function makeDriftEnv({ driftPayload }) {
     subTabButtons,
     setDriftPayload: (payload) => {
       currentDriftPayload = payload;
+    },
+    setDriftFetchHandler: (fn) => {
+      driftFetchHandler = fn;
+    },
+    setClipboardReject: (v) => {
+      clipboardReject = Boolean(v);
+    },
+    setExecCommandResult: (v) => {
+      execCommandResult = Boolean(v);
     },
     driftFetches: () => fetchCalls.filter((u) => u.includes('/api/hub/upstream-drift')),
     dispatchDocument: (type, ev = {}) => {
@@ -712,10 +732,11 @@ test('Seam 3: hub.css defines hidden-when-clean badge + read-only drawer without
     'background: var(--qh-card)',
     'border-left: 1px solid var(--qh-border)',
     'box-shadow: -10px 0 32px rgba(0, 0, 0, 0.24)',
-    'overflow-y: auto',
+    'overflow: hidden',
   ]) {
     assert.ok(drawerBlock.includes(decl), `.qh-drift-drawer missing ${decl}`);
   }
+  assert.ok(drawerBlock.includes('flex-direction: column'), '.qh-drift-drawer must lay out children in a column');
   assert.ok(css.includes('html.is-pane .qh-drift-drawer'), 'pane responsive width rule must exist');
   for (const sel of [
     '.qh-drift-head',
@@ -746,4 +767,149 @@ test('Seam 3: hub.css defines hidden-when-clean badge + read-only drawer without
     '.ta-topbar-row geometry must remain unchanged',
   );
   assert.equal(diagTopbar.includes('drift') || taTopbarRow.includes('drift'), false);
+});
+
+test('Seam 3 (H2/#8): drift drawer pins head/banner/foot and scrolls long reports inside .qh-drift-body', () => {
+  const { css } = readUi();
+  const block = (sel) => (css.match(new RegExp(`\\${sel}\\s*\\{[^}]*\\}`)) || [''])[0];
+
+  const headBlock = block('.qh-drift-head');
+  const bannerBlock = block('.qh-drift-banner');
+  const bodyBlock = block('.qh-drift-body');
+  const footBlock = block('.qh-drift-foot');
+  assert.ok(headBlock.includes('flex-shrink: 0'), '.qh-drift-head must not shrink');
+  assert.ok(bannerBlock.includes('flex-shrink: 0'), '.qh-drift-banner must not shrink');
+  assert.ok(footBlock.includes('flex-shrink: 0'), '.qh-drift-foot must have flex-shrink: 0');
+  assert.ok(bodyBlock.includes('overflow-y: auto'), '.qh-drift-body must scroll vertically');
+  assert.ok(bodyBlock.includes('min-height: 0'), '.qh-drift-body must have min-height: 0');
+  assert.ok(/\bflex\s*:/.test(bodyBlock), '.qh-drift-body must declare flex');
+  assert.ok(bodyBlock.includes('overscroll-behavior: contain'), '.qh-drift-body must contain overscroll');
+});
+
+test('Seam 3 (H2/#9): recheck failure preserves last snapshot + badge, warns inline, disables stale copy, and recovers on retry', async () => {
+  const env = makeDriftEnv({ driftPayload: driftedDriftPayload() });
+  await wait(40);
+
+  const badge = env.elementsById.get('qh-drift-badge');
+  const drawer = env.elementsById.get('qh-drift-drawer');
+  const banner = env.elementsById.get('qh-drift-banner');
+  const body = env.elementsById.get('qh-drift-body');
+  const copyBtn = env.elementsById.get('qh-drift-copy');
+  const recheckBtn = env.elementsById.get('qh-drift-recheck');
+
+  assert.equal(badge.hidden, false);
+  badge.dispatch('click');
+  await wait(10);
+  assert.equal(drawer.hidden, false);
+  assert.equal(copyBtn.disabled, false, 'copy enabled with fresh drifted snapshot');
+
+  // 1) API returns { ok:false, status:'error' } on forced recheck.
+  env.setDriftFetchHandler(async () => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({ ok: false, status: 'error' }),
+  }));
+  recheckBtn.dispatch('click');
+  await wait(40);
+
+  assert.equal(badge.hidden, false, 'badge must stay visible after recheck failure with existing snapshot');
+  assert.equal(drawer.hidden, false, 'drawer stays open showing last snapshot');
+  assert.ok(banner.innerHTML.includes('重新检测失败'), 'banner must show inline recheck failure notice');
+  assert.ok(body.innerHTML.includes('重新检测失败'), 'body must show inline recheck failure notice');
+  assert.ok(body.innerHTML.includes('上次检测快照'), 'failure notice must explain the snapshot is stale');
+  assert.ok(body.innerHTML.includes('chuanban-token-analytics'), 'last successful drift snapshot must be preserved');
+  assert.equal(copyBtn.disabled, true, 'copy must be disabled while recheckError is true');
+  assert.equal(recheckBtn.disabled, false);
+
+  // Closing keeps badge visible so the user still has an entry point.
+  env.elementsById.get('qh-drift-close').dispatch('click');
+  assert.equal(drawer.hidden, true);
+  assert.equal(badge.hidden, false, 'badge must remain visible after closing drawer following failed recheck');
+
+  // 2) Reopen and retry with a network rejection => still preserved + warned.
+  badge.dispatch('click');
+  await wait(10);
+  assert.equal(drawer.hidden, false);
+  env.setDriftFetchHandler(async () => {
+    throw new Error('network down');
+  });
+  recheckBtn.dispatch('click');
+  await wait(40);
+  assert.equal(badge.hidden, false, 'badge stays visible after network rejection');
+  assert.ok(banner.innerHTML.includes('重新检测失败'), 'network rejection also shows inline warning');
+  assert.equal(copyBtn.disabled, true, 'copy stays disabled after network rejection');
+
+  // 3) Restore network and retry successfully => clean recovery.
+  env.setDriftFetchHandler(null);
+  recheckBtn.dispatch('click');
+  await wait(40);
+  assert.equal(badge.hidden, false, 'badge reflects recovered drifted snapshot');
+  assert.equal(banner.innerHTML.includes('重新检测失败'), false, 'error notice clears after successful retry');
+  assert.equal(body.innerHTML.includes('重新检测失败'), false, 'body error note clears after successful retry');
+  assert.equal(copyBtn.disabled, false, 'copy re-enables after successful retry');
+  assert.ok(body.innerHTML.includes('chuanban-token-analytics'), 'drift report renders after recovery');
+});
+
+test('Seam 3 (H2/#13): copy failure reveals selectable read-only fallback textarea with copyPrompt', async () => {
+  const payload = driftedDriftPayload();
+  const env = makeDriftEnv({ driftPayload: payload });
+  await wait(40);
+
+  env.elementsById.get('qh-drift-badge').dispatch('click');
+  await wait(10);
+
+  const copyBtn = env.elementsById.get('qh-drift-copy');
+  const statusEl = env.elementsById.get('qh-drift-copy-status');
+  const wrap = env.elementsById.get('qh-drift-copy-fallback-wrap');
+  const fallback = env.elementsById.get('qh-drift-copy-fallback');
+  assert.ok(wrap, 'index.html must declare #qh-drift-copy-fallback-wrap');
+  assert.ok(fallback, 'index.html must declare #qh-drift-copy-fallback');
+  assert.equal(wrap.hidden, true, 'fallback starts hidden');
+
+  // Simulate both Clipboard API rejection and execCommand returning false.
+  env.setClipboardReject(true);
+  env.setExecCommandResult(false);
+  copyBtn.dispatch('click');
+  await wait(20);
+
+  assert.equal(wrap.hidden, false, 'fallback wrapper must become visible when both copy paths fail');
+  assert.equal(fallback.value, payload.copyPrompt, 'fallback textarea must hold copyPrompt');
+  assert.ok(statusEl.textContent.includes('自动复制受限'), `status must explain manual copy fallback, got: ${statusEl.textContent}`);
+  assert.ok(statusEl.textContent.includes('Ctrl+C'), 'status must instruct Ctrl+C');
+  assert.equal(env.documentObj.activeElement, fallback, 'fallback textarea should receive focus');
+
+  // Closing the drawer hides the fallback again.
+  env.elementsById.get('qh-drift-close').dispatch('click');
+  assert.equal(wrap.hidden, true, 'closing drawer hides fallback');
+  assert.equal(fallback.value, '', 'closing drawer clears fallback text');
+
+  // Reopen, fail copy again, then let clipboard succeed => fallback hides on success.
+  env.elementsById.get('qh-drift-badge').dispatch('click');
+  await wait(10);
+  copyBtn.dispatch('click');
+  await wait(20);
+  assert.equal(wrap.hidden, false);
+  env.setClipboardReject(false);
+  copyBtn.dispatch('click');
+  await wait(20);
+  assert.equal(wrap.hidden, true, 'successful copy hides fallback');
+  assert.deepEqual(env.copiedTexts, [payload.copyPrompt]);
+  assert.ok(statusEl.textContent.includes('已复制'));
+});
+
+test('Seam 3 (H2/#13): index.html fallback textarea is readonly and CSS styles fallback block', () => {
+  const { html, css } = readUi();
+  const fallbackChunk = html.slice(html.indexOf('id="qh-drift-copy-fallback-wrap"'), html.indexOf('</textarea>', html.indexOf('id="qh-drift-copy-fallback"')) + 11);
+  assert.ok(fallbackChunk.includes('id="qh-drift-copy-fallback-wrap"'));
+  assert.ok(/<textarea[^>]*id="qh-drift-copy-fallback"[^>]*readonly/.test(fallbackChunk), 'fallback textarea must be readonly');
+  assert.ok(/\shidden(?=[\s>])/.test(fallbackChunk.slice(0, fallbackChunk.indexOf('>') + 1)), 'fallback wrapper starts hidden');
+
+  const wrapBlock = (css.match(/\.qh-drift-copy-fallback\s*\{[^}]*\}/) || [''])[0];
+  const taBlock = (css.match(/\.qh-drift-copy-textarea\s*\{[^}]*\}/) || [''])[0];
+  assert.ok(wrapBlock, 'hub.css must define .qh-drift-copy-fallback');
+  assert.ok(taBlock, 'hub.css must define .qh-drift-copy-textarea');
+  assert.ok(taBlock.includes('width: 100%'), 'fallback textarea must span full width');
+  assert.ok(taBlock.includes('resize: vertical'), 'fallback textarea must be vertically resizable');
+  assert.ok(/monospace/.test(taBlock), 'fallback textarea must use monospace font');
+  assert.ok(taBlock.includes('var(--qh-'), 'fallback textarea must use design tokens');
 });
