@@ -31,6 +31,8 @@ const TEST_SECRET = 'oc_sk_test_install_verify_secret_987654';
 test('REQUIRED_LIB_FILES includes pricing.mjs and builtin-snapshot.json and no longer includes ignored-records.mjs', () => {
   assert.ok(REQUIRED_LIB_FILES.includes('pricing.mjs'));
   assert.ok(REQUIRED_LIB_FILES.includes('builtin-snapshot.json'));
+  assert.ok(REQUIRED_LIB_FILES.includes('upstream-drift.mjs'));
+  assert.ok(REQUIRED_LIB_FILES.includes('upstream-baseline.json'));
   assert.equal(REQUIRED_LIB_FILES.includes('ignored-records.mjs'), false);
 });
 
@@ -41,6 +43,8 @@ function createIsolatedEnv(t, { withChuanban = true } = {}) {
   const pluginsRoot = path.join(geminiDir, 'config', 'plugins');
   const pluginDir = path.join(pluginsRoot, 'external-quota-bar');
   const themeUserDir = path.join(geminiDir, 'antigravity', 'theme-patch', 'user');
+  const themePatchDir = path.join(geminiDir, 'antigravity', 'theme-patch');
+  const upstreamBaselinePath = path.join(root, 'state', 'upstream-baseline.json');
   const themeBackupRoot = path.join(geminiDir, 'antigravity', 'theme-patch', 'backups', 'external-quota-bar');
   const configJsonPath = path.join(geminiDir, 'config', 'config.json');
 
@@ -87,6 +91,8 @@ function createIsolatedEnv(t, { withChuanban = true } = {}) {
     pluginsRoot,
     pluginDir,
     themeUserDir,
+    themePatchDir,
+    upstreamBaselinePath,
     themeBackupRoot,
     configJsonPath,
     qbpJs,
@@ -146,6 +152,12 @@ async function startVerifyServer(t, env, { embedBackends } = {}) {
     codexDir,
     openCodeDbPath: path.join(env.root, 'missing-opencode.db'),
     pluginsDir: env.pluginsRoot,
+    homeDir: env.homeDir,
+    geminiDir: env.geminiDir,
+    pluginsRoot: env.pluginsRoot,
+    themePatchDir: env.themePatchDir,
+    themeUserDir: env.themeUserDir,
+    upstreamBaselinePath: env.upstreamBaselinePath,
     embedBackends: resolvedEmbedBackends,
     nowFn: () => NOW,
     fetchImpl: async () => ({
@@ -1197,4 +1209,157 @@ test('install invokes injected syncBuiltinsImpl before deploying lib and never f
     if (prevEnv === undefined) delete process.env.EXT_QUOTA_NO_BUILTIN_SYNC;
     else process.env.EXT_QUOTA_NO_BUILTIN_SYNC = prevEnv;
   }
+});
+
+test('installer.drift() is strictly read-only by default and only acceptBaseline updates the isolated baseline', async (t) => {
+  const env = createIsolatedEnv(t);
+  const installer = createInstaller({
+    repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
+    homeDir: env.homeDir,
+    geminiDir: env.geminiDir,
+    pluginsRoot: env.pluginsRoot,
+    pluginDir: env.pluginDir,
+    themeUserDir: env.themeUserDir,
+    themePatchDir: env.themePatchDir,
+    upstreamBaselinePath: env.upstreamBaselinePath,
+    themeBackupRoot: env.themeBackupRoot,
+    configJsonPath: env.configJsonPath,
+    port: 1,
+    waitForSidecarMs: 0,
+    fetchImpl: async () => {
+      throw new Error('offline');
+    },
+  });
+
+  // Without a baseline: read-only check reports no_baseline and writes nothing.
+  assert.equal(fs.existsSync(path.dirname(env.upstreamBaselinePath)), false);
+  const noBaseline = installer.drift();
+  assert.equal(noBaseline.ok, true);
+  assert.equal(noBaseline.readOnly, true);
+  assert.equal(noBaseline.status, 'no_baseline');
+  assert.equal(noBaseline.baselinePath, env.upstreamBaselinePath);
+  assert.equal(fs.existsSync(path.dirname(env.upstreamBaselinePath)), false);
+
+  const accepted = installer.drift({ acceptBaseline: true });
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.changed, true);
+  assert.equal(accepted.baselinePath, env.upstreamBaselinePath);
+  assert.ok(fs.existsSync(env.upstreamBaselinePath));
+  const baselineRaw = fs.readFileSync(env.upstreamBaselinePath, 'utf8');
+
+  const clean = installer.drift();
+  assert.equal(clean.ok, true);
+  assert.equal(clean.readOnly, true);
+  assert.equal(clean.status, 'clean');
+  assert.equal(clean.summary.installedCount, 3);
+  assert.equal(clean.summary.driftedCount, 0);
+  assert.equal(fs.readFileSync(env.upstreamBaselinePath, 'utf8'), baselineRaw);
+
+  // Mutating a third-party surface flips subsequent checks to drifted, still read-only.
+  const diagServerPath = path.join(
+    env.pluginsRoot,
+    'chuanban-diag',
+    'sidecars',
+    'diag_server',
+    'server.mjs',
+  );
+  fs.writeFileSync(
+    diagServerPath,
+    "// chuanban-diag sentinel\nconst ROUTES = ['/api/new-drift-route'];\nexport function routes() { return ROUTES; }\n",
+    'utf8',
+  );
+  const drifted = installer.drift();
+  assert.equal(drifted.ok, true);
+  assert.equal(drifted.readOnly, true);
+  assert.equal(drifted.status, 'drifted');
+  assert.equal(drifted.summary.driftedCount, 1);
+  assert.ok(drifted.reportText.includes('chuanban_diag'));
+  assert.ok(drifted.copyPrompt.length > 0);
+  assert.equal(fs.readFileSync(env.upstreamBaselinePath, 'utf8'), baselineRaw);
+
+  // Accepting again updates the baseline and returns to clean.
+  const reaccepted = installer.drift({ acceptBaseline: true });
+  assert.equal(reaccepted.ok, true);
+  assert.equal(reaccepted.changed, true);
+  assert.notEqual(fs.readFileSync(env.upstreamBaselinePath, 'utf8'), baselineRaw);
+  const cleanAgain = installer.drift();
+  assert.equal(cleanAgain.status, 'clean');
+  assert.equal(cleanAgain.summary.driftedCount, 0);
+});
+
+test('installer.verify() stays PASS with advisory upstreamDrift when drifted and stays silent when clean or upstream plugins are uninstalled', async (t) => {
+  const env = createIsolatedEnv(t);
+  const dataDir = path.join(env.pluginDir, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const port = await startVerifyServer(t, env);
+  const installer = createInstaller({
+    repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
+    homeDir: env.homeDir,
+    geminiDir: env.geminiDir,
+    pluginsRoot: env.pluginsRoot,
+    pluginDir: env.pluginDir,
+    themeUserDir: env.themeUserDir,
+    themePatchDir: env.themePatchDir,
+    upstreamBaselinePath: env.upstreamBaselinePath,
+    themeBackupRoot: env.themeBackupRoot,
+    configJsonPath: env.configJsonPath,
+    port,
+    waitForSidecarMs: 2000,
+  });
+
+  const installed = await installer.install();
+  assert.equal(installed.ok, true);
+  const accepted = installer.drift({ acceptBaseline: true });
+  assert.equal(accepted.ok, true);
+
+  const cleanRes = await installer.verify();
+  assert.equal(cleanRes.verify, 'PASS');
+  assert.equal(cleanRes.upstreamDriftCheck.ok, true);
+  assert.equal(cleanRes.upstreamDriftCheck.readOnly, true);
+  assert.equal(typeof cleanRes.upstreamDriftCheck.status, 'string');
+  assert.equal(cleanRes.upstreamDrift.status, 'clean');
+  assert.equal(cleanRes.upstreamDrift.readOnly, true);
+  assert.equal(cleanRes.upstreamDrift.driftedCount, 0);
+  assert.equal(cleanRes.upstreamDrift.installedCount, 3);
+  assert.equal(cleanRes.upstreamDrift.hint, null);
+  assert.deepEqual(cleanRes.upstreamDrift.driftedPlugins, []);
+
+  // Upstream drift is advisory only: verify MUST still PASS while surfacing drift details.
+  const diagServerPath = path.join(
+    env.pluginsRoot,
+    'chuanban-diag',
+    'sidecars',
+    'diag_server',
+    'server.mjs',
+  );
+  fs.writeFileSync(
+    diagServerPath,
+    "// chuanban-diag sentinel\nconst R = ['/api/verify-drift-route'];\nexport function driftProbe() { return R; }\n",
+    'utf8',
+  );
+  const driftedRes = await installer.verify();
+  assert.equal(driftedRes.verify, 'PASS');
+  assert.equal(driftedRes.upstreamDriftCheck.ok, true);
+  assert.equal(driftedRes.upstreamDrift.status, 'drifted');
+  assert.equal(driftedRes.upstreamDrift.readOnly, true);
+  assert.equal(driftedRes.upstreamDrift.driftedCount, 1);
+  assert.equal(driftedRes.upstreamDrift.driftedPlugins.length, 1);
+  assert.equal(driftedRes.upstreamDrift.driftedPlugins[0].id, 'chuanban_diag');
+  assert.equal(driftedRes.upstreamDrift.driftedPlugins[0].displayName, 'chuanban-diag（Antigravity 原版诊断）');
+  assert.ok(driftedRes.upstreamDrift.driftedPlugins[0].changedSurfaceCount >= 1);
+  assert.match(driftedRes.upstreamDrift.hint, /node install\.mjs drift/);
+
+  // Uninstalled upstream plugins are reported as not_installed (silent clean), never crash.
+  fs.rmSync(path.join(env.pluginsRoot, 'chuanban-diag'), { recursive: true, force: true });
+  fs.rmSync(path.join(env.pluginsRoot, 'chuanban-token-analytics'), { recursive: true, force: true });
+  const removedRes = await installer.verify();
+  assert.equal(removedRes.verify, 'PASS');
+  assert.equal(removedRes.upstreamDrift.status, 'clean');
+  assert.equal(removedRes.upstreamDrift.readOnly, true);
+  assert.equal(removedRes.upstreamDrift.driftedCount, 0);
+  assert.equal(removedRes.upstreamDrift.installedCount, 1);
+  assert.equal(removedRes.upstreamDrift.hint, null);
+  assert.deepEqual(removedRes.upstreamDrift.driftedPlugins, []);
 });

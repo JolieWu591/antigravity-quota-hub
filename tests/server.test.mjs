@@ -6,6 +6,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
 import { createQuotaServer, formatOfficialPlanSubtitle, startQuotaSidecar } from '../sidecar/server.mjs';
+import {
+  QUOTA_BAR_PRO_END,
+  QUOTA_BAR_PRO_START,
+  acceptUpstreamBaseline,
+} from '../sidecar/lib/upstream-drift.mjs';
 
 const NOW = Date.parse('2026-07-01T08:00:00.000Z');
 const HOUR = 3600 * 1000;
@@ -1217,6 +1222,9 @@ test('SDK SidecarApp handler registers pricing route and not ignored-records rou
     fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}) }),
     execImpl: () => JSON.stringify({ prompts: 1, tokens: 10, activeTokens: 5 }),
     nowFn: () => NOW,
+    homeDir: root,
+    geminiDir: path.join(root, '.gemini'),
+    upstreamBaselinePath: path.join(root, 'state', 'upstream-baseline.json'),
   });
   t.after(async () => {
     await handle.close();
@@ -1225,6 +1233,7 @@ test('SDK SidecarApp handler registers pricing route and not ignored-records rou
 
   const { apis } = handle.sidecarApp;
   assert.equal(typeof apis.get('GET /api/hub/pricing'), 'function');
+  assert.equal(typeof apis.get('GET /api/hub/upstream-drift'), 'function');
   assert.equal(apis.has('GET /api/hub/ignored-records'), false);
   assert.equal(apis.has('POST /api/hub/ignored-records'), false);
   assert.equal(apis.has('POST /api/hub/ignored-records/restore'), false);
@@ -1234,6 +1243,13 @@ test('SDK SidecarApp handler registers pricing route and not ignored-records rou
   assert.ok(Array.isArray(pricing.allModels));
   assert.ok(pricing.subscriptions && pricing.subscriptions.OPC);
   assert.ok(pricing.fx && Number.isFinite(pricing.fx.rate));
+
+  const driftPayload = await apis.get('GET /api/hub/upstream-drift')({});
+  assert.equal(driftPayload.ok, true);
+  assert.equal(driftPayload.readOnly, true);
+  assert.equal(driftPayload.status, 'no_baseline');
+  assert.ok(Array.isArray(driftPayload.plugins));
+  assert.equal(typeof driftPayload.reportText, 'string');
 });
 
 test('tokens response cache is invalidated immediately when pricingVersion changes after catalog refresh', async (t) => {
@@ -1517,4 +1533,286 @@ test('GET /api/quota exposes masked gpt.accountEmailMask from local read-only au
   for (const secret of secretFragments) {
     assert.equal(persistedText.includes(secret), false, `quota-snapshot.json must not leak ${secret}`);
   }
+});
+
+function writeFixtureFile(filePath, content) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, content, 'utf8');
+}
+
+function createUpstreamDriftFixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eqb-server-drift-'));
+  t.after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const homeDir = path.join(root, 'home');
+  const geminiDir = path.join(homeDir, '.gemini');
+  const pluginsRoot = path.join(geminiDir, 'config', 'plugins');
+  const themePatchDir = path.join(geminiDir, 'antigravity', 'theme-patch');
+  const themeUserDir = path.join(themePatchDir, 'user');
+  const baselinePath = path.join(root, 'state', 'upstream-baseline.json');
+
+  writeFixtureFile(
+    path.join(themeUserDir, 'custom.js'),
+    `/* ${QUOTA_BAR_PRO_START} */\nconst hook = '#ag-sidebar-quota-btn';\n/* ${QUOTA_BAR_PRO_END} */\n`,
+  );
+  writeFixtureFile(
+    path.join(themeUserDir, 'custom.css'),
+    `/* ${QUOTA_BAR_PRO_START} */\n#ag-sidebar-quota-btn { gap: 5px; }\n/* ${QUOTA_BAR_PRO_END} */\n`,
+  );
+  writeFixtureFile(
+    path.join(themePatchDir, 'core', 'manifest.json'),
+    `${JSON.stringify({ name: 'chuanban-antigravity-themes', version: '1.2.0' }, null, 2)}\n`,
+  );
+  writeFixtureFile(
+    path.join(themePatchDir, 'core', 'theme.css'),
+    '#ag-sidebar-quota-btn { opacity: 1; }\n',
+  );
+
+  const diagBase = path.join(pluginsRoot, 'chuanban-diag');
+  writeFixtureFile(
+    path.join(diagBase, 'plugin.json'),
+    `${JSON.stringify({ name: 'chuanban-diag', version: '1.0.0' }, null, 2)}\n`,
+  );
+  const diagServer = path.join(diagBase, 'sidecars', 'diag_server', 'server.mjs');
+  writeFixtureFile(
+    diagServer,
+    "const API_ROUTES = ['/api/health', '/api/quota'];\nexport function startDiagServer() { return API_ROUTES; }\n",
+  );
+  writeFixtureFile(
+    path.join(diagBase, 'sidecars', 'diag_server', 'ui', 'index.html'),
+    '<!doctype html><html><body><div id="diag-app" data-view="overview"></div></body></html>\n',
+  );
+  writeFixtureFile(
+    path.join(diagBase, 'sidecars', 'diag_server', 'ui', 'app.css'),
+    '.diag-topbar { min-height: 44px; }\n#diag-app { --diag-gap: 6px; }\n',
+  );
+  writeFixtureFile(
+    path.join(diagBase, 'sidecars', 'diag_server', 'ui', 'app.js'),
+    "const hook = '#diag-refresh-btn';\nfetch('/api/quota');\nexport function bootDiag() { return hook; }\n",
+  );
+  writeFixtureFile(
+    path.join(diagBase, 'sidecars', 'diag_server', 'ui', 'diag-logic.js'),
+    'export function explainDiagnostics(rows) { return rows.length; }\n',
+  );
+  writeFixtureFile(
+    path.join(diagBase, 'sidecars', 'diag_server', 'lib', 'diagnostics.mjs'),
+    'export function buildDiagnostics(rows) { return rows; }\n',
+  );
+  writeFixtureFile(
+    path.join(diagBase, 'sidecars', 'diag_server', 'lib', 'parser.mjs'),
+    'export function parseRequests(lines) { return lines; }\n',
+  );
+  writeFixtureFile(
+    path.join(diagBase, 'sidecars', 'diag_server', 'lib', 'pricing.mjs'),
+    'export function computeCost(tokens, price) { return tokens * price; }\n',
+  );
+
+  const tokenBase = path.join(pluginsRoot, 'chuanban-token-analytics');
+  writeFixtureFile(
+    path.join(tokenBase, 'plugin.json'),
+    `${JSON.stringify({ name: 'chuanban-token-analytics', version: '2.0.0' }, null, 2)}\n`,
+  );
+  writeFixtureFile(
+    path.join(tokenBase, 'sidecars', 'token_analytics', 'main.mjs'),
+    "const API_ROUTES = ['/api/health', '/api/analytics'];\nexport function startTokenServer() { return API_ROUTES; }\n",
+  );
+  writeFixtureFile(
+    path.join(tokenBase, 'sidecars', 'token_analytics', 'index.html'),
+    '<!doctype html><html><body><div id="ta-app" data-metric="tokens"></div></body></html>\n',
+  );
+  writeFixtureFile(
+    path.join(tokenBase, 'sidecars', 'token_analytics', 'styles.css'),
+    ':root { --ta-tip-radius: 8px; }\n.cursor-tip { border-radius: var(--ta-tip-radius); }\n',
+  );
+  writeFixtureFile(
+    path.join(tokenBase, 'sidecars', 'token_analytics', 'app.js'),
+    "const tip = '#cursor-tip';\nexport function bootTokenAnalytics() { fetch('/api/analytics'); return tip; }\n",
+  );
+  writeFixtureFile(
+    path.join(tokenBase, 'sidecars', 'token_analytics', 'sqlite_reader.mjs'),
+    'export function readTokenRows(db) { return db; }\n',
+  );
+
+  return {
+    root,
+    homeDir,
+    geminiDir,
+    pluginsRoot,
+    themePatchDir,
+    themeUserDir,
+    baselinePath,
+    diagServer,
+  };
+}
+
+async function startDriftServer(t, fixture, options = {}) {
+  const runtimeRoot = fs.mkdtempSync(path.join(fixture.root, 'runtime-'));
+  const codexDir = path.join(runtimeRoot, 'codex');
+  fs.mkdirSync(path.join(codexDir, 'sessions'), { recursive: true });
+  const nowRef = { value: NOW };
+  const server = createQuotaServer({
+    port: 0,
+    dataDir: path.join(runtimeRoot, 'data'),
+    codexDir,
+    openCodeDbPath: path.join(runtimeRoot, 'missing-opencode.db'),
+    fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}) }),
+    resetMonitorFetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        schemaVersion: 1,
+        timezone: 'Asia/Shanghai',
+        events: [],
+        activities: [],
+        monitor: { status: 'healthy' },
+      }),
+      headers: { get: () => null },
+    }),
+    execImpl: () => JSON.stringify({ prompts: 0, tokens: 0, activeTokens: 0 }),
+    nowFn: () => nowRef.value,
+    homeDir: fixture.homeDir,
+    geminiDir: fixture.geminiDir,
+    pluginsRoot: fixture.pluginsRoot,
+    themePatchDir: fixture.themePatchDir,
+    themeUserDir: fixture.themeUserDir,
+    upstreamBaselinePath: fixture.baselinePath,
+    upstreamDriftTtlMs: options.upstreamDriftTtlMs ?? 5 * 60 * 1000,
+    ...(options.checkUpstreamDriftImpl ? { checkUpstreamDriftImpl: options.checkUpstreamDriftImpl } : {}),
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+  });
+  return { base: `http://127.0.0.1:${server.address().port}`, nowRef };
+}
+
+test('GET /api/hub/upstream-drift returns read-only payload, caches 5 min, force refreshes, and leaks no host paths', async (t) => {
+  const fixture = createUpstreamDriftFixture(t);
+  const accepted = acceptUpstreamBaseline({
+    baselinePath: fixture.baselinePath,
+    homeDir: fixture.homeDir,
+    geminiDir: fixture.geminiDir,
+    pluginsRoot: fixture.pluginsRoot,
+    themePatchDir: fixture.themePatchDir,
+    themeUserDir: fixture.themeUserDir,
+    nowFn: () => NOW,
+  });
+  assert.equal(accepted.ok, true);
+  const { base, nowRef } = await startDriftServer(t, fixture);
+
+  const firstResponse = await fetch(`${base}/api/hub/upstream-drift`);
+  assert.equal(firstResponse.status, 200);
+  assert.match(firstResponse.headers.get('content-type'), /application\/json/);
+  const firstText = await firstResponse.text();
+  const first = JSON.parse(firstText);
+  assert.equal(first.ok, true);
+  assert.equal(first.readOnly, true);
+  assert.equal(first.schemaVersion, 1);
+  assert.equal(first.status, 'clean');
+  assert.equal(first.cached, false);
+  assert.equal(first.summary.installedCount, 3);
+  assert.equal(first.summary.driftedCount, 0);
+  assert.ok(Array.isArray(first.plugins));
+  assert.deepEqual(
+    first.plugins.map((plugin) => plugin.id).sort(),
+    ['chuanban_diag', 'chuanban_token_analytics', 'quota_bar_pro'],
+  );
+  assert.equal(typeof first.reportText, 'string');
+  assert.ok(first.reportText.length > 0);
+  assert.equal(first.copyPrompt, '');
+  assert.equal('baselinePath' in first, false);
+
+  const normalizedFirst = firstText.replace(/\\\\/g, '\\');
+  for (const forbidden of [fixture.root, fixture.baselinePath, os.tmpdir(), fixture.homeDir, fixture.geminiDir]) {
+    assert.equal(normalizedFirst.includes(forbidden), false, `response must not contain ${forbidden}`);
+  }
+
+  // Second request within TTL is served from the in-memory cache.
+  const second = await (await fetch(`${base}/api/hub/upstream-drift`)).json();
+  assert.equal(second.cached, true);
+  assert.equal(second.status, 'clean');
+
+  // Mutate an upstream surface; cached response stays clean until forced.
+  fs.appendFileSync(
+    fixture.diagServer,
+    "\nconst driftedRoute = '/api/drifted';\nexport function driftMarker() { return driftedRoute; }\n",
+    'utf8',
+  );
+  const stillCached = await (await fetch(`${base}/api/hub/upstream-drift`)).json();
+  assert.equal(stillCached.cached, true);
+  assert.equal(stillCached.status, 'clean');
+
+  const forcedResponse = await fetch(`${base}/api/hub/upstream-drift?force=1`);
+  assert.equal(forcedResponse.status, 200);
+  const forcedText = await forcedResponse.text();
+  const forced = JSON.parse(forcedText);
+  assert.equal(forced.cached, false);
+  assert.equal(forced.ok, true);
+  assert.equal(forced.readOnly, true);
+  assert.equal(forced.status, 'drifted');
+  assert.equal(forced.summary.driftedCount, 1);
+  assert.ok(Array.isArray(forced.plugins));
+  const driftedDiag = forced.plugins.find((plugin) => plugin.id === 'chuanban_diag');
+  assert.ok(driftedDiag);
+  assert.equal(driftedDiag.status, 'drifted');
+  assert.ok(Array.isArray(driftedDiag.changedSurfaces));
+  assert.ok(forced.reportText.includes('chuanban_diag'));
+  assert.ok(forced.copyPrompt.includes('请先逐项帮我核对'));
+  const normalizedForced = forcedText.replace(/\\\\/g, '\\');
+  for (const forbidden of [fixture.root, fixture.baselinePath, os.tmpdir(), fixture.homeDir, fixture.geminiDir]) {
+    assert.equal(normalizedForced.includes(forbidden), false, `drifted response must not contain ${forbidden}`);
+  }
+
+  // TTL expiry triggers a fresh read-only check without force.
+  nowRef.value = NOW + 5 * 60 * 1000 + 1;
+  const expired = await (await fetch(`${base}/api/hub/upstream-drift`)).json();
+  assert.equal(expired.cached, false);
+  assert.equal(expired.status, 'drifted');
+});
+
+test('GET /api/hub/upstream-drift enforces Origin protection and degrades gracefully when checker throws', async (t) => {
+  const fixture = createUpstreamDriftFixture(t);
+  const { base } = await startDriftServer(t, fixture);
+
+  const evilResponse = await fetch(`${base}/api/hub/upstream-drift`, {
+    headers: { Origin: 'https://evil.example' },
+  });
+  assert.equal(evilResponse.status, 403);
+  assert.deepEqual(await evilResponse.json(), { ok: false, error: 'forbidden_origin' });
+
+  const loopbackResponse = await fetch(`${base}/api/hub/upstream-drift`, {
+    headers: { Origin: 'http://127.0.0.1:9999' },
+  });
+  assert.equal(loopbackResponse.status, 200);
+  assert.equal((await loopbackResponse.json()).ok, true);
+
+  const broken = await startDriftServer(t, fixture, {
+    checkUpstreamDriftImpl: () => {
+      throw new Error(`boom ${fixture.root}`);
+    },
+  });
+  const brokenResponse = await fetch(`${broken.base}/api/hub/upstream-drift`);
+  assert.equal(brokenResponse.status, 200);
+  const brokenText = await brokenResponse.text();
+  const brokenBody = JSON.parse(brokenText);
+  assert.equal(brokenBody.ok, false);
+  assert.equal(brokenBody.readOnly, true);
+  assert.equal(brokenBody.status, 'error');
+  assert.equal(brokenBody.error, 'drift_check_failed');
+  assert.deepEqual(brokenBody.summary, {
+    totalPlugins: 3,
+    installedCount: 0,
+    cleanCount: 0,
+    driftedCount: 0,
+    notInstalledCount: 0,
+  });
+  assert.deepEqual(brokenBody.plugins, []);
+  assert.equal(brokenBody.reportText, '');
+  assert.equal(brokenBody.copyPrompt, '');
+  assert.equal(brokenText.includes(fixture.root.replace(/\\/g, '\\\\')), false);
+  assert.equal(brokenText.includes(fixture.root), false);
 });

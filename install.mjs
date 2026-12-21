@@ -8,6 +8,8 @@
  *   node install.mjs uninstall [--port 48321]  Remove injected blocks + Recycle Bin plugin dir
  *   node install.mjs status [--port 48321]     Print installation & sidecar health status JSON
  *   node install.mjs verify [--port 48321]     Verify manifest, assets, all APIs, and secret safety
+ *   node install.mjs drift [--json] [--accept-baseline] [--exit-code]
+ *                                              Read-only upstream drift check (writes only with --accept-baseline)
  */
 
 import crypto from 'node:crypto';
@@ -17,6 +19,11 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { syncBuiltins } from './scripts/sync-builtins.mjs';
+import {
+  acceptUpstreamBaseline,
+  checkUpstreamDrift,
+  formatDriftReport,
+} from './sidecar/lib/upstream-drift.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -38,6 +45,8 @@ export const REQUIRED_LIB_FILES = [
   'reset-cards.mjs',
   'reset-monitor.mjs',
   'token-analytics.mjs',
+  'upstream-baseline.json',
+  'upstream-drift.mjs',
 ];
 
 export const REQUIRED_UI_FILES = [
@@ -386,6 +395,8 @@ function readChuanbanCoexistence(pluginsRoot, configJsonPath) {
  *   pluginsRoot?: string,
  *   pluginDir?: string,
  *   themeUserDir?: string,
+ *   themePatchDir?: string,
+ *   upstreamBaselinePath?: string,
  *   themeBackupRoot?: string,
  *   configJsonPath?: string,
  *   port?: number,
@@ -406,6 +417,10 @@ export function createInstaller(options = {}) {
   const dataDir = path.join(pluginDir, 'data');
   const themeUserDir = path.resolve(
     options.themeUserDir || path.join(geminiDir, 'antigravity', 'theme-patch', 'user'),
+  );
+  const themePatchDir = path.resolve(options.themePatchDir || path.dirname(themeUserDir));
+  const upstreamBaselinePath = path.resolve(
+    options.upstreamBaselinePath || path.join(repoDir, 'sidecar', 'lib', 'upstream-baseline.json'),
   );
   const themeBackupRoot = path.resolve(
     options.themeBackupRoot || path.join(geminiDir, 'antigravity', 'theme-patch', 'backups', 'external-quota-bar'),
@@ -633,7 +648,18 @@ export function createInstaller(options = {}) {
 
   async function checkHubRouteLoaded() {
     try {
-      const [embedRes, pageRes, diagRes, pricingRes, ignoredRes, quotaRes, logoDiagRes, logoTokenRes, logoResetRes] = await Promise.all([
+      const [
+        embedRes,
+        pageRes,
+        diagRes,
+        pricingRes,
+        ignoredRes,
+        quotaRes,
+        logoDiagRes,
+        logoTokenRes,
+        logoResetRes,
+        upstreamDriftRes,
+      ] = await Promise.all([
         fetchImpl(`http://127.0.0.1:${port}/api/embed/status`, {
           signal: AbortSignal.timeout(5000),
         }),
@@ -661,6 +687,9 @@ export function createInstaller(options = {}) {
         fetchImpl(`http://127.0.0.1:${port}/logo-reset.svg`, {
           signal: AbortSignal.timeout(5000),
         }),
+        fetchImpl(`http://127.0.0.1:${port}/api/hub/upstream-drift`, {
+          signal: AbortSignal.timeout(12000),
+        }),
       ]);
       if (
         !embedRes.ok ||
@@ -670,19 +699,21 @@ export function createInstaller(options = {}) {
         !quotaRes.ok ||
         !logoDiagRes.ok ||
         !logoTokenRes.ok ||
-        !logoResetRes.ok
+        !logoResetRes.ok ||
+        !upstreamDriftRes.ok
       ) {
         return false;
       }
       // A still-running v1 sidecar exposes the removed ignored-records route:
       // the upgraded server must be restarted to drop it.
       if (ignoredRes.ok || ignoredRes.status === 200) return false;
-      const [embedJson, html, diagJson, pricingJson, quotaJson] = await Promise.all([
+      const [embedJson, html, diagJson, pricingJson, quotaJson, upstreamDriftJson] = await Promise.all([
         embedRes.json(),
         pageRes.text(),
         diagRes.json(),
         pricingRes.json(),
         quotaRes.json(),
+        upstreamDriftRes.json(),
       ]);
       const hasBrandLogos = Boolean(
         quotaJson?.brandLogos?.agy?.svg &&
@@ -710,7 +741,11 @@ export function createInstaller(options = {}) {
           typeof pricingJson.subscriptions?.GPT?.source === 'string' &&
           typeof pricingJson.subscriptions?.OPC?.source === 'string' &&
           Array.isArray(pricingJson?.providers) &&
-          hasBrandLogos,
+          hasBrandLogos &&
+          upstreamDriftJson?.ok === true &&
+          upstreamDriftJson?.readOnly === true &&
+          typeof upstreamDriftJson?.status === 'string' &&
+          Array.isArray(upstreamDriftJson?.plugins),
       );
     } catch {
       return false;
@@ -911,6 +946,66 @@ export function createInstaller(options = {}) {
     };
   }
 
+  /**
+   * Strictly read-only upstream drift check by default; only passes through
+   * baseline writes when acceptBaseline === true.
+   */
+  function drift({ acceptBaseline = false } = {}) {
+    const driftOptions = {
+      baselinePath: upstreamBaselinePath,
+      homeDir,
+      geminiDir,
+      pluginsRoot,
+      themePatchDir,
+      themeUserDir,
+    };
+    if (acceptBaseline === true) {
+      return acceptUpstreamBaseline(driftOptions);
+    }
+    return checkUpstreamDrift(driftOptions);
+  }
+
+  function buildUpstreamDriftAdvisory() {
+    try {
+      const res = drift({ acceptBaseline: false });
+      const pluginList = Array.isArray(res?.plugins)
+        ? res.plugins
+        : res?.plugins && typeof res.plugins === 'object'
+          ? Object.values(res.plugins)
+          : [];
+      return {
+        status: res?.status || 'error',
+        readOnly: true,
+        driftedCount: res?.summary?.driftedCount ?? 0,
+        installedCount: res?.summary?.installedCount ?? 0,
+        driftedPlugins: pluginList
+          .filter((plugin) => plugin && plugin.status === 'drifted')
+          .map((plugin) => ({
+            id: plugin.id,
+            displayName: plugin.displayName,
+            baselineVersion: plugin.versionBefore ?? null,
+            currentVersion: plugin.versionAfter ?? null,
+            changedSurfaceCount: Array.isArray(plugin.changedSurfaces)
+              ? plugin.changedSurfaces.length
+              : 0,
+          })),
+        hint:
+          res?.status === 'drifted'
+            ? '运行 node install.mjs drift 查看完整只读差异与对齐建议'
+            : null,
+      };
+    } catch {
+      return {
+        status: 'error',
+        readOnly: true,
+        driftedCount: 0,
+        installedCount: 0,
+        driftedPlugins: [],
+        hint: null,
+      };
+    }
+  }
+
   async function fetchRoute(route, timeoutMs = 12000) {
     const res = await fetchImpl(`http://127.0.0.1:${port}${route}`, {
       signal: AbortSignal.timeout(timeoutMs),
@@ -940,6 +1035,7 @@ export function createInstaller(options = {}) {
     let resetMonitorCheck = { ok: false };
     let tokensCheck = { ok: false };
     let embedStatusCheck = { ok: false };
+    let upstreamDriftCheck = { ok: false };
 
     if (rawHealth.ok) {
       const probeJson = async (route, validateFn) => {
@@ -1198,8 +1294,21 @@ export function createInstaller(options = {}) {
           embedStatusCheck.error = e?.message || 'hosted_probe_failed';
         }
       }
+
+      upstreamDriftCheck = await probeJson('/api/hub/upstream-drift', (parsed) => ({
+        ok: Boolean(
+          parsed?.ok === true &&
+            parsed?.readOnly === true &&
+            typeof parsed?.status === 'string' &&
+            Array.isArray(parsed?.plugins),
+        ),
+        status: typeof parsed?.status === 'string' ? parsed.status : null,
+        readOnly: parsed?.readOnly === true,
+        driftedCount: parsed?.summary?.driftedCount ?? 0,
+      }));
     }
 
+    const upstreamDrift = buildUpstreamDriftAdvisory();
     const secretLeakCheck = detectLeakedSecrets(rawResponses, knownSecrets);
 
     const passed = Boolean(
@@ -1219,6 +1328,7 @@ export function createInstaller(options = {}) {
         resetMonitorCheck.ok &&
         tokensCheck.ok &&
         embedStatusCheck.ok &&
+        upstreamDriftCheck.ok &&
         !secretLeakCheck.leaked,
     );
 
@@ -1235,6 +1345,8 @@ export function createInstaller(options = {}) {
         resetMonitorCheck,
         tokensCheck,
         embedStatusCheck,
+        upstreamDriftCheck,
+        upstreamDrift,
         secretLeakCheck,
       },
       knownSecrets,
@@ -1246,13 +1358,17 @@ export function createInstaller(options = {}) {
     uninstall,
     status,
     verify,
+    drift,
   };
 }
 
-function parseCli(argv = []) {
+export function parseCli(argv = []) {
   let command = 'status';
   let port = DEFAULT_PORT;
   let noSync = false;
+  let json = false;
+  let acceptBaseline = false;
+  let exitCode = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -1265,12 +1381,18 @@ function parseCli(argv = []) {
       if (Number.isFinite(parsed) && parsed > 0) port = parsed;
     } else if (token === '--no-sync') {
       noSync = true;
+    } else if (token === '--json') {
+      json = true;
+    } else if (token === '--accept-baseline') {
+      acceptBaseline = true;
+    } else if (token === '--exit-code') {
+      exitCode = true;
     } else if (!token.startsWith('-')) {
       command = token;
     }
   }
 
-  return { command, port, noSync };
+  return { command, port, noSync, json, acceptBaseline, exitCode };
 }
 
 function isDirectExecution() {
@@ -1286,7 +1408,7 @@ function isDirectExecution() {
 }
 
 if (isDirectExecution()) {
-  const { command, port, noSync } = parseCli(process.argv.slice(2));
+  const { command, port, noSync, json, acceptBaseline, exitCode } = parseCli(process.argv.slice(2));
   const installer = createInstaller({ port, skipBuiltinSync: noSync });
 
   if (command === 'install') {
@@ -1301,6 +1423,25 @@ if (isDirectExecution()) {
     const res = await installer.verify();
     console.log(JSON.stringify(res, null, 2));
     if (res.verify !== 'PASS') process.exitCode = 1;
+  } else if (command === 'drift') {
+    const res = installer.drift({ acceptBaseline });
+    if (json) {
+      console.log(JSON.stringify(res, null, 2));
+    } else if (acceptBaseline) {
+      if (res.ok) {
+        if (res.changed) console.log(`已保存上游基准指纹：${res.baselinePath}`);
+        else console.log(`上游基准指纹未变化，未写入文件：${res.baselinePath}`);
+      } else {
+        console.error(`保存上游基准指纹失败：${res.error || res.reason || '未知错误'}`);
+      }
+    } else {
+      console.log(res.reportText || formatDriftReport(res));
+    }
+    if (acceptBaseline) {
+      if (!res.ok) process.exitCode = 1;
+    } else if (exitCode && res.status === 'drifted') {
+      process.exitCode = 2;
+    }
   } else {
     const res = await installer.status();
     console.log(JSON.stringify(res, null, 2));

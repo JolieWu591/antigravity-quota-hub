@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -11,6 +12,7 @@ import { probeOpenCode } from './lib/opencode.mjs';
 import { createPricingRegistry } from './lib/pricing.mjs';
 import { createResetCardStore, decorateCards } from './lib/reset-cards.mjs';
 import { createResetMonitor, normalizeResetPlatform } from './lib/reset-monitor.mjs';
+import { checkUpstreamDrift } from './lib/upstream-drift.mjs';
 import {
   DEFAULT_OPENCODE_DB_PATH,
   collectCodexTokenAnalytics,
@@ -376,6 +378,23 @@ function createQuotaRuntime(options = {}) {
       fetchImpl: options.embedFetchImpl,
       nowFn,
     });
+
+  const upstreamHomeDir = options.homeDir || os.homedir();
+  const upstreamGeminiDir = options.geminiDir || path.join(upstreamHomeDir, '.gemini');
+  const upstreamPluginsRoot =
+    options.pluginsRoot || options.pluginsDir || path.join(upstreamGeminiDir, 'config', 'plugins');
+  const upstreamThemePatchDir =
+    options.themePatchDir || path.join(upstreamGeminiDir, 'antigravity', 'theme-patch');
+  const upstreamThemeUserDir = options.themeUserDir || path.join(upstreamThemePatchDir, 'user');
+  const upstreamBaselinePath =
+    options.upstreamBaselinePath || path.join(__dirname, 'lib', 'upstream-baseline.json');
+  const upstreamDriftTtlMs =
+    Number.isFinite(options.upstreamDriftTtlMs) && options.upstreamDriftTtlMs >= 0
+      ? options.upstreamDriftTtlMs
+      : 5 * 60 * 1000;
+  const runUpstreamDriftCheck =
+    typeof options.checkUpstreamDriftImpl === 'function' ? options.checkUpstreamDriftImpl : checkUpstreamDrift;
+  let upstreamDriftCache = null;
 
   const MAX_DISK_SNAPSHOT_AGE_MS = 24 * 60 * 60 * 1000;
   const MAX_TOKENS_CACHE_ENTRIES = 64;
@@ -1185,6 +1204,121 @@ function createQuotaRuntime(options = {}) {
     return { ...snapshot, fx };
   }
 
+  function scrubUpstreamDriftPaths(value) {
+    const needles = [
+      upstreamBaselinePath,
+      upstreamHomeDir,
+      upstreamGeminiDir,
+      upstreamPluginsRoot,
+      upstreamThemePatchDir,
+      upstreamThemeUserDir,
+    ].filter((item) => typeof item === 'string' && item.length > 0);
+    const replaceString = (input) => {
+      let out = String(input);
+      for (const needle of needles) {
+        if (out.includes(needle)) out = out.split(needle).join('[redacted-path]');
+        const escaped = needle.replace(/\\/g, '\\\\');
+        if (escaped !== needle && out.includes(escaped)) {
+          out = out.split(escaped).join('[redacted-path]');
+        }
+        const posix = needle.replace(/\\/g, '/');
+        if (posix !== needle && out.includes(posix)) out = out.split(posix).join('[redacted-path]');
+      }
+      out = out.replace(/[A-Za-z]:\\{1,2}Users\\{1,2}[^\s"'`,;)]+/g, '[redacted-path]');
+      out = out.replace(/\/(?:Users|home)\/[^\s"'`,;)]+/g, '[redacted-path]');
+      return out;
+    };
+    const visit = (node) => {
+      if (typeof node === 'string') return replaceString(node);
+      if (Array.isArray(node)) return node.map(visit);
+      if (node && typeof node === 'object') {
+        const out = {};
+        for (const [key, val] of Object.entries(node)) out[key] = visit(val);
+        return out;
+      }
+      return node;
+    };
+    return visit(value);
+  }
+
+  /**
+   * Strictly read-only upstream fingerprint drift summary with a 5-minute
+   * in-memory cache. Never mutates baseline or third-party plugin files.
+   *
+   * @param {{ force?: boolean }} [params]
+   */
+  async function getHubUpstreamDrift({ force = false } = {}) {
+    const rawNow = Number(nowFn());
+    const now = Number.isFinite(rawNow) ? rawNow : Date.now();
+    if (
+      !force &&
+      upstreamDriftCache &&
+      now >= upstreamDriftCache.at &&
+      now - upstreamDriftCache.at < upstreamDriftTtlMs
+    ) {
+      return { ...upstreamDriftCache.payload, cached: true };
+    }
+
+    let payload;
+    try {
+      const raw = await Promise.resolve(
+        runUpstreamDriftCheck({
+          baselinePath: upstreamBaselinePath,
+          homeDir: upstreamHomeDir,
+          geminiDir: upstreamGeminiDir,
+          pluginsRoot: upstreamPluginsRoot,
+          themePatchDir: upstreamThemePatchDir,
+          themeUserDir: upstreamThemeUserDir,
+          nowFn,
+        }),
+      );
+      const pluginList = raw?.plugins
+        ? Array.isArray(raw.plugins)
+          ? raw.plugins
+          : Object.values(raw.plugins)
+        : [];
+      payload = scrubUpstreamDriftPaths({
+        ok: true,
+        readOnly: true,
+        schemaVersion: raw?.schemaVersion ?? 1,
+        status: raw?.status || 'error',
+        baselineUpdatedAt: raw?.baselineUpdatedAt ?? null,
+        checkedAt: raw?.checkedAt ?? null,
+        summary: raw?.summary ?? {
+          totalPlugins: 3,
+          installedCount: 0,
+          cleanCount: 0,
+          driftedCount: 0,
+          notInstalledCount: 0,
+        },
+        plugins: pluginList,
+        reportText: typeof raw?.reportText === 'string' ? raw.reportText : '',
+        copyPrompt: typeof raw?.copyPrompt === 'string' ? raw.copyPrompt : '',
+      });
+    } catch {
+      return {
+        ok: false,
+        readOnly: true,
+        status: 'error',
+        error: 'drift_check_failed',
+        summary: {
+          totalPlugins: 3,
+          installedCount: 0,
+          cleanCount: 0,
+          driftedCount: 0,
+          notInstalledCount: 0,
+        },
+        plugins: [],
+        reportText: '',
+        copyPrompt: '',
+        cached: false,
+      };
+    }
+
+    upstreamDriftCache = { at: now, payload };
+    return { ...payload, cached: false };
+  }
+
   /**
    * @param {{ force?: boolean }} [params]
    */
@@ -1400,6 +1534,7 @@ function createQuotaRuntime(options = {}) {
     getHubDiag,
     getHubTokens,
     getHubPricing,
+    getHubUpstreamDrift,
     pricingRegistry,
     listResetCards,
     addResetCard,
@@ -1570,6 +1705,15 @@ export function createQuotaServer(options = {}) {
     if (req.method === 'GET' && pathname === '/api/hub/pricing') {
       const force = url.searchParams.get('force') === '1';
       sendOkJson(200, await runtime.getHubPricing({ force }));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/hub/upstream-drift') {
+      const forceParam = url.searchParams.get('force');
+      sendOkJson(
+        200,
+        await runtime.getHubUpstreamDrift({ force: forceParam === '1' || forceParam === 'true' }),
+      );
       return;
     }
 
@@ -1940,6 +2084,14 @@ export async function startQuotaSidecar(options = {}) {
       '/api/hub/pricing',
       (data) =>
         runtime.getHubPricing({
+          force: data?.force === true || data?.force === '1' || data?.force === 'true',
+        }),
+      'GET',
+    );
+    sidecarApp.api(
+      '/api/hub/upstream-drift',
+      (data) =>
+        runtime.getHubUpstreamDrift({
           force: data?.force === true || data?.force === '1' || data?.force === 'true',
         }),
       'GET',
