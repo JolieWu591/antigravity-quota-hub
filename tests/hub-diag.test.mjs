@@ -792,7 +792,23 @@ test('UI and CSS contract: neutral .diag-badge, pool dot colors, and scope-aware
     );
   }
 
-  assert.ok(hubJs.includes("scope === 'all' ? '' :"), 'topbar tier badge should be hidden when scope === all');
+  const renderDiagQuotaZoneSrc =
+    hubJs.match(/function renderDiagQuotaZone\(data\)\s*\{[\s\S]*?\n  \}/)?.[0] || '';
+  assert.ok(renderDiagQuotaZoneSrc, 'hub.js must define renderDiagQuotaZone');
+  assert.ok(
+    renderDiagQuotaZoneSrc.includes("let headerTier = '';") &&
+      renderDiagQuotaZoneSrc.includes("if (scope !== 'all')"),
+    'topbar tier badge should stay empty when scope === all',
+  );
+  assert.ok(
+    renderDiagQuotaZoneSrc.includes('diagState.lastTierByScope?.[scope]'),
+    'topbar tier badge should fall back to lastTierByScope for non-all scopes while loading',
+  );
+  assert.ok(
+    renderDiagQuotaZoneSrc.includes('diagState.lastTierByScope[scope] = resolvedTier'),
+    'topbar tier badge should cache resolved tiers per scope for non-all scopes',
+  );
+  assert.ok(hubJs.includes("lastTierByScope: { gpt: '', opc: '' }"), 'hub.js should initialize per-scope tier cache');
   assert.ok(hubJs.includes("scope === 'all' && card.tierBadge"), 'card tier badge should render only when scope === all');
   assert.equal(hubJs.includes('Codex Plus'), false, 'hub.js should not hardcode Codex Plus');
   assert.ok(hubJs.includes('data?.quotaSourceBadge'), 'hub.js should consume data?.quotaSourceBadge');

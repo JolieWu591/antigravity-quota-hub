@@ -512,8 +512,9 @@ test('hub CSS locks zero-jitter header geometry, right-pinned toolbars, and scro
       [
         ['margin', '0'],
         ['font-size', '14px'],
-        ['font-weight', '650'],
-        ['line-height', '1.3'],
+        ['font-weight', '600'],
+        ['line-height', '20px'],
+        ['letter-spacing', '-0.01em'],
         ['color', 'var(--qh-fg)'],
       ],
       selector,
@@ -525,12 +526,121 @@ test('hub CSS locks zero-jitter header geometry, right-pinned toolbars, and scro
       [
         ['margin', '0'],
         ['font-size', '11.5px'],
-        ['line-height', '1.4'],
+        ['line-height', '16px'],
         ['color', 'var(--qh-muted)'],
       ],
       selector,
     );
   }
+});
+
+test('hub CSS locks 28px diagnostics toolbar geometry, section spacing, and pending embed reveal', () => {
+  const { css } = readHubUi();
+
+  for (const selector of ['.diag-brand-line', '.ta-brand-line']) {
+    assertCssDeclarations(
+      cssRuleBlock(css, selector),
+      [
+        ['min-height', '20px'],
+        ['gap', '6px'],
+      ],
+      selector,
+    );
+  }
+
+  assertCssDeclarations(cssRuleBlock(css, '.diag-seg'), [['height', '28px']], '.diag-seg');
+  assertCssDeclarations(
+    cssRuleBlock(css, '.diag-seg-btn'),
+    [
+      ['height', '22px'],
+      ['line-height', '1'],
+    ],
+    '.diag-seg-btn',
+  );
+  assertCssDeclarations(
+    cssRuleBlock(css, '#qh-diag-curr-sw'),
+    [
+      ['display', 'inline-grid'],
+      ['grid-auto-columns', 'minmax(56px, 1fr)'],
+    ],
+    '#qh-diag-curr-sw',
+  );
+  assertCssDeclarations(
+    cssRuleBlock(css, '#qh-diag-range-sw'),
+    [
+      ['display', 'inline-grid'],
+      ['grid-auto-flow', 'column'],
+      ['grid-auto-columns', 'minmax(44px, 1fr)'],
+    ],
+    '#qh-diag-range-sw',
+  );
+  assertCssDeclarations(
+    cssRuleBlock(css, '#qh-diag-range-sw .diag-seg-btn'),
+    [
+      ['width', '100%'],
+      ['padding', '0 8px'],
+    ],
+    '#qh-diag-range-sw .diag-seg-btn',
+  );
+  assertCssDeclarations(
+    cssRuleBlock(css, '#qh-diag-status-sw .diag-seg-btn'),
+    [
+      ['min-width', '48px'],
+      ['padding', '0 9px'],
+    ],
+    '#qh-diag-status-sw .diag-seg-btn',
+  );
+  const narrowMedia = css.match(/@media \(max-width: 560px\)\s*\{([\s\S]*?)\n\}/)?.[1] || '';
+  assert.ok(narrowMedia, 'hub.css must keep the 560px narrow-pane media query');
+  assert.match(
+    narrowMedia,
+    /#qh-diag-status-sw,\s*#qh-diag-range-sw\s*\{[^}]*height:\s*auto;[^}]*max-width:\s*100%;/s,
+    'narrow diagnostics segmented controls must allow wrapping and never overflow horizontally',
+  );
+  assertCssDeclarations(
+    cssRuleBlock(css, '.qh-pricing-tabs'),
+    [
+      ['flex-wrap', 'wrap'],
+      ['height', 'auto'],
+      ['min-height', '28px'],
+      ['flex-shrink', '1'],
+      ['max-width', '100%'],
+    ],
+    '.qh-pricing-tabs',
+  );
+  assertCssDeclarations(
+    cssRuleBlock(css, '.diag-local-sec > .diag-sec-bar'),
+    [['margin-bottom', '0']],
+    '.diag-local-sec > .diag-sec-bar',
+  );
+  assertCssDeclarations(
+    cssRuleBlock(css, '.diag-fx-pill'),
+    [
+      ['height', '28px'],
+      ['font-size', '11.5px'],
+      ['display', 'inline-flex'],
+    ],
+    '.diag-fx-pill',
+  );
+  assertCssDeclarations(cssRuleBlock(css, '.qh-ds-pill'), [['height', '28px']], '.qh-ds-pill');
+  assertCssDeclarations(
+    cssRuleBlock(css, '.diag-sec-bar'),
+    [
+      ['gap', '6px 10px'],
+      ['margin-bottom', '7px'],
+    ],
+    '.diag-sec-bar',
+  );
+  assertCssDeclarations(cssRuleBlock(css, '.diag-sec-title'), [['font-weight', '600']], '.diag-sec-title');
+  assertCssDeclarations(cssRuleBlock(css, '.qh-embed-frame.is-pending'), [['opacity', '0']], '.qh-embed-frame.is-pending');
+});
+
+test('bundled logo-token.svg keeps flat inline family colors without linearGradient', () => {
+  const svg = fs.readFileSync(new URL('../sidecar/ui/logo-token.svg', import.meta.url), 'utf8');
+  for (const color of ['#14202B', '#38BDF8', '#34D399', '#FB923C', '#FDE047', '#FEF08A']) {
+    assert.ok(svg.includes(color), `logo-token.svg must include ${color}`);
+  }
+  assert.equal(svg.includes('<linearGradient'), false, 'logo-token.svg must stay flat inline without linearGradient');
 });
 
 test('#qh-ta-updated timestamp is fully removed from index.html and hub.js', () => {
@@ -865,39 +975,76 @@ function createEnsureEmbedMountedHarness({ pageOrigin = 'http://127.0.0.1:4321' 
   const clearWatchdogMatch = js.match(/function clearEmbedWatchdog\(target\)\s*\{[\s\S]*?\n  \}/);
   const clearFallbackMatch = js.match(/function clearEmbedHeightFallback\(target\)\s*\{[\s\S]*?\n  \}/);
   const scheduleFallbackMatch = js.match(/function scheduleEmbedHeightFallback\(target\)\s*\{[\s\S]*?\n  \}/);
+  const clearRevealMatch = js.match(/function clearEmbedRevealTimer\(target\)\s*\{[\s\S]*?\n  \}/);
+  const revealFrameMatch = js.match(/function revealEmbedFrame\([^)]*\)\s*\{[\s\S]*?\n  \}/);
+  const refreshEmbedMatch = js.match(/function refreshEmbed\(target\)\s*\{[\s\S]*?\n  \}/);
+  const softResetMatch = js.match(/function softResetEmbed\(target\)\s*\{[\s\S]*?\n  \}/);
   assert.ok(
     helperMatch && clearWatchdogMatch && clearFallbackMatch && scheduleFallbackMatch,
     'embed height origin/clamp/fallback helpers must exist in hub.js'
   );
+  assert.ok(
+    clearRevealMatch && revealFrameMatch && refreshEmbedMatch && softResetMatch,
+    'embed reveal, refresh, and soft-reset helpers must exist in hub.js'
+  );
 
   const posted = [];
-  const attrs = new Map();
-  const frameListeners = new Map();
-  const frame = {
-    className: '',
-    title: '',
-    src: '',
-    style: {},
-    contentWindow: {
-      postMessage(msg, targetOrigin) {
-        posted.push({ msg, targetOrigin });
-      },
-    },
-    contentDocument: {
-      body: {},
-      location: { href: 'http://127.0.0.1/embed/diag' },
-      querySelector: () => null,
-    },
-    setAttribute(k, v) {
-      attrs.set(k, String(v));
-    },
-    getAttribute(k) {
-      return attrs.has(k) ? attrs.get(k) : null;
-    },
-    addEventListener(type, fn) {
-      frameListeners.set(type, fn);
-    },
+  const timers = new Map();
+  const clearedTimers = [];
+  let timerSeq = 1;
+  const setTimeoutMock = (fn, delay) => {
+    const id = timerSeq++;
+    timers.set(id, { fn, delay });
+    return id;
   };
+  const clearTimeoutMock = (id) => {
+    clearedTimers.push(id);
+    timers.delete(id);
+  };
+
+  const createFrame = () => {
+    const attrs = new Map();
+    const listeners = new Map();
+    const classes = new Set();
+    const frame = {
+      className: '',
+      title: '',
+      src: '',
+      style: {},
+      attrs,
+      listeners,
+      classes,
+      classList: {
+        add: (name) => classes.add(name),
+        remove: (name) => classes.delete(name),
+        contains: (name) => classes.has(name),
+      },
+      contentWindow: {
+        postMessage(msg, targetOrigin) {
+          posted.push({ msg, targetOrigin });
+        },
+      },
+      contentDocument: {
+        body: {},
+        location: { href: 'http://127.0.0.1/embed/diag' },
+        querySelector: () => null,
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+      },
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      addEventListener(type, fn) {
+        listeners.set(type, fn);
+      },
+    };
+    return frame;
+  };
+  const frames = [createFrame()];
+  const frame = frames[0];
+  const frameListeners = frame.listeners;
+  const frameClasses = frame.classes;
   const stageEl = {
     hidden: true,
     innerHTML: 'stale',
@@ -914,22 +1061,13 @@ function createEnsureEmbedMountedHarness({ pageOrigin = 'http://127.0.0.1:4321' 
       frame: null,
       watchdogTimer: null,
       needsReset: false,
+      needsSoftReset: false,
+      needsRefresh: false,
+      revealTimer: null,
       lastHeight: null,
       heightFallbackTimer: null,
       overflowed: false,
     },
-  };
-  const timers = new Map();
-  const clearedTimers = [];
-  let timerSeq = 1;
-  const setTimeoutMock = (fn, delay) => {
-    const id = timerSeq++;
-    timers.set(id, { fn, delay });
-    return id;
-  };
-  const clearTimeoutMock = (id) => {
-    clearedTimers.push(id);
-    timers.delete(id);
   };
   const context = {
     window: { location: { origin: pageOrigin } },
@@ -952,7 +1090,13 @@ function createEnsureEmbedMountedHarness({ pageOrigin = 'http://127.0.0.1:4321' 
       },
       createElement: (tag) => {
         assert.equal(tag, 'iframe');
-        return frame;
+        if (frames.length === 1 && !frames[0].created) {
+          frames[0].created = true;
+          return frame;
+        }
+        const nextFrame = createFrame();
+        frames.push(nextFrame);
+        return nextFrame;
       },
     },
     setTimeout: setTimeoutMock,
@@ -965,16 +1109,20 @@ function createEnsureEmbedMountedHarness({ pageOrigin = 'http://127.0.0.1:4321' 
       'const setTimeout = this.setTimeout;',
       'const clearTimeout = this.clearTimeout;',
       helperMatch[0],
+      softResetMatch[0],
+      refreshEmbedMatch[0],
       clearFallbackMatch[0],
       clearWatchdogMatch[0],
       scheduleFallbackMatch[0],
+      clearRevealMatch[0],
+      revealFrameMatch[0],
       fnMatch[0],
       'this.ensureEmbedMounted = ensureEmbedMounted;',
     ].join('\n'),
     context
   );
 
-  return { context, frame, frameListeners, stageEl, stateEl, embedRuntime, posted, timers, clearedTimers };
+  return { context, frame, frames, frameListeners, frameClasses, stageEl, stateEl, embedRuntime, posted, timers, clearedTimers };
 }
 
 test('ensureEmbedMounted sets scrolling="no", resets lastHeight, and requests height on load and when re-showing ready embeds', async () => {
@@ -1065,6 +1213,237 @@ test('ensureEmbedMounted reset: true clears lastHeight and pending fallback time
   assert.equal(frame.getAttribute('scrolling'), 'auto');
   assert.equal(frame.style.overflow, 'auto');
   assert.equal(frame.style.height, 'min(72vh, 680px)');
+});
+
+test('ensureEmbedMounted marks fresh/reset iframes is-pending and reveals on load or 1200ms/600ms safety timers', async () => {
+  const { context, frameListeners, frameClasses, embedRuntime, stateEl, stageEl, timers } =
+    createEnsureEmbedMountedHarness();
+
+  await context.ensureEmbedMounted('diag');
+  assert.equal(embedRuntime.diag.status, 'loading');
+  assert.equal(frameClasses.has('is-pending'), true, 'fresh iframe must start with is-pending hidden state');
+  assert.equal(stageEl.hidden, false, 'loading iframe stage must be visible');
+  assert.equal(stateEl.hidden, false, 'loading state card must stay visible until iframe reports ready');
+  const firstRevealId = embedRuntime.diag.revealTimer;
+  assert.ok(firstRevealId !== null, 'fresh mount must schedule a reveal safety timer');
+  assert.equal(timers.get(firstRevealId)?.delay, 1200, 'fresh mount safety reveal timer must be 1200ms');
+  timers.get(firstRevealId).fn();
+  assert.equal(frameClasses.has('is-pending'), false, '1200ms safety timer must clear is-pending');
+
+  frameListeners.get('load')();
+  assert.equal(embedRuntime.diag.status, 'ready');
+  assert.equal(stateEl.hidden, true, 'state card must hide once iframe reports ready');
+  assert.equal(stageEl.hidden, false, 'ready iframe stage must stay visible');
+  assert.equal(frameClasses.has('is-pending'), false, 'load must leave pending class cleared');
+
+  await context.ensureEmbedMounted('diag', { reset: true });
+  assert.equal(frameClasses.has('is-pending'), true, 'reset reload must re-add is-pending until load');
+  const resetRevealId = embedRuntime.diag.revealTimer;
+  assert.ok(resetRevealId && resetRevealId !== firstRevealId, 'reset must schedule a fresh reveal timer');
+  assert.equal(timers.get(resetRevealId)?.delay, 600);
+  frameListeners.get('load')();
+  assert.equal(frameClasses.has('is-pending'), false, 'reloaded iframe load must clear is-pending');
+});
+
+test('ensureEmbedMounted refreshes a ready embed when needsRefresh is set and clears the flag', async () => {
+  const { context, frameListeners, embedRuntime, posted } = createEnsureEmbedMountedHarness();
+
+  await context.ensureEmbedMounted('diag');
+  frameListeners.get('load')();
+  assert.equal(embedRuntime.diag.status, 'ready');
+  posted.length = 0;
+
+  embedRuntime.diag.needsRefresh = true;
+  await context.ensureEmbedMounted('diag');
+
+  assert.equal(embedRuntime.diag.needsRefresh, false, 'needsRefresh must clear after posting refresh');
+  assert.deepEqual(JSON.parse(JSON.stringify(posted)), [
+    { msg: { type: 'qh-embed-refresh' }, targetOrigin: 'http://127.0.0.1:4321' },
+    { msg: { type: 'qh-embed-height-request' }, targetOrigin: 'http://127.0.0.1:4321' },
+  ]);
+});
+
+test('stale reveal timer from a replaced frame never strips is-pending from the newer frame', async () => {
+  const { context, frames, embedRuntime, timers } = createEnsureEmbedMountedHarness();
+
+  await context.ensureEmbedMounted('diag');
+  const firstFrame = frames[0];
+  const staleReveal = timers.get(embedRuntime.diag.revealTimer);
+  assert.ok(staleReveal, 'first mount must have a reveal timer');
+
+  await context.ensureEmbedMounted('diag', { force: true });
+  const secondFrame = frames[1];
+  assert.ok(secondFrame && secondFrame !== firstFrame, 'force remount must replace the iframe instance');
+  assert.equal(embedRuntime.diag.frame, secondFrame);
+  assert.equal(secondFrame.classes.has('is-pending'), true, 'new frame must start pending');
+
+  staleReveal.fn();
+  assert.equal(secondFrame.classes.has('is-pending'), true, 'stale frame-bound reveal must not clear the newer frame');
+  const secondRevealId = embedRuntime.diag.revealTimer;
+  assert.ok(secondRevealId && timers.has(secondRevealId), 'new frame must keep its own reveal timer intact');
+  timers.get(secondRevealId).fn();
+  assert.equal(secondFrame.classes.has('is-pending'), false, 'new frame reveal timer must clear is-pending');
+});
+
+test('hub.js keeps hosted iframes mounted on subtab switches, soft-resets in place, and reveals qh-embed-height', () => {
+  const { js } = readHubUi();
+
+  const subTabBlock =
+    js.match(/for \(const \[groupKey, groupEl\] of Object\.entries\(subTabGroups\)\) \{\s*groupEl\?\.addEventListener\('click',[\s\S]*?\n  \}/)?.[0] ||
+    '';
+  assert.ok(subTabBlock, 'hub.js must wire subTabGroups click handlers');
+  assert.equal(subTabBlock.includes('resetEmbed'), false, 'subtab click must not pass resetEmbed to renderNav');
+  assert.ok(subTabBlock.includes('softResetEmbed(nextEmbedTarget)'), 'subtab switch must soft-reset the next iframe in place');
+  assert.ok(subTabBlock.includes('softResetEmbed(prevEmbedTarget)'), 'subtab switch must soft-reset the previous iframe in place');
+  assert.ok(subTabBlock.includes('renderNav()'), 'subtab click must re-render nav instead of remounting embeds');
+
+  const softResetSrc = js.match(/function softResetEmbed\(target\)\s*\{[\s\S]*?\n  \}/)?.[0] || '';
+  assert.ok(softResetSrc, 'hub.js must define softResetEmbed');
+  assert.ok(
+    softResetSrc.includes("win.postMessage({ type: 'qh-embed-soft-reset' }, embedTargetOrigin())"),
+    'softResetEmbed must post qh-embed-soft-reset to ready iframes',
+  );
+
+  const resetHubSrc = js.match(/function resetHubToDefaultView\(\)\s*\{[\s\S]*?\n  \}/)?.[0] || '';
+  assert.ok(resetHubSrc, 'hub.js must define resetHubToDefaultView');
+  assert.ok(resetHubSrc.includes('embedState.needsSoftReset = true;'), 'hub reset must mark ready embeds for soft reset');
+  assert.ok(resetHubSrc.includes('embedState.needsRefresh = true;'), 'hub reset must mark ready embeds for data refresh');
+  assert.ok(resetHubSrc.includes('softResetEmbed(target);'), 'hub reset must soft-reset ready embeds in place');
+  assert.equal(resetHubSrc.includes('needsReset = true'), false, 'hub reset must not hard-reload embeds');
+
+  const loadHandlerSrc = js.match(/frame\.addEventListener\('load', \(\) => \{[\s\S]*?\n        \}\);/)?.[0] || '';
+  assert.ok(loadHandlerSrc.includes('revealEmbedFrame(target)'), 'iframe load must clear is-pending');
+
+  const heightHandlerSrc = js.match(/if \(data\.type === 'qh-embed-height'\) \{[\s\S]*?\n    \}/)?.[0] || '';
+  assert.ok(heightHandlerSrc, 'hub.js must handle qh-embed-height messages');
+  assert.ok(heightHandlerSrc.includes('revealEmbedFrame(target)'), 'qh-embed-height must clear is-pending');
+
+  const revealSrc = js.match(/function revealEmbedFrame\([^)]*\)\s*\{[\s\S]*?\n  \}/)?.[0] || '';
+  assert.ok(revealSrc, 'hub.js must define revealEmbedFrame');
+  assert.ok(revealSrc.includes("if (expectedFrame && embedState.frame !== expectedFrame) return;"), 'revealEmbedFrame must ignore stale frame timers');
+  assert.ok(revealSrc.includes("embedState.frame?.classList?.remove?.('is-pending')"), 'revealEmbedFrame must remove is-pending');
+});
+
+test('primary and subtab clicks reset hub scroll, mark left embeds for refresh, and refresh re-clicked embeds', () => {
+  const { js } = readHubUi();
+
+  const primaryBlock = js.match(/primaryTabsEl\?\.addEventListener\('click',[\s\S]*?\n  \}\);/)?.[0] || '';
+  assert.ok(primaryBlock, 'hub.js must wire primaryTabsEl click handlers');
+  assert.ok(primaryBlock.includes('resetHubScrollPositions();'), 'primary tab click must reset parent Hub scroll position');
+  assert.ok(primaryBlock.includes('embedRuntime[prevEmbedTarget].needsRefresh = true;'), 'leaving an embed target must mark it for refresh');
+  assert.ok(primaryBlock.includes('refreshEmbed(nextEmbedTarget);'), 're-clicking the active primary tab must refresh the active embed');
+
+  const subTabBlock =
+    js.match(/for \(const \[groupKey, groupEl\] of Object\.entries\(subTabGroups\)\) \{\s*groupEl\?\.addEventListener\('click',[\s\S]*?\n  \}/)?.[0] ||
+    '';
+  assert.ok(subTabBlock, 'hub.js must wire subTabGroups click handlers');
+  assert.ok(subTabBlock.includes('resetHubScrollPositions();'), 'subtab click must reset parent Hub scroll position');
+  assert.ok(subTabBlock.includes('embedRuntime[prevEmbedTarget].needsRefresh = true;'), 'leaving an embed subtab must mark it for refresh');
+  assert.ok(subTabBlock.includes('refreshEmbed(nextEmbedTarget);'), 're-clicking the active subtab must refresh the active embed');
+
+  const refreshSrc = js.match(/function refreshEmbed\(target\)\s*\{[\s\S]*?\n  \}/)?.[0] || '';
+  assert.ok(refreshSrc.includes("win.postMessage({ type: 'qh-embed-refresh' }, embedTargetOrigin())"), 'refreshEmbed must post qh-embed-refresh');
+  assert.ok(refreshSrc.includes('embedState.needsRefresh = false;'), 'refreshEmbed must clear needsRefresh');
+});
+
+test('diagState.lastTierByScope persists across resetDiagViewState and drives anti-bounce header tier badge', () => {
+  const { js } = readHubUi();
+
+  assert.ok(js.includes("lastTierByScope: { gpt: '', opc: '' }"), 'diagState must declare lastTierByScope cache');
+
+  const resetFn = js.match(/function resetDiagViewState\(\)\s*\{[\s\S]*?\n  \}/)?.[0] || '';
+  assert.ok(resetFn, 'hub.js must define resetDiagViewState');
+  const resetState = {
+    searchTimer: null,
+    abortController: null,
+    fetchSeq: 0,
+    loading: true,
+    error: 'stale',
+    dataByScope: { all: {}, gpt: {}, opc: {} },
+    lastTierByScope: { gpt: 'ChatGPT Plus', opc: 'OpenCode Go' },
+    rangePreset: '7d',
+    sinceSec: 123,
+    pinnedWindowKey: 'pin',
+    pinnedWindowLabel: 'label',
+    pinnedPool: 'gpt',
+    platform: 'gpt',
+    project: 'proj',
+    model: 'model',
+    status: 'ok',
+    sortBy: 'cost_desc',
+    search: 'needle',
+    page: 4,
+    expandedRowKey: 'row',
+    reqCopiedKey: 'req',
+  };
+  vm.runInNewContext(
+    `${resetFn}\nresetDiagViewState();`,
+    { diagState: resetState, clearTimeout: () => {}, document: { getElementById: () => null } },
+  );
+  assert.deepEqual(resetState.lastTierByScope, { gpt: 'ChatGPT Plus', opc: 'OpenCode Go' });
+
+  const renderFn = js.match(/function renderDiagQuotaZone\(data\)\s*\{[\s\S]*?\n  \}/)?.[0] || '';
+  assert.ok(renderFn, 'hub.js must define renderDiagQuotaZone');
+  let scope = 'gpt';
+  const zone = { innerHTML: '' };
+  const tierBadge = { textContent: '', hidden: true };
+  const elements = {
+    'qh-diag-quota-zone': zone,
+    'qh-diag-tier-badge': tierBadge,
+  };
+  const renderState = {
+    loading: true,
+    pinnedWindowKey: '',
+    lastTierByScope: { gpt: 'ChatGPT Plus', opc: 'OpenCode Go' },
+  };
+  const context = {
+    diagState: renderState,
+    diagActiveScope: () => scope,
+    document: { getElementById: (id) => elements[id] || null },
+    escapeHtml: (v) => String(v ?? ''),
+    formalizeSourceTooltip: (v) => String(v ?? ''),
+    formalizePlatformPoolTitle: (v) => String(v ?? ''),
+    platformIconHtml: () => '',
+    diagFmtCost: () => '$0.00',
+    fmtTok: () => '--',
+    fmtCountdownFromSec: () => '--',
+  };
+  vm.runInNewContext(`${renderFn}\nthis.renderDiagQuotaZone = renderDiagQuotaZone;`, context);
+
+  // While loading without data, non-all scopes reuse their last resolved tier to avoid badge bounce.
+  context.renderDiagQuotaZone(null);
+  assert.equal(tierBadge.textContent, 'ChatGPT Plus');
+  assert.equal(tierBadge.hidden, false);
+
+  // scope === 'all' always clears headerTier even while loading or with card tiers present.
+  scope = 'all';
+  context.renderDiagQuotaZone(null);
+  assert.equal(tierBadge.textContent, '');
+  assert.equal(tierBadge.hidden, true);
+  context.renderDiagQuotaZone({
+    quotaCards: [{ id: 'g1', title: 'Codex', platform: 'codex', poolKey: 'gpt', available: false, tierBadge: 'ChatGPT Plus' }],
+  });
+  assert.equal(tierBadge.textContent, '');
+  assert.equal(tierBadge.hidden, true);
+
+  // Real data overwrites the cache, including hiding the badge when no tier is reported.
+  scope = 'gpt';
+  context.renderDiagQuotaZone({
+    quotaCards: [{ id: 'g1', title: 'Codex', platform: 'codex', poolKey: 'gpt', available: false, tierBadge: '' }],
+  });
+  assert.equal(renderState.lastTierByScope.gpt, '');
+  assert.equal(tierBadge.textContent, '');
+  assert.equal(tierBadge.hidden, true);
+  context.renderDiagQuotaZone(null);
+  assert.equal(tierBadge.textContent, '');
+  assert.equal(tierBadge.hidden, true);
+
+  context.renderDiagQuotaZone({
+    quotaCards: [{ id: 'g1', title: 'Codex', platform: 'codex', poolKey: 'gpt', available: false, tierBadge: 'ChatGPT Pro' }],
+  });
+  assert.equal(renderState.lastTierByScope.gpt, 'ChatGPT Pro');
+  assert.equal(tierBadge.textContent, 'ChatGPT Pro');
+  assert.equal(tierBadge.hidden, false);
 });
 
 test('hub.css embed stage/frame use content-driven height flow without rigid 72vh boxes', () => {

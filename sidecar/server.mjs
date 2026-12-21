@@ -9,7 +9,7 @@ import { EMBED_TARGETS, createEmbedManager } from './lib/embed-proxy.mjs';
 import { normalizeDiagScope, queryHubDiagnostics, resolveAgyFx } from './lib/hub-diag.mjs';
 import { buildHubOverview, probeAgyOverview } from './lib/hub-overview.mjs';
 import { probeOpenCode } from './lib/opencode.mjs';
-import { createPricingRegistry } from './lib/pricing.mjs';
+import { createPricingRegistry, sanitizeBrandSvg } from './lib/pricing.mjs';
 import { createResetCardStore, decorateCards } from './lib/reset-cards.mjs';
 import { createResetMonitor, normalizeResetPlatform } from './lib/reset-monitor.mjs';
 import { checkUpstreamDrift, sanitizeDriftString } from './lib/upstream-drift.mjs';
@@ -1516,11 +1516,151 @@ function createQuotaRuntime(options = {}) {
     return payload;
   }
 
+  const MAX_EXTERNAL_ICON_SVG_BYTES = 64 * 1024;
+  const externalIconCache = new Map();
+
+  /**
+   * Strictly sanitize a third-party SVG icon before serving it.
+   * Reuses the same whitelist sanitizer as upstream brand logos so only a
+   * single <svg>...</svg> root with whitelisted tags/attributes survives, and
+   * guarantees xmlns so <img src="/logo-*.svg"> renders correctly.
+   *
+   * @param {unknown} rawSvg
+   * @returns {string | null}
+   */
+  function sanitizeExternalIconSvg(rawSvg) {
+    if (typeof rawSvg !== 'string') return null;
+    if (Buffer.byteLength(rawSvg, 'utf8') > MAX_EXTERNAL_ICON_SVG_BYTES) return null;
+    const svg = sanitizeBrandSvg(rawSvg);
+    if (!svg) return null;
+    const rootTagEnd = svg.indexOf('>');
+    const rootTag = rootTagEnd >= 0 ? svg.slice(0, rootTagEnd + 1) : svg;
+    if (!/\bxmlns\s*=/.test(rootTag)) {
+      return svg.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    }
+    return svg;
+  }
+
+  /**
+   * Extract the flat inline brand-logo SVG actually rendered by Token Analytics.
+   * Requires the exact `brand-logo` class token (never `brand-logo-alt`).
+   *
+   * @param {unknown} html
+   * @returns {string | null}
+   */
+  function extractInlineBrandLogoSvg(html) {
+    if (typeof html !== 'string') return null;
+    const match = html.match(
+      /<svg\b[^>]*\bclass\s*=\s*(["'])(?:[^"']*\s)?brand-logo(?:\s[^"']*)?\1[^>]*>[\s\S]*?<\/svg>/i,
+    );
+    return match ? match[0] : null;
+  }
+
+  /**
+   * @param {string} fileName
+   * @returns {{ filePath: string, mode: 'file' | 'inline-brand-logo' }[]}
+   */
+  function getExternalIconCandidates(fileName) {
+    if (fileName === 'logo-diag.svg') {
+      return [
+        {
+          filePath: path.join(
+            upstreamPluginsRoot,
+            'chuanban-diag',
+            'sidecars',
+            'diag_server',
+            'ui',
+            'logo.svg',
+          ),
+          mode: 'file',
+        },
+        {
+          filePath: path.join(upstreamPluginsRoot, 'chuanban-diag', 'assets', 'logo.svg'),
+          mode: 'file',
+        },
+      ];
+    }
+    if (fileName === 'logo-token.svg') {
+      return [
+        {
+          filePath: path.join(
+            upstreamPluginsRoot,
+            'chuanban-token-analytics',
+            'sidecars',
+            'token_analytics',
+            'index.html',
+          ),
+          mode: 'inline-brand-logo',
+        },
+      ];
+    }
+    return [];
+  }
+
+  /**
+   * Read-only live third-party icon resolver with a light stat cache
+   * (mtime/ctime/size/inode) that never caches transient read failures.
+   * Never writes to upstreamPluginsRoot; returns null on any fs error or
+   * sanitizer rejection so the caller can fall back to bundled UI assets.
+   *
+   * @param {string} fileName
+   * @returns {string | null}
+   */
+  function resolveExternalIconSvg(fileName) {
+    for (const { filePath, mode } of getExternalIconCandidates(fileName)) {
+      let stat;
+      try {
+        stat = fs.statSync(filePath);
+      } catch {
+        externalIconCache.delete(fileName);
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      const cached = externalIconCache.get(fileName);
+      if (
+        cached &&
+        cached.filePath === filePath &&
+        cached.mtimeMs === stat.mtimeMs &&
+        cached.ctimeMs === stat.ctimeMs &&
+        cached.ino === stat.ino &&
+        cached.size === stat.size
+      ) {
+        if (cached.svg) return cached.svg;
+        continue;
+      }
+      let raw;
+      try {
+        raw = fs.readFileSync(filePath, 'utf8');
+      } catch {
+        // Transient read failure (e.g. plugin being updated): never cache null.
+        externalIconCache.delete(fileName);
+        continue;
+      }
+      const svg = sanitizeExternalIconSvg(
+        mode === 'inline-brand-logo' ? extractInlineBrandLogoSvg(raw) : raw,
+      );
+      externalIconCache.set(fileName, {
+        filePath,
+        mtimeMs: stat.mtimeMs,
+        ctimeMs: stat.ctimeMs,
+        ino: stat.ino,
+        size: stat.size,
+        svg,
+      });
+      if (svg) return svg;
+    }
+    return null;
+  }
+
   /**
    * @param {string} fileName
    * @returns {string}
    */
   function readUiAsset(fileName) {
+    if (fileName === 'logo-diag.svg' || fileName === 'logo-token.svg') {
+      const liveSvg = resolveExternalIconSvg(fileName);
+      if (liveSvg) return liveSvg;
+    }
     return fs.readFileSync(path.join(UI_DIR, fileName), 'utf8');
   }
 

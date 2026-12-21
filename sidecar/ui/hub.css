@@ -654,6 +654,10 @@ html.is-pane .qh-subtitle {
   overflow: hidden;
 }
 
+.qh-embed-frame.is-pending {
+  opacity: 0;
+}
+
 html.is-pane .qh-embed-stage,
 html.is-pane .qh-embed-frame {
   min-height: 320px;
@@ -726,20 +730,22 @@ html.is-pane .qh-embed-frame {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+  min-height: 20px;
 }
 
 .diag-brand-title {
   margin: 0;
   font-size: 14px;
-  font-weight: 650;
-  line-height: 1.3;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: -0.01em;
   color: var(--qh-fg);
 }
 
 .diag-brand-sub {
   margin: 0;
   font-size: 11.5px;
-  line-height: 1.4;
+  line-height: 16px;
   color: var(--qh-muted);
 }
 
@@ -811,21 +817,28 @@ html.is-pane .qh-embed-frame {
   flex-wrap: wrap;
   gap: 2px;
   padding: 2px;
-  border-radius: 7px;
+  height: 28px;
+  border-radius: 8px;
   background: var(--diag-sidebar);
   border: 1px solid var(--diag-border);
+  flex-shrink: 0;
 }
 
 .diag-seg-btn {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
   border: 0;
   background: transparent;
   color: var(--diag-muted);
   font-family: var(--diag-font-sans);
   font-size: 11.5px;
   font-weight: 500;
-  padding: 4px 8px;
-  border-radius: 5px;
+  line-height: 1;
+  padding: 0 9px;
+  border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 120ms ease, color 120ms ease;
@@ -843,11 +856,52 @@ html.is-pane .qh-embed-frame {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
+#qh-diag-curr-sw {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(56px, 1fr);
+}
+
+#qh-diag-curr-sw .diag-seg-btn {
+  width: 100%;
+  padding: 0 8px;
+}
+
+#qh-diag-range-sw {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(44px, 1fr);
+}
+
+#qh-diag-range-sw .diag-seg-btn {
+  width: 100%;
+  padding: 0 8px;
+}
+
+#qh-diag-status-sw .diag-seg-btn {
+  min-width: 48px;
+  padding: 0 9px;
+}
+
+@media (max-width: 560px) {
+  #qh-diag-status-sw,
+  #qh-diag-range-sw {
+    height: auto;
+    max-width: 100%;
+  }
+}
+
 .diag-fx-pill {
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
   color: var(--diag-muted);
-  padding: 3px 8px;
-  border-radius: 6px;
+  padding: 0 10px;
+  border-radius: 7px;
   background: var(--diag-sidebar);
   border: 1px solid var(--diag-border);
   white-space: nowrap;
@@ -898,8 +952,8 @@ html.is-pane .qh-embed-frame {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
-  margin-bottom: 8px;
+  gap: 6px 10px;
+  margin-bottom: 7px;
   min-width: 0;
 }
 
@@ -915,7 +969,7 @@ html.is-pane .qh-embed-frame {
 .diag-sec-title {
   margin: 0;
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
   color: var(--diag-fg);
 }
 
@@ -1291,6 +1345,10 @@ html.is-pane .qh-embed-frame {
   flex-direction: column;
   gap: 10px;
   min-width: 0;
+}
+
+.diag-local-sec > .diag-sec-bar {
+  margin-bottom: 0;
 }
 
 .diag-kpi-grid {
@@ -1830,21 +1888,23 @@ html.is-pane .diag-zen-cell {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
+  min-height: 20px;
 }
 
 .ta-brand-title {
   margin: 0;
   font-size: 14px;
-  font-weight: 650;
-  line-height: 1.3;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: -0.01em;
   color: var(--qh-fg);
 }
 
 .ta-brand-sub {
   margin: 0;
   font-size: 11.5px;
-  line-height: 1.4;
+  line-height: 16px;
   color: var(--qh-muted);
 }
 
@@ -2714,15 +2774,16 @@ html.is-pane .ta-kpi-grid {
 .qh-rm-page-title {
   margin: 0;
   font-size: 14px;
-  font-weight: 650;
-  line-height: 1.3;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: -0.01em;
   color: var(--qh-fg);
 }
 
 .qh-rm-page-sub {
   margin: 0;
   font-size: 11.5px;
-  line-height: 1.4;
+  line-height: 16px;
   color: var(--qh-muted);
 }
 
@@ -3583,7 +3644,7 @@ html.is-pane .qh-rm-handbar .qh-embed-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 24px;
+  height: 28px;
   padding: 0 8px;
   border-radius: 999px;
   border: 1px solid var(--qh-border);
@@ -4837,6 +4898,10 @@ html.is-pane .qh-rm-handbar .qh-embed-btn {
 
 .qh-pricing-tabs {
   flex-wrap: wrap;
+  height: auto;
+  min-height: 28px;
+  flex-shrink: 1;
+  max-width: 100%;
 }
 
 .qh-pricing-foot {

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { createQuotaServer, formatOfficialPlanSubtitle, startQuotaSidecar } from '../sidecar/server.mjs';
 import {
@@ -42,6 +43,7 @@ async function startServer(
     openCodeDbPath: customDbPath,
     resetMonitorSeed,
     planType = 'plus',
+    pluginsDir,
   } = {},
 ) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eqb-server-'));
@@ -114,6 +116,7 @@ async function startServer(
     nowFn: () => NOW,
     ...(pricingFetchImpl ? { pricingFetchImpl } : {}),
     ...(customDbPath !== undefined ? { openCodeDbPath: customDbPath } : {}),
+    ...(pluginsDir ? { pluginsDir } : {}),
   });
 
   await new Promise((resolve, reject) => {
@@ -1865,4 +1868,342 @@ test('GET /api/hub/upstream-drift sanitizes malicious versions, host paths and s
   const diag = body.plugins.find((plugin) => plugin.id === 'chuanban_diag');
   assert.ok(diag);
   assert.ok(diag.surfaces.diag_ui_html.addedAssets.includes('/leak.js'));
+});
+
+const TEST_SIDECAR_UI_DIR = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  'sidecar',
+  'ui',
+);
+const BUNDLED_LOGO_DIAG_SVG = fs.readFileSync(
+  path.join(TEST_SIDECAR_UI_DIR, 'logo-diag.svg'),
+  'utf8',
+);
+const BUNDLED_LOGO_TOKEN_SVG = fs.readFileSync(
+  path.join(TEST_SIDECAR_UI_DIR, 'logo-token.svg'),
+  'utf8',
+);
+
+function makeTempPluginsDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eqb-plugins-'));
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+test('GET /logo-diag.svg and /logo-token.svg serve sanitized live third-party icons read-only', async (t) => {
+  const pluginsDir = makeTempPluginsDir(t);
+  const diagLogoPath = path.join(
+    pluginsDir,
+    'chuanban-diag',
+    'sidecars',
+    'diag_server',
+    'ui',
+    'logo.svg',
+  );
+  const diagLogo = '<svg viewBox="0 0 64 64" fill="none"><circle cx="32" cy="32" r="20" fill="#123456"/></svg>';
+  writeFixtureFile(diagLogoPath, diagLogo);
+
+  const tokenIndexPath = path.join(
+    pluginsDir,
+    'chuanban-token-analytics',
+    'sidecars',
+    'token_analytics',
+    'index.html',
+  );
+  const tokenInline =
+    '<svg class="brand-logo" viewBox="0 0 64 64"><path d="M8 8h48v48H8z" fill="#abcdef"/></svg>';
+  const tokenHtml = `<!doctype html><html><body><svg class="other" viewBox="0 0 8 8"></svg><span class="brand">${tokenInline}</span></body></html>`;
+  writeFixtureFile(tokenIndexPath, tokenHtml);
+
+  const { base } = await startServer(t, { withKey: false, pluginsDir });
+
+  const diagResponse = await fetch(`${base}/logo-diag.svg`);
+  assert.equal(diagResponse.status, 200);
+  assert.match(diagResponse.headers.get('content-type'), /image\/svg\+xml/);
+  const diagSvg = await diagResponse.text();
+  assert.ok(diagSvg.includes('<circle cx="32" cy="32" r="20" fill="#123456"'));
+  assert.match(diagSvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 64 64"/);
+  assert.notEqual(diagSvg, BUNDLED_LOGO_DIAG_SVG);
+
+  const tokenResponse = await fetch(`${base}/logo-token.svg`);
+  assert.equal(tokenResponse.status, 200);
+  assert.match(tokenResponse.headers.get('content-type'), /image\/svg\+xml/);
+  const tokenSvg = await tokenResponse.text();
+  assert.equal(
+    tokenSvg,
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true" class="brand-logo"><path d="M8 8h48v48H8z" fill="#abcdef"/></svg>',
+  );
+  assert.notEqual(tokenSvg, BUNDLED_LOGO_TOKEN_SVG);
+  assert.equal(tokenSvg.includes('class="other"'), false);
+
+  // Repeat request stays on the cached mtime/size path and serves identical output.
+  assert.equal(await (await fetch(`${base}/logo-diag.svg`)).text(), diagSvg);
+  assert.equal(await (await fetch(`${base}/logo-token.svg`)).text(), tokenSvg);
+
+  // Read-only guarantee: third-party source files were never modified.
+  assert.equal(fs.readFileSync(diagLogoPath, 'utf8'), diagLogo);
+  assert.equal(fs.readFileSync(tokenIndexPath, 'utf8'), tokenHtml);
+
+  // Updating the file invalidates the mtime/size cache and serves the new icon.
+  const updatedDiagLogo =
+    '<svg viewBox="0 0 64 64" fill="none"><rect x="4" y="4" width="56" height="56" fill="#654321"/></svg>';
+  writeFixtureFile(diagLogoPath, updatedDiagLogo);
+  const refreshedSvg = await (await fetch(`${base}/logo-diag.svg`)).text();
+  assert.ok(refreshedSvg.includes('<rect x="4" y="4" width="56" height="56" fill="#654321"'));
+  assert.match(refreshedSvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 64 64"/);
+});
+
+test('dangerous live third-party icons are rejected and fall back to bundled SVGs', async (t) => {
+  const dangerousCases = [
+    {
+      name: 'script tag',
+      diagSvg: '<svg viewBox="0 0 64 64"><script>alert(1)</script></svg>',
+      tokenSvg: '<svg class="brand-logo" viewBox="0 0 64 64"><script>alert(1)</script></svg>',
+    },
+    {
+      name: 'inline event handler',
+      diagSvg: '<svg viewBox="0 0 64 64" onload="alert(1)"><rect width="8" height="8"/></svg>',
+      tokenSvg:
+        '<svg class="brand-logo" viewBox="0 0 64 64" onload="alert(1)"><path d="M0 0h1v1H0z"/></svg>',
+    },
+    {
+      name: 'remote https url',
+      diagSvg:
+        '<svg viewBox="0 0 64 64"><image href="https://evil.example/icon.png"/></svg>',
+      tokenSvg:
+        '<svg class="brand-logo" viewBox="0 0 64 64"><use href="https://evil.example/icon.svg#x"/></svg>',
+    },
+    {
+      name: 'oversized payload',
+      diagSvg: `<svg viewBox="0 0 64 64"><!--${'x'.repeat(70 * 1024)}--></svg>`,
+      tokenSvg: `<svg class="brand-logo" viewBox="0 0 64 64"><!--${'x'.repeat(70 * 1024)}--></svg>`,
+    },
+  ];
+
+  for (const dangerous of dangerousCases) {
+    const pluginsDir = makeTempPluginsDir(t);
+    writeFixtureFile(
+      path.join(pluginsDir, 'chuanban-diag', 'sidecars', 'diag_server', 'ui', 'logo.svg'),
+      dangerous.diagSvg,
+    );
+    writeFixtureFile(
+      path.join(
+        pluginsDir,
+        'chuanban-token-analytics',
+        'sidecars',
+        'token_analytics',
+        'index.html',
+      ),
+      `<!doctype html><html><body>${dangerous.tokenSvg}</body></html>`,
+    );
+    const { base } = await startServer(t, { withKey: false, pluginsDir });
+
+    const diagResponse = await fetch(`${base}/logo-diag.svg`);
+    assert.equal(diagResponse.status, 200, dangerous.name);
+    assert.match(diagResponse.headers.get('content-type'), /image\/svg\+xml/);
+    assert.equal(await diagResponse.text(), BUNDLED_LOGO_DIAG_SVG, dangerous.name);
+
+    const tokenResponse = await fetch(`${base}/logo-token.svg`);
+    assert.equal(tokenResponse.status, 200, dangerous.name);
+    assert.match(tokenResponse.headers.get('content-type'), /image\/svg\+xml/);
+    assert.equal(await tokenResponse.text(), BUNDLED_LOGO_TOKEN_SVG, dangerous.name);
+  }
+});
+
+test('whitelist sanitizer rejects style tags, multiple svg roots, and non-local href references', async (t) => {
+  const cases = [
+    {
+      name: 'style tag',
+      diagSvg:
+        '<svg viewBox="0 0 64 64"><style>.x{fill:red}</style><rect x="4" y="4" width="56" height="56" fill="#111111"/></svg>',
+      tokenSvg:
+        '<svg class="brand-logo" viewBox="0 0 64 64"><style>.x{fill:red}</style><path d="M8 8h48v48H8z" fill="#111111"/></svg>',
+    },
+    {
+      name: 'multiple svg roots',
+      diagSvg:
+        '<svg viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" fill="#111111"/></svg><svg viewBox="0 0 8 8"><circle cx="4" cy="4" r="4"/></svg>',
+      tokenSvg:
+        '<svg class="brand-logo" viewBox="0 0 64 64"><svg viewBox="0 0 8 8"><circle cx="4" cy="4" r="4"/></svg><path d="M8 8h48v48H8z" fill="#111111"/></svg>',
+    },
+    {
+      name: 'relative use href',
+      diagSvg: '<svg viewBox="0 0 64 64"><use href="other.svg#icon"/></svg>',
+      tokenSvg: '<svg class="brand-logo" viewBox="0 0 64 64"><use href="other.svg#icon"/></svg>',
+    },
+    {
+      name: 'relative xlink use href',
+      diagSvg: '<svg viewBox="0 0 64 64"><use xlink:href="other.svg#icon"/></svg>',
+      tokenSvg: '<svg class="brand-logo" viewBox="0 0 64 64"><use xlink:href="other.svg#icon"/></svg>',
+    },
+    {
+      name: 'local use reference outside whitelist',
+      diagSvg: '<svg viewBox="0 0 64 64"><use href="#local-icon"/></svg>',
+      tokenSvg: '<svg class="brand-logo" viewBox="0 0 64 64"><use href="#local-icon"/></svg>',
+    },
+  ];
+
+  for (const item of cases) {
+    const pluginsDir = makeTempPluginsDir(t);
+    writeFixtureFile(
+      path.join(pluginsDir, 'chuanban-diag', 'sidecars', 'diag_server', 'ui', 'logo.svg'),
+      item.diagSvg,
+    );
+    writeFixtureFile(
+      path.join(
+        pluginsDir,
+        'chuanban-token-analytics',
+        'sidecars',
+        'token_analytics',
+        'index.html',
+      ),
+      `<!doctype html><html><body>${item.tokenSvg}</body></html>`,
+    );
+    const { base } = await startServer(t, { withKey: false, pluginsDir });
+
+    const diagResponse = await fetch(`${base}/logo-diag.svg`);
+    assert.equal(diagResponse.status, 200, item.name);
+    assert.match(diagResponse.headers.get('content-type'), /image\/svg\+xml/);
+    assert.equal(await diagResponse.text(), BUNDLED_LOGO_DIAG_SVG, item.name);
+
+    const tokenResponse = await fetch(`${base}/logo-token.svg`);
+    assert.equal(tokenResponse.status, 200, item.name);
+    assert.match(tokenResponse.headers.get('content-type'), /image\/svg\+xml/);
+    assert.equal(await tokenResponse.text(), BUNDLED_LOGO_TOKEN_SVG, item.name);
+  }
+});
+
+test('inline brand-logo extraction requires the exact brand-logo class token', async (t) => {
+  const pluginsDir = makeTempPluginsDir(t);
+  const tokenIndexPath = path.join(
+    pluginsDir,
+    'chuanban-token-analytics',
+    'sidecars',
+    'token_analytics',
+    'index.html',
+  );
+  const altOnlyHtml =
+    '<!doctype html><html><body><svg class="brand-logo-alt" viewBox="0 0 64 64"><path d="M8 8h48v48H8z" fill="#ff00aa"/></svg></body></html>';
+  writeFixtureFile(tokenIndexPath, altOnlyHtml);
+
+  const { base } = await startServer(t, { withKey: false, pluginsDir });
+
+  const altResponse = await fetch(`${base}/logo-token.svg`);
+  assert.equal(altResponse.status, 200);
+  assert.equal(await altResponse.text(), BUNDLED_LOGO_TOKEN_SVG);
+
+  // A real brand-logo token alongside a lookalike class must win.
+  const mixedHtml =
+    '<!doctype html><html><body><svg class="brand-logo-alt" viewBox="0 0 64 64"><path d="M8 8h48v48H8z" fill="#ff00aa"/></svg><span><svg class="icon brand-logo" viewBox="0 0 64 64"><path d="M8 8h48v48H8z" fill="#00ffaa"/></svg></span></body></html>';
+  writeFixtureFile(tokenIndexPath, mixedHtml);
+  const exactResponse = await fetch(`${base}/logo-token.svg`);
+  assert.equal(exactResponse.status, 200);
+  const exactSvg = await exactResponse.text();
+  assert.ok(exactSvg.includes('fill="#00ffaa"'));
+  assert.equal(exactSvg.includes('#ff00aa'), false);
+  assert.match(exactSvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 64 64" aria-hidden="true" class="icon brand-logo">/);
+});
+
+test('icon cache keeps deterministic fallback fresh and never caches transient read failures', async (t) => {
+  const pluginsDir = makeTempPluginsDir(t);
+  const tokenIndexPath = path.join(
+    pluginsDir,
+    'chuanban-token-analytics',
+    'sidecars',
+    'token_analytics',
+    'index.html',
+  );
+  const diagLogoPath = path.join(
+    pluginsDir,
+    'chuanban-diag',
+    'sidecars',
+    'diag_server',
+    'ui',
+    'logo.svg',
+  );
+  writeFixtureFile(
+    tokenIndexPath,
+    '<!doctype html><html><body><svg class="brand-logo" viewBox="0 0 64 64"><path d="M8 8h48v48H8z" fill="#00ffaa"/></svg></body></html>',
+  );
+  const diagV1 =
+    '<svg viewBox="0 0 64 64"><circle cx="20" cy="20" r="10" fill="#112233"/></svg>';
+  writeFixtureFile(diagLogoPath, diagV1);
+
+  const { base } = await startServer(t, { withKey: false, pluginsDir });
+
+  const v1Response = await fetch(`${base}/logo-diag.svg`);
+  assert.equal(v1Response.status, 200);
+  const v1Svg = await v1Response.text();
+  assert.ok(v1Svg.includes('fill="#112233"'));
+  assert.notEqual(v1Svg, BUNDLED_LOGO_DIAG_SVG);
+
+  // Replace the upstream file and simulate a transient read failure on the next request.
+  const diagV2 =
+    '<svg viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" fill="#445566"/></svg>';
+  writeFixtureFile(diagLogoPath, diagV2);
+  const originalReadFileSync = fs.readFileSync;
+  const resolvedDiagLogoPath = path.resolve(diagLogoPath);
+  let transientFailureArmed = true;
+  fs.readFileSync = function patchedReadFileSync(target, ...args) {
+    if (
+      transientFailureArmed &&
+      typeof target === 'string' &&
+      path.resolve(target) === resolvedDiagLogoPath
+    ) {
+      transientFailureArmed = false;
+      const error = new Error('simulated transient plugin update read failure');
+      error.code = 'EBUSY';
+      throw error;
+    }
+    return originalReadFileSync.call(this, target, ...args);
+  };
+  t.after(() => {
+    fs.readFileSync = originalReadFileSync;
+  });
+  try {
+    const duringFailure = await fetch(`${base}/logo-diag.svg`);
+    assert.equal(duringFailure.status, 200);
+    assert.equal(await duringFailure.text(), BUNDLED_LOGO_DIAG_SVG);
+  } finally {
+    fs.readFileSync = originalReadFileSync;
+  }
+
+  // The failed read must not be cached as permanent svg: null; the next request retries cleanly.
+  const retriedResponse = await fetch(`${base}/logo-diag.svg`);
+  assert.equal(retriedResponse.status, 200);
+  const retriedSvg = await retriedResponse.text();
+  assert.ok(retriedSvg.includes('fill="#445566"'));
+  assert.notEqual(retriedSvg, BUNDLED_LOGO_DIAG_SVG);
+
+  // Deterministic sanitizer/class rejection is cached while unchanged, then refreshes on edit.
+  const altHtml =
+    '<!doctype html><html><body><svg class="brand-logo-alt" viewBox="0 0 64 64"><path d="M8 8h48v48H8z" fill="#ff00aa"/></svg></body></html>';
+  writeFixtureFile(tokenIndexPath, altHtml);
+  assert.equal(await (await fetch(`${base}/logo-token.svg`)).text(), BUNDLED_LOGO_TOKEN_SVG);
+  assert.equal(await (await fetch(`${base}/logo-token.svg`)).text(), BUNDLED_LOGO_TOKEN_SVG);
+  writeFixtureFile(
+    tokenIndexPath,
+    '<!doctype html><html><body><svg class="brand-logo" viewBox="0 0 64 64"><path d="M8 8h48v48H8z" fill="#00ffaa"/></svg></body></html>',
+  );
+  const refreshedTokenSvg = await (await fetch(`${base}/logo-token.svg`)).text();
+  assert.ok(refreshedTokenSvg.includes('fill="#00ffaa"'));
+  assert.notEqual(refreshedTokenSvg, BUNDLED_LOGO_TOKEN_SVG);
+});
+
+test('missing third-party plugins fall back cleanly to bundled icons', async (t) => {
+  const pluginsDir = makeTempPluginsDir(t);
+  const { base } = await startServer(t, { withKey: false, pluginsDir });
+
+  const diagResponse = await fetch(`${base}/logo-diag.svg`);
+  assert.equal(diagResponse.status, 200);
+  assert.match(diagResponse.headers.get('content-type'), /image\/svg\+xml/);
+  assert.equal(await diagResponse.text(), BUNDLED_LOGO_DIAG_SVG);
+
+  const tokenResponse = await fetch(`${base}/logo-token.svg`);
+  assert.equal(tokenResponse.status, 200);
+  assert.match(tokenResponse.headers.get('content-type'), /image\/svg\+xml/);
+  assert.equal(await tokenResponse.text(), BUNDLED_LOGO_TOKEN_SVG);
 });
