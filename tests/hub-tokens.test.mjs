@@ -521,6 +521,419 @@ test('GET /api/hub/tokens invalidates range cache across GMT+8 midnight rollover
   assert.equal(afterMidnight.summary.heatmap.days[181].date, '2026-12-16');
 });
 
+function createTokensFilterUiEnv(tokensPayload) {
+  const html = fs.readFileSync(path.resolve('sidecar/ui/index.html'), 'utf8');
+  const js = fs.readFileSync(path.resolve('sidecar/ui/hub.js'), 'utf8');
+  const elementsById = new Map();
+  const docListeners = new Map();
+  const windowListeners = new Map();
+  const localStorageMap = new Map();
+
+  function makeEl(id = '', dataset = {}) {
+    const attrs = new Map();
+    const listeners = new Map();
+    const classSet = new Set();
+    const el = {
+      id,
+      hidden: false,
+      disabled: false,
+      textContent: '',
+      _innerHTML: '',
+      value: '',
+      checked: false,
+      title: '',
+      dataset: { ...dataset },
+      style: {},
+      className: '',
+      classList: {
+        add: (...c) => c.forEach((x) => classSet.add(x)),
+        remove: (...c) => c.forEach((x) => classSet.delete(x)),
+        toggle: (c, force) =>
+          force === undefined
+            ? classSet.has(c)
+              ? classSet.delete(c)
+              : classSet.add(c)
+            : force
+              ? classSet.add(c)
+              : classSet.delete(c),
+        contains: (c) => classSet.has(c),
+      },
+      children: [],
+      set innerHTML(v) {
+        this._innerHTML = String(v || '');
+      },
+      get innerHTML() {
+        return this._innerHTML;
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+      },
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      hasAttribute(k) {
+        return attrs.has(k);
+      },
+      addEventListener(t, fn) {
+        if (!listeners.has(t)) listeners.set(t, []);
+        listeners.get(t).push(fn);
+      },
+      dispatch(t, ev = {}) {
+        const event = { preventDefault() {}, stopPropagation() {}, target: el, ...ev };
+        for (const fn of [...(listeners.get(t) || [])]) fn(event);
+      },
+      querySelectorAll() {
+        return [];
+      },
+      querySelector() {
+        return null;
+      },
+      closest(sel) {
+        for (const part of String(sel || '').split(',')) {
+          const m = part.trim().match(/^\[data-([a-z-]+)\]$/);
+          if (!m) continue;
+          const key = m[1].replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+          if (Object.prototype.hasOwnProperty.call(el.dataset, key)) return el;
+        }
+        return null;
+      },
+      reset() {},
+      scrollIntoView() {},
+      focus() {},
+    };
+    return el;
+  }
+
+  for (const m of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) {
+    const el = makeEl(m[1]);
+    if (/\shidden(?=[\s>])/.test(m[0])) el.hidden = true;
+    elementsById.set(m[1], el);
+  }
+
+  const panelDiag = makeEl('p-diag', { panel: 'quota:diag-native' });
+  const panelTokens = makeEl('p-tokens', { panel: 'tokens:native' });
+  const panelReset = makeEl('p-reset', { panel: 'reset:main' });
+  const panels = [panelDiag, panelTokens, panelReset];
+
+  const currencyButtons = [
+    makeEl('', { diagCur: 'USD' }),
+    makeEl('', { diagCur: 'CNY' }),
+    makeEl('', { pricingCur: 'USD' }),
+    makeEl('', { pricingCur: 'CNY' }),
+  ];
+  const pricingTabButtons = [
+    makeEl('', { pricingTab: 'favorites' }),
+    makeEl('', { pricingTab: 'subscriptions' }),
+    makeEl('', { pricingTab: 'all' }),
+  ];
+  const tabButtons = [
+    makeEl('', { tab: 'quota' }),
+    makeEl('', { tab: 'tokens' }),
+    makeEl('', { tab: 'reset' }),
+  ];
+  const primaryTabsEl = elementsById.get('qh-primary-tabs');
+  primaryTabsEl.querySelectorAll = (sel) => (sel === '[data-tab]' ? tabButtons : []);
+  const subTabButtons = {
+    quota: ['all', 'agy-diag', 'gpt', 'opc'].map((subtab) => makeEl('', { subtab })),
+    tokens: ['all', 'agy-token', 'gpt', 'opc'].map((subtab) => makeEl('', { subtab })),
+    reset: ['codex', 'antigravity'].map((subtab) => makeEl('', { subtab })),
+  };
+  for (const [groupKey, btns] of Object.entries(subTabButtons)) {
+    elementsById.get(`qh-subtabs-${groupKey}`).querySelectorAll = (sel) =>
+      sel === '[data-subtab]' ? btns : [];
+  }
+  const brandLogoEls = [];
+  for (const m of html.matchAll(/<span\b[^>]*\bdata-brand-logo="([^"]+)"[^>]*>/g)) {
+    const el = makeEl('', { brandLogo: m[1] });
+    brandLogoEls.push(el);
+    elementsById.set(`brand-logo-${brandLogoEls.length}`, el);
+  }
+
+  const documentObj = {
+    documentElement: makeEl('html'),
+    body: makeEl('body'),
+    activeElement: null,
+    visibilityState: 'visible',
+    getElementById: (id) => elementsById.get(id) || null,
+    querySelector: (sel) => {
+      if (sel === '[data-panel="quota:diag-native"]') return panelDiag;
+      if (sel === '[data-panel="tokens:native"]') return panelTokens;
+      if (sel === '[data-panel="reset:main"]') return panelReset;
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (sel === '.qh-panel') return panels;
+      if (sel === '[data-diag-cur]') return currencyButtons.filter((b) => b.dataset.diagCur !== undefined);
+      if (sel === '[data-pricing-cur]') return currencyButtons.filter((b) => b.dataset.pricingCur !== undefined);
+      if (sel === '[data-pricing-tab]') return pricingTabButtons;
+      if (sel === '[data-brand-logo]') return brandLogoEls;
+      return [];
+    },
+    createElement: (tag) => makeEl(tag),
+    addEventListener: (t, fn) => {
+      if (!docListeners.has(t)) docListeners.set(t, []);
+      docListeners.get(t).push(fn);
+    },
+  };
+  const windowObj = {
+    location: { search: '', pathname: '/global' },
+    innerWidth: 1024,
+    innerHeight: 768,
+    addEventListener: (t, fn) => {
+      if (!windowListeners.has(t)) windowListeners.set(t, []);
+      windowListeners.get(t).push(fn);
+    },
+    localStorage: {
+      getItem: (k) => (localStorageMap.has(k) ? localStorageMap.get(k) : null),
+      setItem: (k, v) => localStorageMap.set(k, String(v)),
+    },
+    matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+    scrollTo: () => {},
+  };
+
+  const jsonResponse = (obj) => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify(obj),
+  });
+  const pricingPayload = {
+    ok: true,
+    syncedAt: '2026-12-17T02:00:00.000Z',
+    fx: { rate: 6.71, mode: 'live', stale: false },
+    deepseekStatus: {
+      offPeak: true,
+      period: 'off_peak',
+      reason: 'off_peak_hour',
+      holidayName: null,
+      nextTransitionAt: '2026-12-17T01:00:00.000Z',
+    },
+    allModels: [],
+    activeModels: [],
+    subscriptions: {
+      AGY: { id: 'AGY', name: 'Antigravity', subtitle: 'Google AI Pro', models: [] },
+      GPT: { id: 'GPT', name: 'Codex', subtitle: 'ChatGPT Plus', models: [] },
+      OPC: { id: 'OPC', name: 'OpenCode', subtitle: 'OpenCode Go / Zen', models: [] },
+    },
+    providers: [],
+  };
+  const diagPayload = {
+    ok: true,
+    scope: 'all',
+    rangePreset: '1h',
+    quotaCards: [],
+    summary: {
+      totalCalls: 0,
+      totalCostUsd: 0,
+      compactionCalls: 0,
+      cacheDropCalls: 0,
+      avgCacheRate: null,
+      inTok: 0,
+      cacheRead: 0,
+      outTok: 0,
+    },
+    facets: { projects: [], models: [] },
+    pagination: { page: 1, pageSize: 20, totalItems: 0, totalPages: 1 },
+    items: [],
+    fx: { rate: 6.71, mode: 'live', stale: false },
+  };
+  const fetchCalls = [];
+  const context = {
+    window: windowObj,
+    document: documentObj,
+    console,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Set,
+    Map,
+    JSON,
+    Date,
+    URLSearchParams,
+    AbortController,
+    ResizeObserver: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    fetch: async (url) => {
+      const s = String(url);
+      fetchCalls.push(s);
+      if (s.includes('/api/hub/pricing')) return jsonResponse(pricingPayload);
+      if (s.includes('/api/hub/tokens')) return jsonResponse(tokensPayload);
+      if (s.includes('/api/hub/diag')) return jsonResponse(diagPayload);
+      if (s.includes('/api/reset-monitor')) return jsonResponse({ ok: true, banner: null, sync: {} });
+      return jsonResponse({ ok: true, cards: [], events: [], dismissedEvents: [] });
+    },
+  };
+  vm.runInNewContext(js, context);
+  return { context, documentObj, elementsById, fetchCalls, primaryTabsEl, tabButtons, panelTokens, tabPanel: elementsById.get('qh-ta-tab-panel') };
+}
+
+function modelRowSelections(html) {
+  return html
+    .split('<div class="ta-bar-item clickable')
+    .slice(1)
+    .map((chunk) => ({
+      selected: chunk.startsWith(' selected'),
+      platform: (chunk.match(/data-model-platform="([^"]*)"/) || [])[1] || '',
+      tier: (chunk.match(/data-model-tier="([^"]*)"/) || [])[1] || '',
+    }));
+}
+
+test('Token 统计 model row linkage tracks model + platform + tier so same-name Go/Zen rows never cross-highlight', async () => {
+  const baseRow = {
+    total: 100,
+    billable: 100,
+    calls: 1,
+    input: 10,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 5,
+    reasoning: 0,
+    costUsd: 0.01,
+    rateSummary: null,
+  };
+  const tokensPayload = {
+    ok: true,
+    generatedAt: '2026-12-17T02:00:00.000Z',
+    view: {
+      kpi: {
+        weighted: 300,
+        total: 300,
+        billable: 300,
+        calls: 3,
+        inputTokens: 30,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 15,
+        thinkingTokens: 0,
+        cacheHitRate: 0,
+        activeDays: 1,
+        windowDays: 1,
+        peakByMetric: null,
+        peakDay: null,
+        costUsd: 0.03,
+      },
+      daily: [],
+      pools: [],
+      models: [
+        {
+          ...baseRow,
+          model: 'DeepSeek V4.1 Flash',
+          platform: 'opc',
+          tier: 'opc-go',
+          label: 'OpenCode · Go',
+          pool: 'OPC · Go',
+          weighted: 200,
+        },
+        {
+          ...baseRow,
+          model: 'DeepSeek V4.1 Flash',
+          platform: 'opc',
+          tier: 'opc-zen',
+          label: 'OpenCode · Zen',
+          pool: 'OPC · Zen',
+          weighted: 100,
+        },
+      ],
+      scenarios: [],
+      projects: [],
+      topConversations: [],
+    },
+  };
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms));
+  const env = createTokensFilterUiEnv(tokensPayload);
+  await wait();
+
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await wait();
+
+  assert.equal(modelRowSelections(env.tabPanel.innerHTML).length, 2, '三端总览 must render both same-name rows');
+  assert.equal(env.tabPanel.innerHTML.includes('data-model-tier="opc-go"'), true);
+  assert.equal(env.tabPanel.innerHTML.includes('data-model-tier="opc-zen"'), true);
+
+  const tokensRequests = () => env.fetchCalls.filter((u) => u.includes('/api/hub/tokens'));
+  const lastTokensParams = () => new URL(tokensRequests().at(-1), 'http://127.0.0.1').searchParams;
+  const clickModelRow = (tier) => {
+    const row = env.documentObj.createElement('div');
+    row.dataset.filterModel = 'DeepSeek V4.1 Flash';
+    row.dataset.modelPlatform = 'opc';
+    row.dataset.modelTier = tier;
+    env.panelTokens.dispatch('click', { target: row });
+  };
+  const selectedKeys = () =>
+    modelRowSelections(env.tabPanel.innerHTML)
+      .filter((r) => r.selected)
+      .map((r) => `${r.platform}:${r.tier}`);
+  const activeBar = () => env.elementsById.get('qh-ta-active-filters');
+
+  // Click the OpenCode Go row: only Go highlights; request carries model + platform + tier.
+  clickModelRow('opc-go');
+  await wait();
+  let req = tokensRequests().at(-1);
+  assert.ok(req.includes('model=DeepSeek+V4.1+Flash'), `expected encoded model param in ${req}`);
+  assert.ok(req.includes('modelPlatform=opc'), `expected modelPlatform param in ${req}`);
+  assert.ok(req.includes('modelTier=opc-go'), `expected modelTier param in ${req}`);
+  assert.equal(lastTokensParams().get('model'), 'DeepSeek V4.1 Flash');
+  assert.equal(lastTokensParams().get('modelPlatform'), 'opc');
+  assert.equal(lastTokensParams().get('modelTier'), 'opc-go');
+  assert.deepEqual(selectedKeys(), ['opc:opc-go'], 'only the opc-go row may be highlighted');
+  assert.equal(activeBar().hidden, false);
+  assert.ok(activeBar().innerHTML.includes('模型：DeepSeek V4.1 Flash'));
+
+  // Click the same-name OpenCode Zen row: selection switches to Zen instead of clearing.
+  clickModelRow('opc-zen');
+  await wait();
+  req = tokensRequests().at(-1);
+  assert.ok(req.includes('model=DeepSeek+V4.1+Flash'), `expected encoded model param in ${req}`);
+  assert.ok(req.includes('modelPlatform=opc'), `expected modelPlatform param in ${req}`);
+  assert.ok(req.includes('modelTier=opc-zen'), `expected modelTier param in ${req}`);
+  assert.equal(req.includes('modelTier=opc-go'), false, 'stale Go tier must not leak into Zen request');
+  assert.deepEqual(selectedKeys(), ['opc:opc-zen'], 'clicking Zen row switches selection to Zen');
+  assert.equal(activeBar().hidden, false, 'Zen selection must remain active (not toggle off)');
+
+  // Clearing the model chip resets model, modelPlatform, and modelTier together.
+  const clearChip = env.documentObj.createElement('button');
+  clearChip.dataset.taClear = 'model';
+  env.panelTokens.dispatch('click', { target: clearChip });
+  await wait();
+  const clearedParams = lastTokensParams();
+  assert.equal(clearedParams.get('model'), null);
+  assert.equal(clearedParams.get('modelPlatform'), null);
+  assert.equal(clearedParams.get('modelTier'), null);
+  assert.deepEqual(selectedKeys(), [], 'clearing model chip removes row highlight');
+  assert.equal(activeBar().hidden, true);
+  assert.equal(activeBar().innerHTML, '');
+
+  // Re-entering the Token tab resets modelPlatform/modelTier along with model.
+  clickModelRow('opc-go');
+  await wait();
+  assert.deepEqual(selectedKeys(), ['opc:opc-go']);
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'quota') });
+  await wait();
+  env.primaryTabsEl.dispatch('click', { target: env.tabButtons.find((b) => b.dataset.tab === 'tokens') });
+  await wait();
+  const resetParams = lastTokensParams();
+  assert.equal(resetParams.get('model'), null);
+  assert.equal(resetParams.get('modelPlatform'), null);
+  assert.equal(resetParams.get('modelTier'), null);
+  assert.deepEqual(selectedKeys(), [], 'tab re-entry reset must clear model selection');
+});
+
 test('Token 统计 model rows omit platform icons on single-platform scopes but keep them in 三端总览', () => {
   const js = fs.readFileSync(path.resolve('sidecar/ui/hub.js'), 'utf8');
   const start = js.indexOf("    if (taState.tab === 'models') {");

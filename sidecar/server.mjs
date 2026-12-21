@@ -1297,6 +1297,8 @@ function createQuotaRuntime(options = {}) {
     dates,
     pool = '',
     model = '',
+    modelPlatform = '',
+    modelTier = '',
     project = '',
     tier = '',
     force = false,
@@ -1313,6 +1315,8 @@ function createQuotaRuntime(options = {}) {
       datesList.join(','),
       String(pool || ''),
       String(model || ''),
+      String(modelPlatform || ''),
+      String(modelTier || ''),
       String(project || ''),
       String(tier || ''),
       toGmt8DateKey(now),
@@ -1341,6 +1345,8 @@ function createQuotaRuntime(options = {}) {
       dates: datesList,
       pool: String(pool || ''),
       model: String(model || ''),
+      modelPlatform: String(modelPlatform || ''),
+      modelTier: String(modelTier || ''),
       project: String(project || ''),
       tier: String(tier || ''),
       force,
@@ -1539,11 +1545,24 @@ export function createQuotaServer(options = {}) {
       const dates = url.searchParams.getAll('dates').join(',') || url.searchParams.get('dates') || '';
       const pool = url.searchParams.get('pool') || '';
       const model = url.searchParams.get('model') || '';
+      const modelPlatform = url.searchParams.get('modelPlatform') || '';
+      const modelTier = url.searchParams.get('modelTier') || '';
       const project = url.searchParams.get('project') || '';
       const tier = url.searchParams.get('tier') || '';
       sendOkJson(
         200,
-        await runtime.getHubTokens({ scope, range, dates, pool, model, project, tier, force }),
+        await runtime.getHubTokens({
+          scope,
+          range,
+          dates,
+          pool,
+          model,
+          modelPlatform,
+          modelTier,
+          project,
+          tier,
+          force,
+        }),
       );
       return;
     }
@@ -1909,6 +1928,8 @@ export async function startQuotaSidecar(options = {}) {
           dates: data?.dates || '',
           pool: typeof data?.pool === 'string' ? data.pool : '',
           model: typeof data?.model === 'string' ? data.model : '',
+          modelPlatform: typeof data?.modelPlatform === 'string' ? data.modelPlatform : '',
+          modelTier: typeof data?.modelTier === 'string' ? data.modelTier : '',
           project: typeof data?.project === 'string' ? data.project : '',
           tier: typeof data?.tier === 'string' ? data.tier : '',
           force: data?.force === true || data?.force === '1' || data?.force === 'true',

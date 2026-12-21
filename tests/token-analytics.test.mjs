@@ -3289,3 +3289,404 @@ test('scope=all merges reasoning effort variants per platform/tier and filters a
   assert.equal(findRow(opcSingle, 'opc', 'opc-go', 'DeepSeek V4.1 Flash (High)')?.totalTokens, 1120);
   assert.equal(findRow(opcSingle, 'opc', 'opc-zen', 'DeepSeek V4.1 Flash (Free · High)')?.totalTokens, 660);
 });
+
+test('AGY merge dedupes unfiltered pools when queried effort variants return empty models', async (t) => {
+  const root = makeTempDir(t);
+  const calls = [];
+  const catalogPayload = {
+    kpi: { totalTokens: 0, calls: 0 },
+    models: [
+      { model: 'Gemini 4 Neon (High)', pool: 'Claude', totalTokens: 0, calls: 0 },
+      { model: 'Gemini 4 Neon (Low)', pool: 'Claude', totalTokens: 0, calls: 0 },
+    ],
+  };
+  const sharedPools = [
+    { pool: 'Claude', weighted: 500, totalTokens: 200, billable: 100, calls: 3, costUsd: 0.1 },
+  ];
+  const embedManager = {
+    getStatus: () => ({ token: { installed: true } }),
+    proxyApi: async (_target, apiPath) => {
+      const u = new URL(apiPath, 'http://test');
+      const range = u.searchParams.get('range');
+      const model = u.searchParams.get('model') || '';
+      calls.push({ range, model });
+      if (!model) return { status: 200, body: JSON.stringify(catalogPayload) };
+      return {
+        status: 200,
+        body: JSON.stringify({
+          kpi: { totalTokens: 100, billableTokens: 50, calls: 1, costUsd: 0.05 },
+          heatmap: [{ date: TODAY_KEY, total: 100, billable: 50, calls: 1, costUsd: 0.05 }],
+          pools: sharedPools,
+          models: [],
+        }),
+      };
+    },
+  };
+
+  const result = await collectHubTokenAnalytics({
+    codexDir: path.join(root, 'empty-codex'),
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: path.join(root, 'missing.db'),
+    embedManager,
+    scope: 'all',
+    range: '30d',
+    model: 'Gemini 4 Neon',
+    nowMs: NOW,
+    execImpl: () => '{"models":[]}',
+  });
+
+  assert.equal(calls.filter((c) => c.model).length, 2, 'both effort aliases must be queried');
+  const claudeRows = result.view.pools.filter((p) => p.pool === 'AGY · Claude');
+  assert.equal(claudeRows.length, 1);
+  assert.equal(claudeRows[0].calls, 3, 'unfiltered Claude pool must be counted once, not doubled');
+  assert.equal(claudeRows[0].totalTokens, 200);
+});
+
+test('platform/tier scoped model filter isolates OpenCode Go vs Zen with identical model names and skips AGY', async (t) => {
+  const root = makeTempDir(t);
+  const dbPath = path.join(root, 'opencode.db');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, title TEXT);
+      CREATE TABLE session_message (
+        id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT
+      );
+    `);
+    db.prepare('INSERT INTO session_v2 VALUES (?, ?, ?)').run(
+      'scoped-opc',
+      'C:\\repo\\scoped',
+      'Scoped OPC',
+    );
+    const ins = db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)');
+    const addMsg = (id, minutes, data) =>
+      ins.run(
+        id,
+        'scoped-opc',
+        'assistant',
+        Date.parse('2026-12-15T02:00:00.000Z') + minutes * 60_000,
+        JSON.stringify(data),
+      );
+    addMsg('go-high', 0, {
+      model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash', variant: 'high' },
+      tokens: { input: 1000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+    });
+    addMsg('go-low', 1, {
+      model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash', variant: 'low' },
+      tokens: { input: 400, output: 40, reasoning: 0, cache: { read: 0, write: 0 } },
+    });
+    addMsg('zen-high', 2, {
+      model: { providerID: 'opencode', id: 'deepseek-v4.1-flash', variant: 'high' },
+      tokens: { input: 600, output: 60, reasoning: 0, cache: { read: 0, write: 0 } },
+    });
+    addMsg('zen-low', 3, {
+      model: { providerID: 'opencode', id: 'deepseek-v4.1-flash', variant: 'low' },
+      tokens: { input: 200, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+    });
+  } finally {
+    db.close();
+  }
+
+  let agyCalls = 0;
+  const embedManager = {
+    getStatus: () => ({ token: { installed: true } }),
+    proxyApi: async () => {
+      agyCalls += 1;
+      return {
+        status: 200,
+        body: JSON.stringify({ kpi: { totalTokens: 9999, calls: 9 }, heatmap: [], models: [] }),
+      };
+    },
+  };
+  const baseOpts = {
+    codexDir: path.join(root, 'empty-codex'),
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: dbPath,
+    embedManager,
+    scope: 'all',
+    range: '30d',
+    nowMs: NOW,
+    execImpl: () => '{"models":[]}',
+  };
+
+  const all = await collectHubTokenAnalytics(baseOpts);
+  const opcRows = all.view.models.filter(
+    (m) => m.platform === 'opc' && m.model === 'DeepSeek V4.1 Flash',
+  );
+  assert.equal(opcRows.length, 2, 'Go and Zen must stay as two separate rows with the same model name');
+  assert.deepEqual(opcRows.map((r) => r.tier).sort(), ['opc-go', 'opc-zen']);
+  assert.equal(opcRows.find((r) => r.tier === 'opc-go')?.totalTokens, 1540);
+  assert.equal(opcRows.find((r) => r.tier === 'opc-zen')?.totalTokens, 880);
+
+  agyCalls = 0;
+  const filtered = await collectHubTokenAnalytics({
+    ...baseOpts,
+    model: 'DeepSeek V4.1 Flash',
+    modelPlatform: 'opc',
+    modelTier: 'opc-go',
+  });
+  assert.equal(agyCalls, 0, 'AGY probe must be skipped for a non-AGY platform model filter');
+  assert.equal(filtered.view.filters.modelPlatform, 'opc');
+  assert.equal(filtered.view.filters.modelTier, 'opc-go');
+  assert.equal(filtered.view.kpi.calls, 2);
+  assert.equal(filtered.view.kpi.totalTokens, 1540);
+  assert.equal(filtered.view.heatmap.days.find((d) => d.date === TODAY_KEY)?.calls, 2);
+  assert.equal(filtered.view.heatmap.days.find((d) => d.date === TODAY_KEY)?.totalTokens, 1540);
+});
+
+test('AGY Orchestrator Hydrogen Extra High merges with High into one row and matches effort-less filter', async (t) => {
+  const root = makeTempDir(t);
+  const variants = {
+    'Orchestrator (Hydrogen · High)': { weighted: 1000, total: 500, calls: 2, costUsd: 0.1 },
+    'Orchestrator (Hydrogen · Extra High)': { weighted: 3000, total: 1500, calls: 4, costUsd: 0.3 },
+  };
+  const requested = [];
+  const buildPayload = (modelFilter) => {
+    const entries = modelFilter
+      ? Object.hasOwn(variants, modelFilter)
+        ? [[modelFilter, variants[modelFilter]]]
+        : []
+      : Object.entries(variants);
+    if (entries.length === 0) return null;
+    const sums = entries.reduce(
+      (acc, [, v]) => ({
+        total: acc.total + v.total,
+        weighted: acc.weighted + v.weighted,
+        calls: acc.calls + v.calls,
+        costUsd: acc.costUsd + v.costUsd,
+      }),
+      { total: 0, weighted: 0, calls: 0, costUsd: 0 },
+    );
+    return {
+      kpi: {
+        totalTokens: sums.total,
+        inputTokens: sums.total,
+        billableTokens: sums.total,
+        weighted: sums.weighted,
+        calls: sums.calls,
+        costUsd: sums.costUsd,
+        conversations: entries.length,
+        activeDays: 1,
+      },
+      heatmap: [{
+        date: TODAY_KEY,
+        weighted: sums.weighted,
+        total: sums.total,
+        billable: sums.total,
+        calls: sums.calls,
+        costUsd: sums.costUsd,
+      }],
+      models: entries.map(([m, v]) => ({
+        model: m,
+        pool: 'Gemini',
+        weighted: v.weighted,
+        totalTokens: v.total,
+        billable: v.total,
+        input: v.total,
+        output: 0,
+        calls: v.calls,
+        costUsd: v.costUsd,
+      })),
+    };
+  };
+  const embedManager = {
+    getStatus: () => ({ token: { installed: true } }),
+    proxyApi: async (_target, apiPath) => {
+      const u = new URL(apiPath, 'http://test');
+      const model = u.searchParams.get('model') || '';
+      if (model) requested.push(model);
+      const payload = buildPayload(model);
+      if (!payload) return { status: 404, body: '{}' };
+      return { status: 200, body: JSON.stringify(payload) };
+    },
+  };
+  const baseOpts = {
+    codexDir: path.join(root, 'empty-codex'),
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: path.join(root, 'missing.db'),
+    embedManager,
+    scope: 'all',
+    range: '30d',
+    nowMs: NOW,
+    execImpl: () => '{"models":[]}',
+  };
+
+  const merged = await collectHubTokenAnalytics(baseOpts);
+  const orchRows = merged.view.models.filter(
+    (m) => m.platform === 'agy' && m.model === 'Orchestrator (Hydrogen)',
+  );
+  assert.equal(orchRows.length, 1);
+  assert.equal(orchRows[0].totalTokens, 2000);
+  assert.equal(orchRows[0].calls, 6);
+  assert.equal(merged.view.models.some((m) => m.model.includes('Extra High')), false);
+
+  requested.length = 0;
+  const filtered = await collectHubTokenAnalytics({
+    ...baseOpts,
+    model: 'Orchestrator (Hydrogen)',
+  });
+  assert.deepEqual(
+    [...new Set(requested)].sort(),
+    ['Orchestrator (Hydrogen · Extra High)', 'Orchestrator (Hydrogen · High)'],
+  );
+  assert.equal(filtered.view.kpi.totalTokens, 2000);
+  assert.equal(filtered.view.kpi.calls, 6);
+  const row = filtered.view.models.find(
+    (m) => m.platform === 'agy' && m.model === 'Orchestrator (Hydrogen)',
+  );
+  assert.equal(row?.totalTokens, 2000);
+});
+
+test('AGY 26-week heatmap alias discovery seeds full range=all catalog for merged effort-less model filters', async (t) => {
+  const root = makeTempDir(t);
+  const oldKey = toGmt8DateKey(NOW - 60 * DAY);
+  const calls = [];
+  const catalogPayload = {
+    kpi: { totalTokens: 0, calls: 0 },
+    models: [
+      { model: 'Gemini 4 Neon (High)', pool: 'Gemini', totalTokens: 0, calls: 0 },
+      { model: 'Gemini 4 Neon (Low)', pool: 'Gemini', totalTokens: 0, calls: 0 },
+    ],
+  };
+  const sharedPools = [
+    { pool: 'Gemini', weighted: 4000, totalTokens: 600, billable: 300, calls: 3, costUsd: 0.06 },
+  ];
+  const embedManager = {
+    getStatus: () => ({ token: { installed: true } }),
+    proxyApi: async (_target, apiPath) => {
+      const u = new URL(apiPath, 'http://test');
+      const range = u.searchParams.get('range');
+      const model = u.searchParams.get('model') || '';
+      calls.push({ range, model });
+      if (!model) return { status: 200, body: JSON.stringify(catalogPayload) };
+      if (model === 'Gemini 4 Neon (High)') {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            kpi: { totalTokens: 400, billableTokens: 200, calls: 2, costUsd: 0.04 },
+            heatmap: [{ date: TODAY_KEY, total: 400, billable: 200, calls: 2, costUsd: 0.04 }],
+            pools: sharedPools,
+            models: [{
+              model: 'Gemini 4 Neon (High)',
+              pool: 'Gemini',
+              weighted: 1000,
+              totalTokens: 400,
+              billable: 200,
+              calls: 2,
+              costUsd: 0.04,
+            }],
+          }),
+        };
+      }
+      if (model === 'Gemini 4 Neon (Low)') {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            kpi: { totalTokens: 200, billableTokens: 100, calls: 1, costUsd: 0.02 },
+            heatmap: [{ date: oldKey, total: 200, billable: 100, calls: 1, costUsd: 0.02 }],
+            pools: sharedPools,
+            models: [{
+              model: 'Gemini 4 Neon (Low)',
+              pool: 'Gemini',
+              weighted: 3000,
+              totalTokens: 200,
+              billable: 100,
+              calls: 1,
+              costUsd: 0.02,
+            }],
+          }),
+        };
+      }
+      return { status: 404, body: '{}' };
+    },
+  };
+
+  const result = await collectHubTokenAnalytics({
+    codexDir: path.join(root, 'empty-codex'),
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: path.join(root, 'missing.db'),
+    embedManager,
+    scope: 'all',
+    range: '30d',
+    model: 'Gemini 4 Neon',
+    nowMs: NOW,
+    execImpl: () => '{"models":[]}',
+  });
+
+  assert.equal(calls.filter((c) => c.range === 'all' && !c.model).length, 1, 'must seed full range=all catalog once');
+  assert.deepEqual(
+    [...new Set(calls.filter((c) => c.model).map((c) => c.model))].sort(),
+    ['Gemini 4 Neon (High)', 'Gemini 4 Neon (Low)'],
+  );
+  const oldDay = result.view.heatmap.days.find((d) => d.date === oldKey);
+  assert.ok(oldDay, `expected heatmap day ${oldKey}`);
+  assert.equal(oldDay.calls, 1);
+  assert.equal(oldDay.totalTokens, 200);
+});
+
+test('AGY merged aliases re-attach parentId subagents and pick highest-token topModel across responses', async (t) => {
+  const root = makeTempDir(t);
+  const requests = [];
+  const projectPath = 'C:\\work\\agy-merge';
+  const catalogPayload = {
+    kpi: { totalTokens: 0, calls: 0 },
+    models: [
+      { model: 'Gemini 4 Neon (High)', pool: 'Gemini', totalTokens: 0, calls: 0 },
+      { model: 'Gemini 4 Neon (Low)', pool: 'Gemini', totalTokens: 0, calls: 0 },
+    ],
+  };
+  const highPayload = {
+    kpi: { totalTokens: 200, billableTokens: 100, calls: 2, costUsd: 0.02, conversations: 2, activeDays: 1 },
+    heatmap: [{ date: TODAY_KEY, total: 200, billable: 100, calls: 2, costUsd: 0.02 }],
+    models: [{ model: 'Gemini 4 Neon (High)', pool: 'Gemini', weighted: 200, totalTokens: 200, billable: 100, calls: 2, costUsd: 0.02 }],
+    projects: [{ path: projectPath, conversations: 2, weighted: 200, totalTokens: 200, billable: 100, calls: 2, costUsd: 0.02 }],
+    topConversations: [
+      { id: 'parent-1', title: 'Parent', project: projectPath, projectKey: projectPath, topModel: 'Gemini 4 Neon (High)', weighted: 100, totalTokens: 100, billable: 50, calls: 1, costUsd: 0.01 },
+      { id: 'top-conv', title: 'TopModel', project: projectPath, projectKey: projectPath, topModel: 'Gemini 4 Neon (High)', weighted: 100, totalTokens: 100, billable: 50, calls: 1, costUsd: 0.01 },
+    ],
+  };
+  const lowPayload = {
+    kpi: { totalTokens: 6000, billableTokens: 3000, calls: 7, costUsd: 0.6, conversations: 2, activeDays: 1 },
+    heatmap: [{ date: TODAY_KEY, total: 6000, billable: 3000, calls: 7, costUsd: 0.6 }],
+    models: [{ model: 'Gemini 4 Neon (Low)', pool: 'Gemini', weighted: 6000, totalTokens: 6000, billable: 3000, calls: 7, costUsd: 0.6 }],
+    projects: [{ path: projectPath, conversations: 2, weighted: 6000, totalTokens: 6000, billable: 3000, calls: 7, costUsd: 0.6 }],
+    topConversations: [
+      { id: 'sub-1', parentId: 'parent-1', title: 'Subagent', project: projectPath, projectKey: projectPath, topModel: 'Gemini 4 Neon (Low)', weighted: 1000, totalTokens: 1000, billable: 500, calls: 2, costUsd: 0.1 },
+      { id: 'top-conv', title: 'TopModel', project: projectPath, projectKey: projectPath, topModel: 'Gemini 4 Neon (Low)', weighted: 5000, totalTokens: 5000, billable: 2500, calls: 5, costUsd: 0.5 },
+    ],
+  };
+  const embedManager = {
+    getStatus: () => ({ token: { installed: true } }),
+    proxyApi: async (_target, apiPath) => {
+      const u = new URL(apiPath, 'http://test');
+      const model = u.searchParams.get('model') || '';
+      requests.push(model);
+      if (!model) return { status: 200, body: JSON.stringify(catalogPayload) };
+      if (model === 'Gemini 4 Neon (High)') return { status: 200, body: JSON.stringify(highPayload) };
+      if (model === 'Gemini 4 Neon (Low)') return { status: 200, body: JSON.stringify(lowPayload) };
+      return { status: 404, body: '{}' };
+    },
+  };
+
+  const result = await collectHubTokenAnalytics({
+    codexDir: path.join(root, 'empty-codex'),
+    dataDir: path.join(root, 'data'),
+    openCodeDbPath: path.join(root, 'missing.db'),
+    embedManager,
+    scope: 'all',
+    range: '30d',
+    model: 'Gemini 4 Neon',
+    nowMs: NOW,
+    execImpl: () => '{"models":[]}',
+  });
+
+  const agyConvs = result.view.topConversations.filter((c) => c.platform === 'agy');
+  assert.equal(agyConvs.length, 2, 'orphaned subagent must attach under its parent instead of staying a root');
+  const parent = agyConvs.find((c) => c.id === 'parent-1');
+  assert.ok(parent, 'parent conversation missing');
+  assert.equal(parent.subagents.length, 1);
+  assert.equal(parent.subagents[0].id, 'sub-1');
+  const topConv = agyConvs.find((c) => c.id === 'top-conv');
+  assert.ok(topConv, 'top-conv missing');
+  assert.match(topConv.topModel, /\(Low\)$/);
+});

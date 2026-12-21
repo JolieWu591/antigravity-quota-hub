@@ -1613,6 +1613,8 @@
     dates: new Set(),
     pool: '',
     model: '',
+    modelPlatform: '',
+    modelTier: '',
     project: '',
     projectName: '',
     searchQuery: '',
@@ -1663,6 +1665,8 @@
     taState.dates = new Set();
     taState.pool = '';
     taState.model = '';
+    taState.modelPlatform = '';
+    taState.modelTier = '';
     taState.project = '';
     taState.projectName = '';
     taState.searchQuery = '';
@@ -1688,6 +1692,8 @@
       [...taState.dates].sort().join(','),
       taState.pool,
       taState.model,
+      taState.modelPlatform,
+      taState.modelTier,
       taState.project,
       scope === 'opc' ? taState.tier : '',
     ].join('|');
@@ -2719,7 +2725,11 @@
             const name = isPool ? formalizePlatformPoolTitle(r.pool) : r.model;
             const val = taMetricVal(r);
             const hit = taCacheRate(r);
-            const isSel = isPool ? taState.pool === r.pool : taState.model === r.model;
+            const isSel = isPool
+              ? taState.pool === r.pool
+              : taState.model === r.model &&
+                (!taState.modelPlatform || taState.modelPlatform === (r.platform || '')) &&
+                (!taState.modelTier || taState.modelTier === (r.tier || ''));
             let rawPoolTag = '';
             let subPoolTag = '';
             let inferredBaseKey = '';
@@ -2973,7 +2983,11 @@
       const params = new URLSearchParams({ scope, range: taState.range });
       if (taState.dates.size > 0) params.set('dates', [...taState.dates].sort().join(','));
       if (taState.pool) params.set('pool', taState.pool);
-      if (taState.model) params.set('model', taState.model);
+      if (taState.model) {
+        params.set('model', taState.model);
+        if (taState.modelPlatform) params.set('modelPlatform', taState.modelPlatform);
+        if (taState.modelTier) params.set('modelTier', taState.modelTier);
+      }
       if (taState.project) params.set('project', taState.project);
       if (scope === 'opc' && taState.tier !== 'all') params.set('tier', taState.tier);
       if (force) params.set('force', '1');
@@ -5750,7 +5764,11 @@
       const kind = clearBtn.dataset.taClear;
       if (kind === 'date' || kind === 'all') taState.dates.clear();
       if (kind === 'pool' || kind === 'all') taState.pool = '';
-      if (kind === 'model' || kind === 'all') taState.model = '';
+      if (kind === 'model' || kind === 'all') {
+        taState.model = '';
+        taState.modelPlatform = '';
+        taState.modelTier = '';
+      }
       if (kind === 'project' || kind === 'all') {
         taState.project = '';
         taState.projectName = '';
@@ -5768,7 +5786,18 @@
     const modelBtn = e.target?.closest?.('[data-filter-model]');
     if (modelBtn) {
       const m = modelBtn.dataset.filterModel || '';
-      taState.model = taState.model === m ? '' : m;
+      const mp = modelBtn.dataset.modelPlatform || '';
+      const mt = modelBtn.dataset.modelTier || '';
+      const isSame = taState.model === m && taState.modelPlatform === mp && taState.modelTier === mt;
+      if (isSame) {
+        taState.model = '';
+        taState.modelPlatform = '';
+        taState.modelTier = '';
+      } else {
+        taState.model = m;
+        taState.modelPlatform = mp;
+        taState.modelTier = mt;
+      }
       void loadTokens();
       return;
     }

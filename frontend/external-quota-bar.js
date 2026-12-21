@@ -1661,40 +1661,64 @@
     ].forEach((name) => setMirroredCssVar(btn, name, ''));
   }
 
-  function applyMirroredButtonGeometry(btn, sourceBtn) {
+  function applyMirroredButtonGeometry(btn, sourceBtn, opts) {
     let iconSize = 0;
+    const isAgySource = Boolean(opts && opts.isAgySource);
     const cs = window.getComputedStyle(sourceBtn);
     const h = normalizeCssLength(cs.height);
     btn.style.height = h;
     btn.style.minHeight = h;
     btn.style.paddingLeft = normalizeCssLength(cs.paddingLeft);
     btn.style.paddingRight = normalizeCssLength(cs.paddingRight);
-    btn.style.paddingTop = normalizeCssLength(cs.paddingTop);
-    btn.style.paddingBottom = normalizeCssLength(cs.paddingBottom);
+    btn.style.paddingTop = isAgySource ? normalizeCssLength(cs.paddingTop) : '';
+    btn.style.paddingBottom = isAgySource ? normalizeCssLength(cs.paddingBottom) : '';
     btn.style.borderRadius = normalizeCssLength(cs.borderRadius);
     btn.style.fontSize = normalizeCssLength(cs.fontSize);
     const fw = cs.fontWeight;
     btn.style.fontWeight = fw === null || fw === undefined || fw === '' ? '' : String(fw);
     const lhRaw = cs.lineHeight === null || cs.lineHeight === undefined ? '' : String(cs.lineHeight).trim();
-    btn.style.lineHeight = lhRaw && lhRaw !== 'normal' && lhRaw !== 'auto' ? lhRaw : '';
+    btn.style.lineHeight = isAgySource && lhRaw && lhRaw !== 'normal' && lhRaw !== 'auto' ? lhRaw : '';
     const ffRaw = cs.fontFamily === null || cs.fontFamily === undefined ? '' : String(cs.fontFamily).trim();
-    btn.style.fontFamily = ffRaw && ffRaw !== 'normal' ? ffRaw : '';
+    btn.style.fontFamily = isAgySource && ffRaw && ffRaw !== 'normal' ? ffRaw : '';
     const lsRaw = cs.letterSpacing === null || cs.letterSpacing === undefined ? '' : String(cs.letterSpacing).trim();
-    btn.style.letterSpacing = lsRaw && lsRaw !== 'normal' ? lsRaw : '';
+    btn.style.letterSpacing = isAgySource && lsRaw && lsRaw !== 'normal' ? lsRaw : '';
     const gapCss = cs.columnGap && cs.columnGap !== 'normal' ? cs.columnGap : cs.gap;
     let gap = normalizeCssLength(gapCss);
     if (!gap) gap = measureCompactGap(sourceBtn);
     btn.style.gap = gap;
     btn.style.color = '';
-    const compactValEl = sourceBtn.querySelector?.('.ag-qb-compact-val');
+    let compactValEl = null;
+    let skipValWeight = false;
+    const allVals =
+      typeof sourceBtn.querySelectorAll === 'function' ? sourceBtn.querySelectorAll('.ag-qb-compact-val') : null;
+    if (allVals && typeof allVals.length === 'number') {
+      const vals = Array.from(allVals);
+      compactValEl =
+        vals.find((el) => {
+          const lvl = el?.getAttribute?.('data-level');
+          return lvl !== 'warn' && lvl !== 'crit';
+        }) || null;
+    }
+    if (!compactValEl) {
+      const fallbackVal = sourceBtn.querySelector?.('.ag-qb-compact-val') || null;
+      if (fallbackVal) {
+        compactValEl = fallbackVal;
+        const lvl = fallbackVal.getAttribute?.('data-level');
+        skipValWeight = lvl === 'warn' || lvl === 'crit';
+      }
+    }
     if (compactValEl && typeof window.getComputedStyle === 'function') {
       try {
         const vcs = window.getComputedStyle(compactValEl);
         const vff = vcs.fontFamily === null || vcs.fontFamily === undefined ? '' : String(vcs.fontFamily).trim();
         setMirroredCssVar(btn, '--ag-ext-val-font-family', vff && vff !== 'normal' ? vff : '');
         setMirroredCssVar(btn, '--ag-ext-val-font-size', normalizeCssLength(vcs.fontSize));
-        const vfw = vcs.fontWeight;
-        setMirroredCssVar(btn, '--ag-ext-val-font-weight', vfw === null || vfw === undefined ? '' : String(vfw));
+        if (skipValWeight) {
+          setMirroredCssVar(btn, '--ag-ext-val-font-weight', '');
+        } else {
+          const vfw = vcs.fontWeight;
+          setMirroredCssVar(btn, '--ag-ext-val-font-weight', vfw === null || vfw === undefined ? '' : String(vfw));
+        }
         const vfv =
           vcs.fontVariationSettings === null || vcs.fontVariationSettings === undefined
             ? ''
@@ -1748,11 +1772,35 @@
     } catch (e) {}
   }
 
+  function measureSidebarRowWidth(wrap) {
+    if (!wrap) return 0;
+    try {
+      const cw = Number(wrap.clientWidth);
+      if (Number.isFinite(cw) && cw > 0) return cw;
+    } catch (e) {}
+    try {
+      const rect = typeof wrap.getBoundingClientRect === 'function' ? wrap.getBoundingClientRect() : null;
+      const rw = rect && Number.isFinite(rect.width) ? rect.width : 0;
+      if (rw > 0) return rw;
+    } catch (e) {}
+    return 0;
+  }
+
+  function syncNarrowCompactAttr(wrap) {
+    if (!wrap || typeof wrap.setAttribute !== 'function') return false;
+    const width = measureSidebarRowWidth(wrap);
+    const isNarrow = width > 0 && width < 168;
+    if (isNarrow) wrap.setAttribute('data-narrow-compact', '1');
+    else wrap.removeAttribute('data-narrow-compact');
+    return isNarrow;
+  }
+
   function syncCompactRowGeometry(btn, wrap, stylePref) {
     let iconSize = 16;
     const targetWrap = wrap || btn?.parentElement || null;
     const effStylePref = stylePref || btn?.getAttribute('data-style') || '';
     syncWrapHorizontalGeometry(targetWrap, effStylePref);
+    syncNarrowCompactAttr(targetWrap);
     const liveAgyWrap = document.getElementById(AGY_WRAP_ID);
     const liveAgySkin = liveAgyWrap?.getAttribute('data-ui-skin');
     if (targetWrap && (liveAgySkin === 'upstream' || liveAgySkin === 'local')) {
@@ -1765,7 +1813,7 @@
     const agyBtn = document.querySelector('#ag-sidebar-quota-btn[data-style="compact"]');
     if (agyBtn) {
       try {
-        const mirrored = applyMirroredButtonGeometry(btn, agyBtn);
+        const mirrored = applyMirroredButtonGeometry(btn, agyBtn, { isAgySource: true });
         if (mirrored) iconSize = mirrored;
         if (!btn.style.height) {
           const agyRect = agyBtn.getBoundingClientRect();
@@ -1783,7 +1831,7 @@
     const settingsBtn = document.querySelector('[data-testid="settings-button"]');
     if (!settingsBtn) return iconSize;
     try {
-      const mirrored = applyMirroredButtonGeometry(btn, settingsBtn);
+      const mirrored = applyMirroredButtonGeometry(btn, settingsBtn, { isAgySource: false });
       if (mirrored) iconSize = mirrored;
       if (!btn.style.height) {
         const sRect = settingsBtn.getBoundingClientRect();
@@ -1879,13 +1927,17 @@
           'borderRadius',
           'fontSize',
           'fontWeight',
+          'fontFamily',
           'lineHeight',
+          'letterSpacing',
           'fontVariantNumeric',
           'color',
           'boxSizing'
         ].forEach((prop) => {
           if (cs[prop]) gb.style[prop] = cs[prop];
         });
+        if (cs.fontFamily) ghost.style.fontFamily = cs.fontFamily;
+        if (cs.letterSpacing) ghost.style.letterSpacing = cs.letterSpacing;
         gb.style.width = '100%';
         gb.style.border = cs.border || '0';
         gb.style.background = 'transparent';
@@ -2194,7 +2246,10 @@
     const liveAgySkin = liveAgyWrap?.getAttribute('data-ui-skin');
     const upstreamSkin =
       liveAgySkin === 'upstream' || liveAgySkin === 'local' ? liveAgySkin === 'upstream' : prefs.upstreamSkin;
-    const effectiveFade = upstreamSkin && prefs.cardFade;
+    const liveAgyFade = liveAgyWrap?.getAttribute('data-card-fade');
+    const effectiveFade =
+      upstreamSkin &&
+      (liveAgyFade === '1' || liveAgyFade === '0' ? liveAgyFade === '1' : prefs.cardFade);
 
     wrap.setAttribute('data-style-mode', stylePref);
     wrap.setAttribute('data-ui-skin', upstreamSkin ? 'upstream' : 'local');
@@ -2202,6 +2257,7 @@
     btn.setAttribute('data-style', stylePref);
     btn.setAttribute('data-card-fade', effectiveFade ? '1' : '0');
     syncWrapHorizontalGeometry(wrap, stylePref);
+    syncNarrowCompactAttr(wrap);
     if (isFetching) btn.setAttribute('data-loading', '1');
     else btn.removeAttribute('data-loading');
 

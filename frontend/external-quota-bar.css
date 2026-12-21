@@ -214,9 +214,14 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
   margin-bottom: 0;
 }
 
-.ag-ext-wrap[data-card-fade="1"] .ag-ext-btn {
+/* Upstream compact rows already fade via --ag-qb-rest-pct; never double-dim the row shell. */
+.ag-ext-wrap[data-card-fade="1"]:not([data-ui-skin="upstream"][data-style-mode="compact"]) .ag-ext-btn {
   opacity: 0.62;
   transition: opacity 180ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+
+.ag-ext-wrap[data-ui-skin="upstream"][data-style-mode="compact"][data-card-fade="1"] .ag-ext-btn {
+  opacity: 1;
 }
 
 .ag-ext-wrap[data-card-fade="1"]:hover .ag-ext-btn,
@@ -274,6 +279,25 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
 .ag-ext-wrap:not([data-compact="1"]) .ag-ext-btn[data-style="compact"][aria-expanded="true"] {
   background: var(--ag-qb-compact-hover-bg, rgba(54, 49, 43, 0.065));
   box-shadow: none;
+}
+
+/* Upstream compact rest/hover/active shell states (mirror core/theme.css 1:1) */
+.ag-ext-wrap[data-ui-skin="upstream"]:not([data-compact="1"]) .ag-ext-btn[data-style="compact"] {
+  background: var(--ag-qb-sidebar-rest-bg, transparent);
+  box-shadow: none;
+}
+
+.ag-ext-wrap[data-ui-skin="upstream"]:not([data-compact="1"]) .ag-ext-btn[data-style="compact"]:hover,
+.ag-ext-wrap[data-ui-skin="upstream"]:not([data-compact="1"]) .ag-ext-btn[data-style="compact"][aria-expanded="true"] {
+  background: var(--ag-qb-sidebar-hover-bg, var(--ag-qb-compact-hover-bg, rgba(54, 49, 43, 0.065)));
+  box-shadow: var(--ag-qb-hover-shadow, none);
+}
+
+.ag-ext-wrap[data-ui-skin="upstream"]:not([data-compact="1"]) .ag-ext-btn[data-style="compact"]:active,
+.ag-ext-wrap[data-ui-skin="upstream"]:not([data-compact="1"]) .ag-ext-btn[data-style="compact"][data-pressed="1"] {
+  background: var(--ag-qb-sidebar-active-bg, var(--ag-qb-compact-hover-bg, rgba(54, 49, 43, 0.065)));
+  box-shadow: var(--ag-qb-active-shadow, none);
+  transform: translateY(1.2px) scale(0.982);
 }
 
 .ag-ext-wrap .ag-ext-compact-ring-btn {
@@ -343,8 +367,14 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
   font-family: var(--ag-ext-btn-font-family, "SF Compact Display", "Google Sans Flex", "仓耳云黑", "TsangerYunHei", "AgSarasaUI", "Sarasa UI SC", sans-serif);
 }
 
+/* Antigravity drag ghost keeps its native compact button font stack after clone */
+#ag-ext-drag-ghost[data-ui-skin="upstream"] [data-style="compact"] {
+  font-family: var(--ag-ext-btn-font-family, "SF Compact Display", "Google Sans Flex", "仓耳云黑", "TsangerYunHei", "AgSarasaUI", "Sarasa UI SC", sans-serif);
+}
+
 .ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn .ag-ext-compact-val,
-#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-ext-compact-val {
+#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-ext-compact-val,
+#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-qb-compact-val {
   font-family: var(--ag-ext-val-font-family, "SF Compact Display", "Google Sans Flex", "仓耳云黑", "TsangerYunHei", "AgSarasaUI", "Sarasa UI SC", sans-serif);
   font-size: var(--ag-ext-val-font-size, 12.5px);
   font-weight: var(--ag-ext-val-font-weight, 400);
@@ -354,7 +384,8 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
 }
 
 .ag-ext-wrap:not([data-ui-skin="upstream"]) .ag-ext-btn .ag-ext-compact-val,
-#ag-ext-drag-ghost:not([data-ui-skin="upstream"]) .ag-ext-compact-val {
+#ag-ext-drag-ghost:not([data-ui-skin="upstream"]) .ag-ext-compact-val,
+#ag-ext-drag-ghost:not([data-ui-skin="upstream"]) .ag-qb-compact-val {
   font-family: var(--ag-ext-val-font-family, inherit);
   font-size: var(--ag-ext-val-font-size, 1em);
   font-weight: var(--ag-ext-val-font-weight, inherit);
@@ -363,27 +394,43 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
   min-width: var(--ag-ext-val-min-width, 0);
 }
 
+/* Narrow expanded sidebar (~130px-165px): relax the 28px percentage floor so text + icon fit */
+.ag-ext-wrap[data-narrow-compact="1"] .ag-ext-compact-val {
+  min-width: 0;
+}
+
+.ag-ext-wrap[data-narrow-compact="1"][data-ui-skin="upstream"] .ag-ext-btn .ag-ext-compact-val,
+.ag-ext-wrap[data-narrow-compact="1"]:not([data-ui-skin="upstream"]) .ag-ext-btn .ag-ext-compact-val {
+  min-width: 0;
+}
+
 /* Upstream skin card-fade percentage colors (mirror QUOTA_BAR_PRO rest sweep + hover wake) */
 .ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn[data-card-fade="1"] .ag-ext-compact-val,
-#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-compact-val {
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-compact-val,
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-qb-compact-val {
   color: var(--ag-qb-rest-pct, inherit);
   transition: color 320ms ease 0ms;
 }
 
 .ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn[data-card-fade="1"] .ag-ext-compact-val[data-level="warn"],
-#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-compact-val[data-level="warn"] {
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-compact-val[data-level="warn"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-qb-compact-val[data-level="warn"] {
   color: color-mix(in srgb, var(--ag-qb-rest-pct, currentColor) 76%, var(--ag-qb-warn, #C9822B) 24%);
 }
 
 .ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn[data-card-fade="1"] .ag-ext-compact-val[data-level="crit"],
-#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-compact-val[data-level="crit"] {
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-compact-val[data-level="crit"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-qb-compact-val[data-level="crit"] {
   color: color-mix(in srgb, var(--ag-qb-rest-pct, currentColor) 62%, var(--ag-qb-crit, #C84B3E) 38%);
 }
 
 .ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn[data-card-fade="1"]:hover .ag-ext-compact-val,
 .ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn[data-card-fade="1"][aria-expanded="true"] .ag-ext-compact-val,
 #ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn:hover .ag-ext-compact-val,
-#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn[aria-expanded="true"] .ag-ext-compact-val {
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn[aria-expanded="true"] .ag-ext-compact-val,
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"]:hover .ag-ext-compact-val,
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn:hover .ag-qb-compact-val,
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn[aria-expanded="true"] .ag-qb-compact-val {
   color: var(--ag-qb-text, #2C2A29);
   transition: color 280ms cubic-bezier(0.22, 1, 0.36, 1) 250ms;
 }
@@ -391,14 +438,20 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
 .ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn[data-card-fade="1"]:hover .ag-ext-compact-val[data-level="warn"],
 .ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn[data-card-fade="1"][aria-expanded="true"] .ag-ext-compact-val[data-level="warn"],
 #ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn:hover .ag-ext-compact-val[data-level="warn"],
-#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn[aria-expanded="true"] .ag-ext-compact-val[data-level="warn"] {
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn[aria-expanded="true"] .ag-ext-compact-val[data-level="warn"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"]:hover .ag-ext-compact-val[data-level="warn"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn:hover .ag-qb-compact-val[data-level="warn"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn[aria-expanded="true"] .ag-qb-compact-val[data-level="warn"] {
   color: var(--ag-qb-warn, #C9822B);
 }
 
 .ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn[data-card-fade="1"]:hover .ag-ext-compact-val[data-level="crit"],
 .ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn[data-card-fade="1"][aria-expanded="true"] .ag-ext-compact-val[data-level="crit"],
 #ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn:hover .ag-ext-compact-val[data-level="crit"],
-#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn[aria-expanded="true"] .ag-ext-compact-val[data-level="crit"] {
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn[aria-expanded="true"] .ag-ext-compact-val[data-level="crit"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"]:hover .ag-ext-compact-val[data-level="crit"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn:hover .ag-qb-compact-val[data-level="crit"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn[aria-expanded="true"] .ag-qb-compact-val[data-level="crit"] {
   color: var(--ag-qb-crit, #C84B3E);
 }
 
@@ -406,27 +459,64 @@ html body #ag-sidebar-quota-wrap:not([data-compact="1"]) #ag-sidebar-quota-btn:n
 .ag-ext-wrap:not([data-ui-skin="upstream"]) .ag-ext-btn .ag-ext-compact-val[data-level="warn"],
 .ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn .ag-ext-compact-val[data-level="warn"],
 #ag-ext-drag-ghost .ag-ext-compact-val[data-level="warn"],
-#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-ext-compact-val[data-level="warn"] {
+#ag-ext-drag-ghost .ag-qb-compact-val[data-level="warn"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-ext-compact-val[data-level="warn"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-qb-compact-val[data-level="warn"] {
   color: var(--ag-qb-compact-warn, #B8843B);
   opacity: 1;
-  font-weight: 500;
 }
 
 .ag-ext-wrap .ag-ext-compact-val[data-level="crit"],
 .ag-ext-wrap:not([data-ui-skin="upstream"]) .ag-ext-btn .ag-ext-compact-val[data-level="crit"],
 .ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn .ag-ext-compact-val[data-level="crit"],
 #ag-ext-drag-ghost .ag-ext-compact-val[data-level="crit"],
-#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-ext-compact-val[data-level="crit"] {
+#ag-ext-drag-ghost .ag-qb-compact-val[data-level="crit"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-ext-compact-val[data-level="crit"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-qb-compact-val[data-level="crit"] {
   color: var(--ag-qb-compact-crit, #B84A3E);
   opacity: 1;
+}
+
+/* Upstream warn/crit keeps mirrored weight (native stays 400); never borrow 500 from local or AGY warnings */
+.ag-ext-wrap:not([data-ui-skin="upstream"]) .ag-ext-btn .ag-ext-compact-val[data-level="warn"],
+.ag-ext-wrap:not([data-ui-skin="upstream"]) .ag-ext-btn .ag-ext-compact-val[data-level="crit"],
+#ag-ext-drag-ghost:not([data-ui-skin="upstream"]) .ag-ext-compact-val[data-level="warn"],
+#ag-ext-drag-ghost:not([data-ui-skin="upstream"]) .ag-ext-compact-val[data-level="crit"],
+#ag-ext-drag-ghost:not([data-ui-skin="upstream"]) .ag-qb-compact-val[data-level="warn"],
+#ag-ext-drag-ghost:not([data-ui-skin="upstream"]) .ag-qb-compact-val[data-level="crit"] {
   font-weight: 500;
+}
+
+.ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn .ag-ext-compact-val[data-level="warn"],
+.ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn .ag-ext-compact-val[data-level="crit"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-ext-compact-val[data-level="warn"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-ext-compact-val[data-level="crit"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-qb-compact-val[data-level="warn"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-qb-compact-val[data-level="crit"] {
+  font-weight: var(--ag-ext-val-font-weight, 400);
 }
 
 .ag-ext-wrap .ag-ext-compact-val[data-level="muted"],
 .ag-ext-wrap:not([data-ui-skin="upstream"]) .ag-ext-btn .ag-ext-compact-val[data-level="muted"],
 .ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn .ag-ext-compact-val[data-level="muted"],
 #ag-ext-drag-ghost .ag-ext-compact-val[data-level="muted"],
-#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-ext-compact-val[data-level="muted"] {
+#ag-ext-drag-ghost .ag-qb-compact-val[data-level="muted"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-ext-compact-val[data-level="muted"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-qb-compact-val[data-level="muted"] {
+  color: inherit;
+  opacity: 0.56;
+}
+
+/* Keep muted appearance even when upstream card-fade rest/hover rules match */
+.ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn[data-card-fade="1"] .ag-ext-compact-val[data-level="muted"],
+.ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn[data-card-fade="1"]:hover .ag-ext-compact-val[data-level="muted"],
+.ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn[data-card-fade="1"][aria-expanded="true"] .ag-ext-compact-val[data-level="muted"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-compact-val[data-level="muted"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-qb-compact-val[data-level="muted"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn:hover .ag-ext-compact-val[data-level="muted"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn[aria-expanded="true"] .ag-ext-compact-val[data-level="muted"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn:hover .ag-qb-compact-val[data-level="muted"],
+#ag-ext-drag-ghost[data-ui-skin="upstream"][data-card-fade="1"] .ag-ext-btn[aria-expanded="true"] .ag-qb-compact-val[data-level="muted"] {
   color: inherit;
   opacity: 0.56;
 }

@@ -691,8 +691,8 @@ export function compareModelsNewestFirst(a, b) {
 /* Canonical model normalization                                       */
 /* ------------------------------------------------------------------ */
 
-const MODEL_TIER_EFFORT_IDENT = '[a-z][a-z0-9_-]{0,19}';
-const MODEL_TIER_PAREN_TOKEN = `(?:free\\s*\\u00b7\\s*${MODEL_TIER_EFFORT_IDENT}|${MODEL_TIER_EFFORT_IDENT})`;
+const MODEL_TIER_EFFORT_IDENT = '(?:extra\\s+high|[a-z][a-z0-9_-]{0,19})';
+const MODEL_TIER_PAREN_TOKEN = `(?:free\\s*\\u00b7\\s*${MODEL_TIER_EFFORT_IDENT}|${MODEL_TIER_EFFORT_IDENT}(?:\\s*\\u00b7\\s*${MODEL_TIER_EFFORT_IDENT})?)`;
 const MODEL_LABEL_TIER_PAREN_RE = new RegExp(
   `\\s*\\(\\s*${MODEL_TIER_PAREN_TOKEN}\\s*\\)\\s*$`,
   'i',
@@ -707,6 +707,7 @@ const REASONING_EFFORT_ALIASES = Object.freeze({
   xhigh: 'XHigh',
   'x-high': 'XHigh',
   x_high: 'XHigh',
+  'extra high': 'XHigh',
   extra_high: 'XHigh',
   'extra-high': 'XHigh',
   high: 'High',
@@ -721,6 +722,28 @@ const REASONING_EFFORT_ALIASES = Object.freeze({
 });
 const REASONING_EFFORT_EMPTY_VALUES = new Set(['default', 'standard', 'none', 'off']);
 const REASONING_EFFORT_IDENTIFIER_RE = /^[a-z][a-z0-9_-]{0,19}$/i;
+const RESERVED_NON_EFFORT_QUALIFIERS = new Set([
+  'free',
+  'preview',
+  'beta',
+  'alpha',
+  'neon',
+  'carbon',
+  'hydrogen',
+  'argon',
+  'helium',
+  'pro',
+  'flash',
+  'mini',
+  'nano',
+  'lite',
+  'turbo',
+  'plus',
+  'ultra',
+  'exp',
+  'experimental',
+  'latest',
+]);
 
 /**
  * Normalize a raw reasoning-effort value into its display suffix label.
@@ -732,7 +755,7 @@ const REASONING_EFFORT_IDENTIFIER_RE = /^[a-z][a-z0-9_-]{0,19}$/i;
  */
 export function normalizeReasoningEffort(raw) {
   if (typeof raw !== 'string') return '';
-  const key = raw.trim().toLowerCase();
+  const key = raw.trim().replace(/\s+/g, ' ').toLowerCase();
   if (!key) return '';
   if (REASONING_EFFORT_EMPTY_VALUES.has(key)) return '';
   if (Object.prototype.hasOwnProperty.call(REASONING_EFFORT_ALIASES, key)) {
@@ -743,8 +766,9 @@ export function normalizeReasoningEffort(raw) {
 }
 
 function isReasoningEffortToken(token, explicitEffort) {
-  const key = String(token ?? '').trim().toLowerCase();
+  const key = String(token ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
   if (!key) return false;
+  if (RESERVED_NON_EFFORT_QUALIFIERS.has(key)) return false;
   if (Object.prototype.hasOwnProperty.call(REASONING_EFFORT_ALIASES, key)) return true;
   if (REASONING_EFFORT_EMPTY_VALUES.has(key)) return true;
   if (explicitEffort && normalizeReasoningEffort(key) === explicitEffort) return true;
@@ -763,7 +787,7 @@ function isReasoningEffortToken(token, explicitEffort) {
  * @returns {string}
  */
 export function stripModelEffortLabel(rawModel, explicitEffort = '') {
-  let text = String(rawModel ?? '').trim();
+  let text = String(rawModel ?? '').trim().replace(/\s+/g, ' ');
   if (!text) return '';
   const explicit = normalizeReasoningEffort(explicitEffort);
   for (;;) {

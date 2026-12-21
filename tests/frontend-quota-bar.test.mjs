@@ -95,6 +95,9 @@ function createMockDom({
       parentElement: null,
       children,
       isConnected: true,
+      get firstElementChild() {
+        return this.children && this.children.length ? this.children[0] : null;
+      },
       get nextElementSibling() {
         if (!this.parentElement) return null;
         const sibs = this.parentElement.children;
@@ -213,6 +216,19 @@ function createMockDom({
           width: 228,
           height: Math.max(40, Math.min(400, 60 + textLen)),
         };
+      },
+      cloneNode(deep = false) {
+        const copy = createEl(this.tagName);
+        copy._id = this._id;
+        copy._className = this._className;
+        copy.textContent = this.textContent;
+        if (this._rect) copy._rect = { ...this._rect };
+        if (this._computedStyle) copy._computedStyle = { ...this._computedStyle };
+        for (const [k, v] of attrs) copy.setAttribute(k, v);
+        if (deep) {
+          for (const child of children) copy.appendChild(child.cloneNode(true));
+        }
+        return copy;
       },
     };
     el.classList = makeClassList(el);
@@ -2078,7 +2094,7 @@ test('regression: compact sidebar CSS mirrors QUOTA_BAR_PRO 6px gap, upstream ty
 
   const upstreamValRule = (
     css.match(
-      /\.ag-ext-wrap\[data-ui-skin="upstream"\] \.ag-ext-btn \.ag-ext-compact-val,\s*\n#ag-ext-drag-ghost\[data-ui-skin="upstream"\] \.ag-ext-compact-val\s*\{[^}]*\}/,
+      /\.ag-ext-wrap\[data-ui-skin="upstream"\] \.ag-ext-btn \.ag-ext-compact-val,\s*\n#ag-ext-drag-ghost\[data-ui-skin="upstream"\] \.ag-ext-compact-val,\s*\n#ag-ext-drag-ghost\[data-ui-skin="upstream"\] \.ag-qb-compact-val\s*\{[^}]*\}/,
     ) || ['']
   )[0];
   assert.ok(upstreamValRule.length > 0, 'upstream compact-val typography rule must exist');
@@ -2091,7 +2107,7 @@ test('regression: compact sidebar CSS mirrors QUOTA_BAR_PRO 6px gap, upstream ty
 
   const localValRule = (
     css.match(
-      /\.ag-ext-wrap:not\(\[data-ui-skin="upstream"\]\) \.ag-ext-btn \.ag-ext-compact-val,\s*\n#ag-ext-drag-ghost:not\(\[data-ui-skin="upstream"\]\) \.ag-ext-compact-val\s*\{[^}]*\}/,
+      /\.ag-ext-wrap:not\(\[data-ui-skin="upstream"\]\) \.ag-ext-btn \.ag-ext-compact-val,\s*\n#ag-ext-drag-ghost:not\(\[data-ui-skin="upstream"\]\) \.ag-ext-compact-val,\s*\n#ag-ext-drag-ghost:not\(\[data-ui-skin="upstream"\]\) \.ag-qb-compact-val\s*\{[^}]*\}/,
     ) || ['']
   )[0];
   assert.ok(localValRule.length > 0, 'local-skin compact-val typography rule must exist');
@@ -2102,9 +2118,37 @@ test('regression: compact sidebar CSS mirrors QUOTA_BAR_PRO 6px gap, upstream ty
   assert.match(localValRule, /letter-spacing:\s*var\(--ag-ext-val-letter-spacing,\s*normal\)/);
   assert.match(localValRule, /min-width:\s*var\(--ag-ext-val-min-width,\s*0\)/);
 
+  // Narrow expanded sidebar relaxes 28px value floor so text + icon fit at ~130-165px.
+  assert.match(
+    css,
+    /\.ag-ext-wrap\[data-narrow-compact="1"\] \.ag-ext-compact-val[\s\S]*?\{[^}]*min-width:\s*0/,
+  );
+
+  // Finding #8: upstream compact rows must not stack 0.62 shell opacity on top of rest-pct color fade.
+  assert.match(
+    css,
+    /\.ag-ext-wrap\[data-card-fade="1"\]:not\(\[data-ui-skin="upstream"\]\[data-style-mode="compact"\]\) \.ag-ext-btn\s*\{[^}]*opacity:\s*0\.62/,
+  );
+  assert.match(
+    css,
+    /\.ag-ext-wrap\[data-ui-skin="upstream"\]\[data-style-mode="compact"\]\[data-card-fade="1"\] \.ag-ext-btn\s*\{[^}]*opacity:\s*1/,
+  );
+  assert.match(
+    css,
+    /\.ag-ext-wrap\[data-ui-skin="upstream"\]:not\(\[data-compact="1"\]\) \.ag-ext-btn\[data-style="compact"\]\s*\{[^}]*background:\s*var\(--ag-qb-sidebar-rest-bg,\s*transparent\)[^}]*box-shadow:\s*none/,
+  );
+  assert.match(
+    css,
+    /\.ag-ext-wrap\[data-ui-skin="upstream"\]:not\(\[data-compact="1"\]\) \.ag-ext-btn\[data-style="compact"\]:hover[\s\S]*?\{[^}]*background:\s*var\(--ag-qb-sidebar-hover-bg,\s*var\(--ag-qb-compact-hover-bg,\s*rgba\(54,\s*49,\s*43,\s*0\.065\)\)\)[^}]*box-shadow:\s*var\(--ag-qb-hover-shadow,\s*none\)/,
+  );
+  assert.match(
+    css,
+    /\.ag-ext-wrap\[data-ui-skin="upstream"\]:not\(\[data-compact="1"\]\) \.ag-ext-btn\[data-style="compact"\]:active[\s\S]*?\.ag-ext-btn\[data-style="compact"\]\[data-pressed="1"\]\s*\{[^}]*background:\s*var\(--ag-qb-sidebar-active-bg[^}]*box-shadow:\s*var\(--ag-qb-active-shadow,\s*none\)[^}]*transform:\s*translateY\(1\.2px\) scale\(0\.982\)/,
+  );
+
   const fadeRestRule = (
     css.match(
-      /\.ag-ext-wrap\[data-ui-skin="upstream"\] \.ag-ext-btn\[data-card-fade="1"\] \.ag-ext-compact-val,\s*\n#ag-ext-drag-ghost\[data-ui-skin="upstream"\]\[data-card-fade="1"\] \.ag-ext-compact-val\s*\{[^}]*\}/,
+      /\.ag-ext-wrap\[data-ui-skin="upstream"\] \.ag-ext-btn\[data-card-fade="1"\] \.ag-ext-compact-val,\s*\n#ag-ext-drag-ghost\[data-ui-skin="upstream"\]\[data-card-fade="1"\] \.ag-ext-compact-val,\s*\n#ag-ext-drag-ghost\[data-ui-skin="upstream"\]\[data-card-fade="1"\] \.ag-qb-compact-val\s*\{[^}]*\}/,
     ) || ['']
   )[0];
   assert.ok(fadeRestRule.length > 0, 'upstream card-fade rest color rule must exist');
@@ -2129,28 +2173,73 @@ test('regression: compact sidebar CSS mirrors QUOTA_BAR_PRO 6px gap, upstream ty
     css,
     /\.ag-ext-wrap\[data-ui-skin="upstream"\] \.ag-ext-btn\[data-card-fade="1"\]:hover \.ag-ext-compact-val\[data-level="crit"\][^}]*\{[^}]*color:\s*var\(--ag-qb-crit,\s*#C84B3E\)/,
   );
+  // Finding #8 muted override has higher specificity than the card-fade rest/hover rules.
+  assert.match(
+    css,
+    /\.ag-ext-wrap\[data-ui-skin="upstream"\] \.ag-ext-btn\[data-card-fade="1"\] \.ag-ext-compact-val\[data-level="muted"\][\s\S]*?\{[^}]*color:\s*inherit;[^}]*opacity:\s*0\.56/,
+  );
+
+  // Finding #9: Antigravity drag ghost keeps upstream typography + colors for .ag-qb-compact-val.
+  assert.match(
+    css,
+    /#ag-ext-drag-ghost\[data-ui-skin="upstream"\] \[data-style="compact"\]\s*\{[^}]*font-family:\s*var\(--ag-ext-btn-font-family/,
+  );
+  for (const selector of [
+    '#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-ext-compact-val[data-level="warn"]',
+    '#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-qb-compact-val[data-level="warn"]',
+    '#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-ext-compact-val[data-level="crit"]',
+    '#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-qb-compact-val[data-level="crit"]',
+    '#ag-ext-drag-ghost[data-ui-skin="upstream"] .ag-qb-compact-val[data-level="muted"]',
+  ]) {
+    assert.ok(css.includes(selector), `ghost CSS must cover ${selector}`);
+  }
 
   const warnRule = (
     css.match(
-      /\.ag-ext-wrap \.ag-ext-compact-val\[data-level="warn"\],[\s\S]*?\.ag-ext-compact-val\[data-level="warn"\]\s*\{[^}]*\}/,
+      /\.ag-ext-wrap \.ag-ext-compact-val\[data-level="warn"\],[\s\S]*?\{[^}]*color:\s*var\(--ag-qb-compact-warn,\s*#B8843B\)[^}]*\}/,
     ) || ['']
   )[0];
   assert.ok(warnRule.length > 0, 'warn compact-val rule must exist');
   assert.ok(warnRule.includes('.ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn .ag-ext-compact-val[data-level="warn"]'));
   assert.match(warnRule, /color:\s*var\(--ag-qb-compact-warn,\s*#B8843B\)/);
   assert.match(warnRule, /opacity:\s*1/);
-  assert.match(warnRule, /font-weight:\s*500/);
+  assert.equal(/font-weight:\s*500/.test(warnRule), false, 'warn base rule must not force local 500 weight globally');
 
   const critRule = (
     css.match(
-      /\.ag-ext-wrap \.ag-ext-compact-val\[data-level="crit"\],[\s\S]*?\.ag-ext-compact-val\[data-level="crit"\]\s*\{[^}]*\}/,
+      /\.ag-ext-wrap \.ag-ext-compact-val\[data-level="crit"\],[\s\S]*?\{[^}]*color:\s*var\(--ag-qb-compact-crit,\s*#B84A3E\)[^}]*\}/,
     ) || ['']
   )[0];
   assert.ok(critRule.length > 0, 'crit compact-val rule must exist');
   assert.ok(critRule.includes('.ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn .ag-ext-compact-val[data-level="crit"]'));
   assert.match(critRule, /color:\s*var\(--ag-qb-compact-crit,\s*#B84A3E\)/);
   assert.match(critRule, /opacity:\s*1/);
-  assert.match(critRule, /font-weight:\s*500/);
+  assert.equal(/font-weight:\s*500/.test(critRule), false, 'crit base rule must not force local 500 weight globally');
+
+  // Finding #7: only local skin forces 500 on warn/crit; upstream keeps mirrored var(..., 400).
+  assert.match(
+    css,
+    /\.ag-ext-wrap:not\(\[data-ui-skin="upstream"\]\) \.ag-ext-btn \.ag-ext-compact-val\[data-level="warn"\],[\s\S]*?\{[^}]*font-weight:\s*500/,
+  );
+  assert.match(
+    css,
+    /\.ag-ext-wrap:not\(\[data-ui-skin="upstream"\]\) \.ag-ext-btn \.ag-ext-compact-val\[data-level="crit"\],[\s\S]*?\{[^}]*font-weight:\s*500/,
+  );
+  assert.match(
+    css,
+    /\.ag-ext-wrap\[data-ui-skin="upstream"\] \.ag-ext-btn \.ag-ext-compact-val\[data-level="warn"\],[\s\S]*?\.ag-ext-compact-val\[data-level="crit"\][\s\S]*?\{[^}]*font-weight:\s*var\(--ag-ext-val-font-weight,\s*400\)/,
+  );
+  const allCssBlocks = css.match(/[^{}]+\{[^}]*\}/g) || [];
+  const upstreamLevelRule =
+    allCssBlocks.find(
+      (block) =>
+        block.includes('.ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn .ag-ext-compact-val[data-level="warn"]') &&
+        block.includes('font-weight: var(--ag-ext-val-font-weight, 400)'),
+    ) || '';
+  assert.ok(upstreamLevelRule.length > 0, 'upstream warn/crit weight rule must exist');
+  assert.ok(upstreamLevelRule.includes('.ag-ext-compact-val[data-level="crit"]'));
+  assert.match(upstreamLevelRule, /font-weight:\s*var\(--ag-ext-val-font-weight,\s*400\)/);
+  assert.equal(/font-weight:\s*500/.test(upstreamLevelRule), false, 'upstream warn/crit must never force 500');
 });
 
 test('regression: compact rows sync live upstream skin, fontFamily and --ag-ext-val-* typography then clear on reset', () => {
@@ -2238,32 +2327,26 @@ test('regression: compact rows sync live upstream skin, fontFamily and --ag-ext-
       'Codex and OpenCode rows must mirror live upstream typography identically',
     );
 
-    // Switching to bar style resets inline mirrored typography + custom properties.
-    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'bar', cardFade: true }));
+    // Removing .ag-qb-compact-val while STAYING in compact style must clear every previously mirrored var.
+    valEl.remove();
+    for (const wrap of [gptWrap, opcWrap]) {
+      const btn = wrap.querySelector('.ag-ext-btn');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-family'), valFontFamily);
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-weight'), '400');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-min-width'), '28px');
+    }
+    // Change a non-style pref so the live sync tick re-renders while style stays compact.
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact', click: 'refresh', cardFade: true }));
     env.runSyncTick();
     for (const wrap of [gptWrap, opcWrap]) {
+      assert.equal(wrap.getAttribute('data-style-mode'), 'compact');
+      assert.equal(wrap.querySelector('.ag-ext-btn').getAttribute('data-style'), 'compact');
       const btn = wrap.querySelector('.ag-ext-btn');
       assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-family'), '');
       assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-size'), '');
       assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-weight'), '');
       assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-variation'), '');
       assert.equal(btn.style.getPropertyValue('--ag-ext-val-letter-spacing'), '');
-      assert.equal(btn.style.getPropertyValue('--ag-ext-val-min-width'), '');
-      assert.equal(btn.style.fontFamily || '', '');
-      assert.equal(btn.style.paddingTop || '', '');
-      assert.equal(btn.style.paddingBottom || '', '');
-      assert.equal(btn.style.lineHeight || '', '');
-      assert.equal(btn.style.letterSpacing || '', '');
-    }
-
-    // Live source without .ag-qb-compact-val must clear previously mirrored custom properties.
-    valEl.remove();
-    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact', cardFade: true }));
-    env.runSyncTick();
-    for (const wrap of [gptWrap, opcWrap]) {
-      const btn = wrap.querySelector('.ag-ext-btn');
-      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-family'), '');
-      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-size'), '');
       assert.equal(btn.style.getPropertyValue('--ag-ext-val-min-width'), '');
     }
   } finally {
@@ -2314,6 +2397,259 @@ test('regression: live #ag-sidebar-quota-wrap skin dominates stale prefs and res
       assert.equal(wrap.getAttribute('data-card-fade'), '1');
       assert.equal(wrap.querySelector('.ag-ext-btn').getAttribute('data-card-fade'), '1');
     }
+  } finally {
+    env.teardown();
+  }
+});
+
+test('regression (#11): live #ag-sidebar-quota-wrap data-card-fade dominates stale prefs.cardFade', () => {
+  const NOW = Date.parse('2026-12-19T15:50:00.000Z');
+  const env = bootBar({
+    nowMs: NOW,
+    withAgyWrap: true,
+    withAgyCompactBtn: true,
+    agyCompactStyle: { height: 32, fontSize: '13px', fontWeight: '400', borderRadius: '9px' },
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: { ok: true, rem5h: 40, rem7d: 30 },
+      resetCards: [],
+    },
+  });
+  try {
+    const agyWrap = env.documentObj.getElementById('ag-sidebar-quota-wrap');
+    agyWrap.setAttribute('data-ui-skin', 'upstream');
+    agyWrap.setAttribute('data-card-fade', '0');
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact', cardFade: true }));
+    env.runSyncTick();
+    for (const id of ['ag-ext-quota-gpt', 'ag-ext-quota-opc']) {
+      const wrap = env.documentObj.getElementById(id);
+      assert.equal(wrap.getAttribute('data-card-fade'), '0');
+      assert.equal(wrap.querySelector('.ag-ext-btn').getAttribute('data-card-fade'), '0');
+    }
+
+    agyWrap.setAttribute('data-card-fade', '1');
+    env.runSyncTick();
+    for (const id of ['ag-ext-quota-gpt', 'ag-ext-quota-opc']) {
+      const wrap = env.documentObj.getElementById(id);
+      assert.equal(wrap.getAttribute('data-card-fade'), '1');
+      assert.equal(wrap.querySelector('.ag-ext-btn').getAttribute('data-card-fade'), '1');
+    }
+  } finally {
+    env.teardown();
+  }
+});
+
+test('regression (#11): settings-button fallback does not clobber compact typography/padding', () => {
+  const NOW = Date.parse('2026-12-19T15:50:00.000Z');
+  const env = bootBar({
+    nowMs: NOW,
+    withAgyWrap: false,
+    withAgyCompactBtn: false,
+    settingsStyle: {
+      height: 30,
+      paddingLeft: '10px',
+      paddingRight: '10px',
+      paddingTop: '9px',
+      paddingBottom: '9px',
+      borderRadius: '8px',
+      fontSize: '13px',
+      fontWeight: '400',
+      lineHeight: '22px',
+      letterSpacing: '0.05em',
+      fontFamily: '"Settings Font", sans-serif',
+      gap: '6px',
+    },
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: { ok: true, rem5h: 40, rem7d: 30 },
+      resetCards: [],
+    },
+  });
+  try {
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact' }));
+    env.runSyncTick();
+    for (const id of ['ag-ext-quota-gpt', 'ag-ext-quota-opc']) {
+      const btn = env.documentObj.getElementById(id).querySelector('.ag-ext-btn');
+      assert.equal(btn.style.height, '30px');
+      assert.equal(btn.style.paddingTop || '', '');
+      assert.equal(btn.style.paddingBottom || '', '');
+      assert.equal(btn.style.lineHeight || '', '');
+      assert.equal(btn.style.fontFamily || '', '');
+      assert.equal(btn.style.letterSpacing || '', '');
+    }
+  } finally {
+    env.teardown();
+  }
+});
+
+test('regression (#7): mirrored weight prefers normal .ag-qb-compact-val and never borrows 500 from warn/crit', () => {
+  const NOW = Date.parse('2026-12-19T15:50:00.000Z');
+  const env = bootBar({
+    nowMs: NOW,
+    withAgyWrap: true,
+    withAgyCompactBtn: true,
+    agyCompactStyle: { height: 32, fontSize: '13px', fontWeight: '400', borderRadius: '9px' },
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: { ok: true, rem5h: 40, rem7d: 30 },
+      resetCards: [],
+    },
+  });
+  try {
+    const agyWrap = env.documentObj.getElementById('ag-sidebar-quota-wrap');
+    agyWrap.setAttribute('data-ui-skin', 'upstream');
+    const agyBtn = env.documentObj.getElementById('ag-sidebar-quota-btn');
+    const warnVal = env.documentObj.createElement('span');
+    warnVal.className = 'ag-qb-compact-val';
+    warnVal.setAttribute('data-level', 'warn');
+    warnVal._computedStyle = {
+      fontFamily: 'Warn Family',
+      fontSize: '12.5px',
+      fontWeight: '500',
+      fontVariationSettings: '"wdth" 80',
+      letterSpacing: '0.01em',
+      minWidth: '28px',
+    };
+    const normalVal = env.documentObj.createElement('span');
+    normalVal.className = 'ag-qb-compact-val';
+    normalVal._computedStyle = {
+      fontFamily: 'Normal Family',
+      fontSize: '12.5px',
+      fontWeight: '400',
+      fontVariationSettings: '"wdth" 80',
+      letterSpacing: '0.01em',
+      minWidth: '28px',
+    };
+    agyBtn.appendChild(warnVal);
+    agyBtn.appendChild(normalVal);
+
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact', cardFade: true }));
+    env.runSyncTick();
+    for (const id of ['ag-ext-quota-gpt', 'ag-ext-quota-opc']) {
+      const btn = env.documentObj.getElementById(id).querySelector('.ag-ext-btn');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-family'), 'Normal Family');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-weight'), '400');
+    }
+
+    // Only a warn value remains: mirror its other metrics but never set weight (so local rows stay 400/inherit).
+    normalVal.remove();
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact', click: 'refresh', cardFade: true }));
+    env.runSyncTick();
+    for (const id of ['ag-ext-quota-gpt', 'ag-ext-quota-opc']) {
+      const btn = env.documentObj.getElementById(id).querySelector('.ag-ext-btn');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-family'), 'Warn Family');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-weight'), '');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-min-width'), '28px');
+    }
+
+    // Same for a crit-only source.
+    warnVal.setAttribute('data-level', 'crit');
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact', click: 'popover', cardFade: true }));
+    env.runSyncTick();
+    for (const id of ['ag-ext-quota-gpt', 'ag-ext-quota-opc']) {
+      const btn = env.documentObj.getElementById(id).querySelector('.ag-ext-btn');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-weight'), '');
+    }
+  } finally {
+    env.teardown();
+  }
+});
+
+test('regression (#10): narrow expanded sidebar (~130px-165px) sets data-narrow-compact and normal width clears it', () => {
+  const NOW = Date.parse('2026-12-19T15:50:00.000Z');
+  const env = bootBar({
+    nowMs: NOW,
+    withAgyWrap: true,
+    withAgyCompactBtn: true,
+    agyCompactStyle: { height: 32, fontSize: '13px', fontWeight: '400', borderRadius: '9px' },
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: { ok: true, rem5h: 40, rem7d: 30 },
+      resetCards: [],
+    },
+  });
+  try {
+    const agyWrap = env.documentObj.getElementById('ag-sidebar-quota-wrap');
+    agyWrap.setAttribute('data-ui-skin', 'upstream');
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact', cardFade: true }));
+    env.runSyncTick();
+    const gptWrap = env.documentObj.getElementById('ag-ext-quota-gpt');
+    const opcWrap = env.documentObj.getElementById('ag-ext-quota-opc');
+    assert.equal(gptWrap.getAttribute('data-narrow-compact'), null);
+    assert.equal(opcWrap.getAttribute('data-narrow-compact'), null);
+
+    for (const wrap of [gptWrap, opcWrap]) {
+      wrap._rect = { left: 0, top: 0, right: 140, bottom: 32, width: 140, height: 32 };
+    }
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact', click: 'refresh', cardFade: true }));
+    env.runSyncTick();
+    for (const wrap of [gptWrap, opcWrap]) {
+      assert.equal(wrap.getAttribute('data-narrow-compact'), '1');
+    }
+
+    for (const wrap of [gptWrap, opcWrap]) {
+      wrap._rect = { left: 0, top: 0, right: 228, bottom: 32, width: 228, height: 32 };
+    }
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact', click: 'popover', cardFade: true }));
+    env.runSyncTick();
+    for (const wrap of [gptWrap, opcWrap]) {
+      assert.equal(wrap.getAttribute('data-narrow-compact'), null);
+    }
+  } finally {
+    env.teardown();
+  }
+});
+
+test('regression (#9): Antigravity drag ghost copies fontFamily and letterSpacing from the compact button', () => {
+  const NOW = Date.parse('2026-12-19T15:50:00.000Z');
+  const env = bootBar({
+    nowMs: NOW,
+    withAgyWrap: true,
+    withAgyCompactBtn: true,
+    agyCompactStyle: {
+      height: 32,
+      paddingLeft: '11px',
+      paddingRight: '11px',
+      paddingTop: '6px',
+      paddingBottom: '6px',
+      gap: '6px',
+      fontSize: '13px',
+      fontWeight: '400',
+      lineHeight: '20px',
+      letterSpacing: '0.02em',
+      fontFamily: '"SF Compact Display", sans-serif',
+      borderRadius: '9px',
+    },
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: { ok: true, rem5h: 40, rem7d: 30 },
+      resetCards: [],
+    },
+  });
+  try {
+    const agyWrap = env.documentObj.getElementById('ag-sidebar-quota-wrap');
+    const agyBtn = env.documentObj.getElementById('ag-sidebar-quota-btn');
+    // Keep the compact button as the ghost's shell child (matches native AGY outer-wrapper layout).
+    for (const child of [...agyWrap.children]) {
+      if (child !== agyBtn) child.remove();
+    }
+    agyWrap.dispatch('pointerdown', { button: 0, clientX: 10, clientY: 650 });
+    for (const fn of [...(env.winListeners.get('pointermove') || [])]) {
+      fn({ clientX: 40, clientY: 660, preventDefault() {}, stopPropagation() {} });
+    }
+    const ghost = env.documentObj.getElementById('ag-ext-drag-ghost');
+    assert.ok(ghost, 'drag ghost must mount');
+    const shell = ghost.firstElementChild;
+    assert.equal(shell.style.fontFamily, '"SF Compact Display", sans-serif');
+    assert.equal(shell.style.letterSpacing, '0.02em');
+    assert.equal(ghost.style.fontFamily, '"SF Compact Display", sans-serif');
+    assert.equal(ghost.style.letterSpacing, '0.02em');
+    env.windowObj.__ag_teardown_external_quota_fn?.();
   } finally {
     env.teardown();
   }

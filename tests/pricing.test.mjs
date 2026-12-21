@@ -2887,6 +2887,8 @@ test('normalizeReasoningEffort canonicalizes aliases and never fabricates effort
   assert.equal(normalizeReasoningEffort('x_high'), 'XHigh');
   assert.equal(normalizeReasoningEffort('extra_high'), 'XHigh');
   assert.equal(normalizeReasoningEffort('extra-high'), 'XHigh');
+  assert.equal(normalizeReasoningEffort('extra high'), 'XHigh');
+  assert.equal(normalizeReasoningEffort('  Extra   High  '), 'XHigh');
   assert.equal(normalizeReasoningEffort('medium'), 'Medium');
   assert.equal(normalizeReasoningEffort('med'), 'Medium');
   assert.equal(normalizeReasoningEffort('low'), 'Low');
@@ -2917,6 +2919,8 @@ test('appendEffortToModel appends canonical effort once and is idempotent', () =
   assert.equal(appendEffortToModel('deepseek-v4.1-flash-free (High)', 'xhigh'), 'deepseek-v4.1-flash-free (High)');
   assert.equal(appendEffortToModel('DeepSeek V4.1 Flash (Free)', 'high'), 'DeepSeek V4.1 Flash (Free · High)');
   assert.equal(appendEffortToModel('DeepSeek V4.1 Flash (Free)', 'default'), 'DeepSeek V4.1 Flash (Free)');
+  assert.equal(appendEffortToModel('Model', 'extra high'), 'Model (XHigh)');
+  assert.equal(appendEffortToModel('Model (Extra High)', 'xhigh'), 'Model (Extra High)');
 });
 
 test('stripModelEffortLabel strips only recognized reasoning effort tokens from trailing parens', () => {
@@ -2940,9 +2944,21 @@ test('stripModelEffortLabel strips only recognized reasoning effort tokens from 
   assert.equal(stripModelEffortLabel('Gemini 4 Carbon (Preview)'), 'Gemini 4 Carbon (Preview)');
   assert.equal(stripModelEffortLabel('Gemini 4.1 (Free)'), 'Gemini 4.1 (Free)');
   assert.equal(stripModelEffortLabel('Model (Ultra)'), 'Model (Ultra)');
-  // Explicit effort enables stripping custom tiers (e.g. record.effort = 'Ultra').
-  assert.equal(stripModelEffortLabel('Model (Ultra)', 'ultra'), 'Model');
+  // Space-separated "Extra High" is recognized standalone and in composites.
+  assert.equal(stripModelEffortLabel('Gemini 4 Neon (Extra High)'), 'Gemini 4 Neon');
+  assert.equal(stripModelEffortLabel('Orchestrator (Hydrogen · Extra High)'), 'Orchestrator (Hydrogen)');
+  assert.equal(stripModelEffortLabel('DeepSeek V4.1 Flash (Free · Extra High)'), 'DeepSeek V4.1 Flash (Free)');
+  assert.equal(stripModelEffortLabel('Orchestrator (Hydrogen · High)'), 'Orchestrator (Hydrogen)');
+  // Explicit effort enables stripping custom tiers (e.g. record.effort = 'Warp'), but
+  // reserved non-effort qualifiers are never stripped even when explicitly passed.
+  assert.equal(stripModelEffortLabel('Model (Warp)', 'warp'), 'Model');
   assert.equal(stripModelEffortLabel('Model (Free · ultra_fast)', 'ULTRA_FAST'), 'Model (Free)');
+  assert.equal(stripModelEffortLabel('Model (Free)', 'free'), 'Model (Free)');
+  assert.equal(stripModelEffortLabel('Model (Preview)', 'preview'), 'Model (Preview)');
+  assert.equal(stripModelEffortLabel('Model (Neon)', 'neon'), 'Model (Neon)');
+  assert.equal(stripModelEffortLabel('Model (Hydrogen)', 'hydrogen'), 'Model (Hydrogen)');
+  assert.equal(stripModelEffortLabel('Model (Ultra)', 'ultra'), 'Model (Ultra)');
+  assert.equal(stripModelEffortLabel('Model (Free · Warp)', 'free'), 'Model (Free · Warp)');
   assert.equal(stripModelEffortLabel('  ', ''), '');
 });
 

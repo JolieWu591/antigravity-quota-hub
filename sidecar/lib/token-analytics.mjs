@@ -2157,11 +2157,19 @@ function mapAgyConversations(rawConversations, activeRegistry) {
       const billableWithSubagents = nonNeg(c.billableWithSubagents) || kpi.billable + subs.reduce((s, x) => s + x.billable, 0);
       const callsWithSubagents = nonNeg(c.callsWithSubagents) || kpi.calls + subs.reduce((s, x) => s + x.calls, 0);
       const costWithSubagents = roundCost(nonNeg(c.costWithSubagents) || kpi.costUsd + subs.reduce((s, x) => s + x.costUsd, 0));
+      const projectName = safeProjectName(c.project);
+      const rawKeySource = firstDefined(c.path, c.directory, c.cwd, c.key, c.projectKey, c.rawKey);
+      const projectKey =
+        rawKeySource && String(rawKeySource).trim() !== '__none__'
+          ? makeProjectKey(rawKeySource, projectName)
+          : makeProjectKey('', projectName);
+      const parentId = sanitizeId(c.parentId || c.parent_id);
       return {
         id: sanitizeId(c.id) || 'agy-conv',
         title: redactTitleCredentials(String(c.title || 'Antigravity 会话')).slice(0, 80),
-        project: safeProjectName(c.project),
-        projectKey: String(c.projectKey || makeProjectKey('', safeProjectName(c.project))),
+        project: projectName,
+        projectKey,
+        ...(parentId ? { parentId } : {}),
         platform: 'agy',
         pool: 'AGY',
         container: String(c.container || ''),
@@ -2181,6 +2189,8 @@ function mapAgyConversations(rawConversations, activeRegistry) {
 
 const agyProjectKeys = new WeakMap();
 const agyModelAliases = new WeakMap();
+const agyFullCatalogSeeded = new WeakMap();
+const AGY_FULL_CATALOG_TTL_MS = 5 * 60 * 1000;
 
 function getAgyModelAliases(embedManager) {
   if (!embedManager || (typeof embedManager !== 'object' && typeof embedManager !== 'function')) {
@@ -2274,6 +2284,31 @@ function mapAgyProjects(rawProjects, upstreamKeys) {
       ...finalizeKpi(acc),
     }))
     .sort((a, b) => b.totalTokens - a.totalTokens || b.calls - a.calls);
+}
+
+function addModelTokenWeight(modelWeights, model, weight) {
+  const name = String(model || '').trim();
+  if (!name) return;
+  modelWeights.set(name, (modelWeights.get(name) || 0) + nonNeg(weight));
+}
+
+function pickTopModelByWeight(modelWeights, fallback = '') {
+  let best = String(fallback || '');
+  let bestWeight = -1;
+  for (const [model, weight] of modelWeights.entries()) {
+    if (weight > bestWeight) {
+      bestWeight = weight;
+      best = model;
+    }
+  }
+  return best;
+}
+
+function mergeModelTokenWeights(target, source) {
+  if (!source) return;
+  for (const [model, weight] of source.entries()) {
+    target.set(model, (target.get(model) || 0) + nonNeg(weight));
+  }
 }
 
 function mergeAgyProbeResults(results, ctx, queriedRawNames = []) {
@@ -2390,7 +2425,8 @@ function mergeAgyProbeResults(results, ctx, queriedRawNames = []) {
 
   // Real upstream chuanban-token-analytics returns UNFILTERED `models` and `pools`
   // on every response regardless of `model` filter. Detect whether responses carry
-  // overlapping raw model catalogs so we NEVER double-count unfiltered models/pools.
+  // overlapping raw model catalogs or overlapping pool catalogs independently so we
+  // NEVER double-count unfiltered models/pools (even when filtered `models` is empty).
   const firstRawModels = new Set(Array.isArray(usable[0].rawModelNames) ? usable[0].rawModelNames : []);
   const queriedList = Array.isArray(queriedRawNames) ? queriedRawNames.filter(Boolean) : [];
   const upstreamReturnedUnfilteredCatalog =
@@ -2398,6 +2434,37 @@ function mergeAgyProbeResults(results, ctx, queriedRawNames = []) {
     usable.slice(1).some((r) =>
       Array.isArray(r.rawModelNames) && r.rawModelNames.some((raw) => firstRawModels.has(raw)),
     );
+
+  const getPoolKeys = (poolsList) => {
+    const keys = new Set();
+    for (const p of Array.isArray(poolsList) ? poolsList : []) {
+      if (!p || typeof p !== 'object' || !p.pool) continue;
+      keys.add(`${String(p.platform || 'agy')}\u0000${String(p.pool)}`);
+    }
+    return keys;
+  };
+  const firstNonEmptyPoolsIdx = usable.findIndex(
+    (r) => Array.isArray(r.pools) && r.pools.length > 0,
+  );
+  const firstPoolKeys =
+    firstNonEmptyPoolsIdx >= 0 ? getPoolKeys(usable[firstNonEmptyPoolsIdx].pools) : new Set();
+  let poolsOverlapAcrossResponses = false;
+  if (firstPoolKeys.size > 0 && usable.length >= 2) {
+    for (let i = 0; i < usable.length; i += 1) {
+      if (i === firstNonEmptyPoolsIdx) continue;
+      const keys = getPoolKeys(usable[i].pools);
+      if (keys.size === 0) continue;
+      for (const key of keys) {
+        if (firstPoolKeys.has(key)) {
+          poolsOverlapAcrossResponses = true;
+          break;
+        }
+      }
+      if (poolsOverlapAcrossResponses) break;
+    }
+  }
+  const upstreamReturnedUnfilteredPools =
+    upstreamReturnedUnfilteredCatalog || (usable.length >= 2 && poolsOverlapAcrossResponses);
 
   let models;
   if (upstreamReturnedUnfilteredCatalog) {
@@ -2434,8 +2501,9 @@ function mergeAgyProbeResults(results, ctx, queriedRawNames = []) {
   }
 
   let pools;
-  if (upstreamReturnedUnfilteredCatalog) {
-    pools = Array.isArray(usable[0].pools) ? usable[0].pools : [];
+  if (upstreamReturnedUnfilteredPools) {
+    const firstNonEmpty = usable.find((r) => Array.isArray(r.pools) && r.pools.length > 0);
+    pools = Array.isArray(firstNonEmpty?.pools) ? firstNonEmpty.pools : [];
   } else {
     const poolMap = new Map();
     for (const r of usable) {
@@ -2499,12 +2567,18 @@ function mergeAgyProbeResults(results, ctx, queriedRawNames = []) {
           base,
           acc: createKpiAccum(),
           subs: new Map(),
+          modelWeights: new Map(),
           lastTs: Number(c.lastTs) || 0,
         };
         convMap.set(key, entry);
       }
       if ((Number(c.lastTs) || 0) > entry.lastTs) entry.lastTs = Number(c.lastTs) || 0;
       if (!entry.base.topModel && c.topModel) entry.base.topModel = c.topModel;
+      if (c.topModel) {
+        const convWeight =
+          nonNeg(c.totalTokens) || nonNeg(c.weighted) || nonNeg(c.calls) || 1;
+        addModelTokenWeight(entry.modelWeights, c.topModel, convWeight);
+      }
       addKpiToAccum(entry.acc, normalizeAgyKpi(c));
       for (const sub of Array.isArray(c.subagents) ? c.subagents : []) {
         if (!sub || typeof sub !== 'object') continue;
@@ -2512,8 +2586,17 @@ function mergeAgyProbeResults(results, ctx, queriedRawNames = []) {
         subParentById.set(`${platform}:${subId}`, key);
         let subEntry = entry.subs.get(subId);
         if (!subEntry) {
-          subEntry = { base: { ...sub }, acc: createKpiAccum() };
+          subEntry = {
+            base: { ...sub },
+            acc: createKpiAccum(),
+            modelWeights: new Map(),
+          };
           entry.subs.set(subId, subEntry);
+        }
+        if (sub.topModel) {
+          const subWeight =
+            nonNeg(sub.totalTokens) || nonNeg(sub.weighted) || nonNeg(sub.calls) || 1;
+          addModelTokenWeight(subEntry.modelWeights, sub.topModel, subWeight);
         }
         addKpiToAccum(subEntry.acc, normalizeAgyKpi(sub));
       }
@@ -2528,9 +2611,14 @@ function mergeAgyProbeResults(results, ctx, queriedRawNames = []) {
       const parent = convMap.get(parentKey);
       let subEntry = parent.subs.get(entry.id);
       if (!subEntry) {
-        subEntry = { base: { ...entry.base, isSubagent: true }, acc: createKpiAccum() };
+        subEntry = {
+          base: { ...entry.base, isSubagent: true },
+          acc: createKpiAccum(),
+          modelWeights: new Map(),
+        };
         parent.subs.set(entry.id, subEntry);
       }
+      mergeModelTokenWeights(subEntry.modelWeights, entry.modelWeights);
       addKpiToAccum(subEntry.acc, finalizeKpi(entry.acc));
       convMap.delete(key);
     }
@@ -2576,14 +2664,16 @@ function mergeAgyProbeResults(results, ctx, queriedRawNames = []) {
     .sort((a, b) => b.totalTokens - a.totalTokens || b.calls - a.calls);
 
   const topConversations = Array.from(convMap.values())
-    .map(({ base, acc, subs, lastTs }) => {
+    .map(({ base, acc, subs, lastTs, modelWeights }) => {
       const kpiVal = finalizeKpi(acc);
-      const subagents = Array.from(subs.values()).map(({ base: subBase, acc: subAcc }) => ({
+      const subagents = Array.from(subs.values()).map(({ base: subBase, acc: subAcc, modelWeights: subWeights }) => ({
         ...subBase,
+        topModel: pickTopModelByWeight(subWeights, subBase.topModel),
         ...finalizeKpi(subAcc),
       }));
       return {
         ...base,
+        topModel: pickTopModelByWeight(modelWeights, base.topModel),
         lastTs,
         ...kpiVal,
         totalWithSubagents: kpiVal.total + subagents.reduce((s, x) => s + x.total, 0),
@@ -2673,6 +2763,35 @@ export async function probeAgyTokenAnalytics({
   const requestedModelFilter = String(model || '').trim();
   let rawModelFilter = requestedModelFilter;
   if (requestedModelFilter && !skipModelAlias) {
+    const requestedDisplay = toDisplayModel(requestedModelFilter, activeRegistry) || requestedModelFilter;
+    const requestedBase = stripModelEffortLabel(requestedDisplay);
+    const isMergedEffortlessQuery = requestedDisplay === requestedBase;
+    if (isMergedEffortlessQuery && rangeNorm !== 'all') {
+      const seeded = agyFullCatalogSeeded.get(embedManager);
+      const seededFresh =
+        seeded && Number.isFinite(seeded.at) && ctx.now - seeded.at < AGY_FULL_CATALOG_TTL_MS;
+      if (force || !seededFresh) {
+        // The 26-week heatmap spans far beyond a bounded range (e.g. 30d), so an
+        // effort-less merged-model query must seed aliases from the full `all`
+        // catalog once to discover every historical effort variant.
+        const fullCatalog = await probeAgyTokenAnalytics({
+          embedManager,
+          range: 'all',
+          dates: [],
+          pool: '',
+          model: '',
+          project: '',
+          force,
+          nowMs: ctx.now,
+          pricingRegistry: activeRegistry,
+          skipModelAlias: true,
+        });
+        if (!fullCatalog.available) return fullCatalog;
+        if (embedManager && (typeof embedManager === 'object' || typeof embedManager === 'function')) {
+          agyFullCatalogSeeded.set(embedManager, { at: ctx.now });
+        }
+      }
+    }
     if (!hasAgyModelAlias(aliases, requestedModelFilter, activeRegistry)) {
       const catalog = await probeAgyTokenAnalytics({
         embedManager,
@@ -3419,6 +3538,8 @@ function buildTokenView({
 
   const filterPool = String(filters.pool || '').trim();
   const filterModel = String(filters.model || '').trim();
+  const filterModelPlatform = String(filters.modelPlatform || '').trim().toLowerCase();
+  const filterModelTier = String(filters.modelTier || '').trim().toLowerCase();
   const filterProject = String(filters.project || '').trim();
   const filterTier = String(filters.tier || '').trim().toLowerCase();
   const activeRegistry = pricingRegistry || registry || getDefaultPricingRegistry();
@@ -3426,11 +3547,27 @@ function buildTokenView({
   const matchesTier = (r) => !filterTier || filterTier === 'all' || r.tier === filterTier;
   const matchesPool = (r) => !filterPool || recordPoolLabel(r) === filterPool;
   const matchesModel = (r) => {
-    if (!filterModel) return true;
-    if (r.model === filterModel) return true;
-    const displayModel = toDisplayModel(r.model, activeRegistry) || r.model;
-    if (displayModel === filterModel) return true;
-    return scope === 'all' && stripModelEffortLabel(displayModel, r.effort) === filterModel;
+    if (filterModel) {
+      let matched = false;
+      if (r.model === filterModel) {
+        matched = true;
+      } else {
+        const displayModel = toDisplayModel(r.model, activeRegistry) || r.model;
+        if (displayModel === filterModel) {
+          matched = true;
+        } else if (scope === 'all' && stripModelEffortLabel(displayModel, r.effort) === filterModel) {
+          matched = true;
+        }
+      }
+      if (!matched) return false;
+    }
+    if (filterModelPlatform && String(r.platform || '').toLowerCase() !== filterModelPlatform) {
+      return false;
+    }
+    if (filterModelTier && String(r.tier || '').toLowerCase() !== filterModelTier) {
+      return false;
+    }
+    return true;
   };
   const matchesProject = (r) =>
     !filterProject || r.projectKey === filterProject || r.projectName === filterProject;
@@ -3448,6 +3585,7 @@ function buildTokenView({
   const includeAgy =
     scope === 'all' &&
     Boolean(agy?.available) &&
+    (!filterModelPlatform || filterModelPlatform === 'agy') &&
     (!filterTier || filterTier === 'all') &&
     (!filterPool || filterPool.startsWith('AGY'));
 
@@ -3573,6 +3711,8 @@ function buildTokenView({
       dates: ctx.selectedDates,
       pool: filterPool || null,
       model: filterModel || null,
+      modelPlatform: filterModelPlatform || null,
+      modelTier: filterModelTier || null,
       project: filterProject || null,
       tier: filterTier || null,
     },
@@ -3620,6 +3760,8 @@ export async function collectHubTokenAnalytics({
   dates,
   pool,
   model,
+  modelPlatform,
+  modelTier,
   project,
   tier,
   force,
@@ -3631,6 +3773,9 @@ export async function collectHubTokenAnalytics({
   const ctx = buildRangeContext(range, nowMs, dates);
   const now = ctx.now;
   const reg = pricingRegistry || registry || null;
+  const filterModelPlatform = String(modelPlatform || '').trim().toLowerCase();
+  const shouldProbeAgy =
+    scopeNorm === 'all' && (!filterModelPlatform || filterModelPlatform === 'agy');
 
   const [codex, opc, agy] = await Promise.all([
     scopeNorm !== 'opc'
@@ -3652,7 +3797,7 @@ export async function collectHubTokenAnalytics({
           pricingRegistry: reg,
         })
       : null,
-    scopeNorm === 'all'
+    shouldProbeAgy
       ? probeAgyTokenAnalytics({
           embedManager,
           range: ctx.range,
@@ -3759,7 +3904,7 @@ export async function collectHubTokenAnalytics({
   const view = buildTokenView({
     scope: scopeNorm,
     ctx,
-    filters: { dates: ctx.selectedDates, pool, model, project, tier },
+    filters: { dates: ctx.selectedDates, pool, model, modelPlatform, modelTier, project, tier },
     gptAllRecords,
     opcAllRecords,
     agy,
