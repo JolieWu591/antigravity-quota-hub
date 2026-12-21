@@ -102,12 +102,23 @@
     return hex ? luminanceFromHex(hex[1]) : null;
   }
 
+  const HOST_FONT_FALLBACK_VAR_KEYS = new Set(['--font-sans', '--vscode-font-family', '--editor-font-family']);
+
   function collectHostThemeSnapshot() {
     const cs = typeof getComputedStyle === 'function' ? getComputedStyle(rootEl) : null;
     const vars = {};
     for (const key of HOST_THEME_VAR_KEYS) {
       const inlineVal = rootEl.style?.getPropertyValue?.(key) || '';
-      const val = String(inlineVal || cs?.getPropertyValue(key) || '').trim();
+      let val = String(inlineVal || cs?.getPropertyValue(key) || '').trim();
+      if (!val && HOST_FONT_FALLBACK_VAR_KEYS.has(key)) {
+        try {
+          const bodyVal =
+            document.body && typeof getComputedStyle === 'function'
+              ? getComputedStyle(document.body).getPropertyValue(key)
+              : '';
+          val = String(bodyVal || '').trim();
+        } catch {}
+      }
       if (val) vars[key] = val;
     }
     const mode = rootEl.dataset?.theme === 'dark' ? 'dark' : 'light';
@@ -283,6 +294,7 @@
         frame.style.height = `${clamped}px`;
         embedState.lastHeight = clamped;
       }
+      if (typeof revealEmbedFrame === 'function') revealEmbedFrame(target);
       return;
     }
     if (data.type === 'ag-sidecar-theme-request' || data.type === 'qh-embed-ready') {
@@ -527,6 +539,9 @@
       frame: null,
       watchdogTimer: null,
       needsReset: false,
+      needsSoftReset: false,
+      needsRefresh: false,
+      revealTimer: null,
       lastHeight: null,
       heightFallbackTimer: null,
       overflowed: false,
@@ -537,6 +552,9 @@
       frame: null,
       watchdogTimer: null,
       needsReset: false,
+      needsSoftReset: false,
+      needsRefresh: false,
+      revealTimer: null,
       lastHeight: null,
       heightFallbackTimer: null,
       overflowed: false,
@@ -590,6 +608,54 @@
     clearEmbedHeightFallback(target);
   }
 
+  function clearEmbedRevealTimer(target) {
+    const embedState = embedRuntime[target];
+    if (embedState?.revealTimer) {
+      clearTimeout(embedState.revealTimer);
+      embedState.revealTimer = null;
+    }
+  }
+
+  function revealEmbedFrame(target, expectedFrame = null) {
+    const embedState = embedRuntime[target];
+    if (!embedState) return;
+    if (expectedFrame && embedState.frame !== expectedFrame) return;
+    clearEmbedRevealTimer(target);
+    try {
+      embedState.frame?.classList?.remove?.('is-pending');
+    } catch {}
+  }
+
+  function refreshEmbed(target) {
+    const embedState = embedRuntime[target];
+    if (!embedState) return;
+    if (embedState.status === 'ready') {
+      const win = embedState.frame?.contentWindow;
+      if (win && typeof win.postMessage === 'function') {
+        try {
+          win.postMessage({ type: 'qh-embed-refresh' }, embedTargetOrigin());
+        } catch {}
+      }
+    }
+    embedState.needsRefresh = false;
+  }
+
+  function softResetEmbed(target) {
+    const embedState = embedRuntime[target];
+    if (!embedState) return;
+    const win = embedState.frame?.contentWindow;
+    if (embedState.status === 'ready' && win && typeof win.postMessage === 'function') {
+      try {
+        win.postMessage({ type: 'qh-embed-soft-reset' }, embedTargetOrigin());
+      } catch {}
+      embedState.needsSoftReset = false;
+      return;
+    }
+    if (embedState.status !== 'ready') {
+      embedState.needsSoftReset = false;
+    }
+  }
+
   function renderEmbedMessageCard(target, { title, message, meta = '', showShellLink = false, showRetry = true }) {
     const stateEl = document.querySelector(`[data-embed-state="${target}"]`);
     const stageEl = document.querySelector(`[data-embed-stage="${target}"]`);
@@ -615,6 +681,7 @@
 
   function handleEmbedCspFallback(target, reason) {
     clearEmbedWatchdog(target);
+    if (typeof clearEmbedRevealTimer === 'function') clearEmbedRevealTimer(target);
     const embedState = embedRuntime[target];
     if (embedState) embedState.status = 'csp_fallback';
     setEmbedBadge(target, '同页降级', 'warn');
@@ -643,15 +710,32 @@
     if (!force && embedState.status === 'ready') {
       let reloading = false;
       if ((reset || embedState.needsReset) && embedState.frame) {
+        const reloadFrame = embedState.frame;
         embedState.needsReset = false;
+        embedState.needsSoftReset = false;
         embedState.lastHeight = null;
         clearEmbedHeightFallback(target);
+        if (typeof clearEmbedRevealTimer === 'function') clearEmbedRevealTimer(target);
         try {
-          embedState.frame.src = buildEmbedUrl(target, { shell: false });
+          reloadFrame.classList?.add?.('is-pending');
+          reloadFrame.src = buildEmbedUrl(target, { shell: false });
           reloading = true;
         } catch {}
+        if (reloading) {
+          embedState.revealTimer = setTimeout(() => {
+            if (typeof revealEmbedFrame === 'function') revealEmbedFrame(target, reloadFrame);
+          }, 600);
+        }
       }
       if (!reloading) {
+        if (embedState.needsSoftReset) {
+          if (typeof softResetEmbed === 'function') softResetEmbed(target);
+          else embedState.needsSoftReset = false;
+        }
+        if (embedState.needsRefresh) {
+          if (typeof refreshEmbed === 'function') refreshEmbed(target);
+          else embedState.needsRefresh = false;
+        }
         try {
           const win = embedState.frame?.contentWindow;
           if (win && typeof win.postMessage === 'function') {
@@ -686,6 +770,7 @@
 
         const statusCode = typeof res?.status === 'number' ? res.status : data?.available === false ? 503 : 200;
         if (statusCode >= 400 || data?.available === false || data?.ok === false) {
+          clearEmbedRevealTimer(target);
           embedState.status = 'unavailable';
           setEmbedBadge(target, '不可用', 'warn');
           renderEmbedMessageCard(target, {
@@ -705,16 +790,19 @@
         stageEl.innerHTML = '';
         const frame = document.createElement('iframe');
         frame.className = 'qh-embed-frame';
+        frame.classList?.add?.('is-pending');
         frame.title = EMBED_META[target]?.title || target;
         frame.setAttribute('loading', 'eager');
         frame.setAttribute('scrolling', 'no');
         frame.src = buildEmbedUrl(target, { shell: false });
+        clearEmbedRevealTimer(target);
         embedState.frame = frame;
         embedState.lastHeight = null;
         embedState.overflowed = false;
         embedState.heightFallbackTimer = null;
 
         frame.addEventListener('load', () => {
+          if (embedState.frame !== frame) return;
           clearEmbedWatchdog(target);
           let blocked = false;
           let unavailableNode = null;
@@ -733,6 +821,7 @@
             return;
           }
           if (unavailableNode) {
+            clearEmbedRevealTimer(target);
             embedState.status = 'unavailable';
             setEmbedBadge(target, '不可用', 'warn');
             const detailText = String(unavailableNode.textContent || '').replace(/\s+/g, ' ').trim();
@@ -752,6 +841,7 @@
           if (stateEl) stateEl.hidden = true;
           stageEl.hidden = false;
           broadcastThemeToEmbeds();
+          if (typeof revealEmbedFrame === 'function') revealEmbedFrame(target);
           scheduleEmbedHeightFallback(target);
           try {
             const win = frame.contentWindow;
@@ -762,6 +852,7 @@
         });
 
         frame.addEventListener('error', () => {
+          if (embedState.frame !== frame) return;
           handleEmbedCspFallback(target, 'iframe_load_error');
         });
 
@@ -772,9 +863,13 @@
         }, 8000);
 
         stageEl.hidden = false;
-        if (stateEl) stateEl.hidden = true;
+        if (stateEl) stateEl.hidden = false;
         stageEl.appendChild(frame);
+        embedState.revealTimer = setTimeout(() => {
+          if (typeof revealEmbedFrame === 'function') revealEmbedFrame(target, frame);
+        }, 1200);
       } catch (err) {
+        clearEmbedRevealTimer(target);
         embedState.status = 'unavailable';
         setEmbedBadge(target, '不可用', 'warn');
         renderEmbedMessageCard(target, {
@@ -857,6 +952,7 @@
     loading: false,
     error: '',
     dataByScope: { all: null, gpt: null, opc: null },
+    lastTierByScope: { gpt: '', opc: '' },
     fetchSeq: 0,
     cardsSeq: 0,
     abortController: null,
@@ -1010,7 +1106,16 @@
     const scope = diagActiveScope();
     const tierBadge = document.getElementById('qh-diag-tier-badge');
     if (tierBadge) {
-      const headerTier = scope === 'all' ? '' : cards.find((c) => c.tierBadge)?.tierBadge || '';
+      let headerTier = '';
+      if (scope !== 'all') {
+        if (data) {
+          const resolvedTier = cards.find((c) => c.tierBadge)?.tierBadge || '';
+          if (diagState.lastTierByScope) diagState.lastTierByScope[scope] = resolvedTier;
+          headerTier = resolvedTier;
+        } else if (diagState.loading) {
+          headerTier = diagState.lastTierByScope?.[scope] || '';
+        }
+      }
       tierBadge.textContent = headerTier;
       tierBadge.hidden = !headerTier;
     }
@@ -5752,8 +5857,20 @@
     if (pricingState.open) closePricingDrawer({ restoreFocus: false });
     if (driftState.open) closeDriftDrawer({ restoreFocus: false });
     closeRmDrawer();
+    resetHubScrollPositions();
+    const prevEmbedKey = `${navState.primaryTab}:${navState.subTabs[navState.primaryTab]}`;
+    const prevEmbedTarget = PANEL_TO_EMBED[prevEmbedKey];
     navState.primaryTab = nextTab;
     navState.subTabs[nextTab] = DEFAULT_SUBTABS[nextTab];
+    const nextEmbedKey = `${navState.primaryTab}:${navState.subTabs[navState.primaryTab]}`;
+    const nextEmbedTarget = PANEL_TO_EMBED[nextEmbedKey];
+    if (prevEmbedTarget && prevEmbedTarget === nextEmbedTarget) {
+      softResetEmbed(nextEmbedTarget);
+      refreshEmbed(nextEmbedTarget);
+    } else if (prevEmbedTarget) {
+      embedRuntime[prevEmbedTarget].needsRefresh = true;
+      softResetEmbed(prevEmbedTarget);
+    }
     TAB_STATE_RESETTERS[nextTab]?.();
     renderNav();
   });
@@ -5767,10 +5884,22 @@
       if (pricingState.open) closePricingDrawer({ restoreFocus: false });
       if (driftState.open) closeDriftDrawer({ restoreFocus: false });
       closeRmDrawer();
+      resetHubScrollPositions();
+      const prevEmbedKey = `${navState.primaryTab}:${navState.subTabs[navState.primaryTab]}`;
+      const prevEmbedTarget = PANEL_TO_EMBED[prevEmbedKey];
       navState.primaryTab = groupKey;
       navState.subTabs[groupKey] = nextSub;
+      const nextEmbedKey = `${navState.primaryTab}:${navState.subTabs[navState.primaryTab]}`;
+      const nextEmbedTarget = PANEL_TO_EMBED[nextEmbedKey];
+      if (prevEmbedTarget && prevEmbedTarget === nextEmbedTarget) {
+        softResetEmbed(nextEmbedTarget);
+        refreshEmbed(nextEmbedTarget);
+      } else if (prevEmbedTarget) {
+        embedRuntime[prevEmbedTarget].needsRefresh = true;
+        softResetEmbed(prevEmbedTarget);
+      }
       TAB_STATE_RESETTERS[groupKey]?.();
-      renderNav({ resetEmbed: true });
+      renderNav();
     });
   }
 
@@ -6936,9 +7065,11 @@
       closeRmDrawer();
       navState.primaryTab = DEFAULT_PRIMARY_TAB;
       navState.subTabs = { ...DEFAULT_SUBTABS };
-      for (const embedState of Object.values(embedRuntime)) {
+      for (const [target, embedState] of Object.entries(embedRuntime)) {
         if (embedState && embedState.status === 'ready') {
-          embedState.needsReset = true;
+          embedState.needsSoftReset = true;
+          embedState.needsRefresh = true;
+          softResetEmbed(target);
         }
       }
       resetDiagViewState();

@@ -306,6 +306,55 @@ export function buildEmbedPreloadScript(targetId) {
     return null;
   }
 
+  function isSafeParentFontFamily(value) {
+    if (typeof value !== 'string') return '';
+    var trimmed = value.trim();
+    if (!trimmed) return '';
+    if (trimmed.indexOf(';') !== -1 || trimmed.indexOf('{') !== -1 || trimmed.indexOf('}') !== -1) return '';
+    var lower = trimmed.toLowerCase();
+    if (lower.indexOf('url(') !== -1 || lower.indexOf('expression(') !== -1) return '';
+    return trimmed;
+  }
+
+  function applyParentFontFamily(value) {
+    var safe = isSafeParentFontFamily(value);
+    if (!safe) return;
+    try {
+      var docEl = document.documentElement;
+      if (!docEl || !docEl.style || typeof docEl.style.setProperty !== 'function') return;
+      docEl.style.setProperty('--qh-parent-font-sans', safe);
+    } catch {}
+  }
+
+  function syncParentFontFamily(parentWinArg, fallbackComputed) {
+    try {
+      var parentWin = parentWinArg || getParentSafe();
+      if (!parentWin) return;
+      var fontFamily = '';
+      try {
+        var parentBody = parentWin.document && parentWin.document.body;
+        if (parentBody && typeof parentWin.getComputedStyle === 'function') {
+          var bodyComputed = parentWin.getComputedStyle(parentBody);
+          if (bodyComputed && typeof bodyComputed.fontFamily === 'string') {
+            fontFamily = bodyComputed.fontFamily;
+          }
+        }
+      } catch {}
+      if (!String(fontFamily || '').trim()) {
+        try {
+          var rootComputed = fallbackComputed;
+          if (!rootComputed && typeof parentWin.getComputedStyle === 'function' && parentWin.document && parentWin.document.documentElement) {
+            rootComputed = parentWin.getComputedStyle(parentWin.document.documentElement);
+          }
+          if (rootComputed && typeof rootComputed.fontFamily === 'string') {
+            fontFamily = rootComputed.fontFamily;
+          }
+        } catch {}
+      }
+      applyParentFontFamily(fontFamily);
+    } catch {}
+  }
+
   function syncFromParentDocument() {
     var parentWin = getParentSafe();
     if (!parentWin) return;
@@ -329,6 +378,7 @@ export function buildEmbedPreloadScript(targetId) {
       if (parentTheme === 'dark' || parentTheme === 'light') {
         applyThemeMode(parentTheme);
       }
+      syncParentFontFamily(parentWin, computed);
     } catch {}
   }
 
@@ -351,6 +401,7 @@ export function buildEmbedPreloadScript(targetId) {
       }
       var mode = inferThemeMode(body) || inferThemeMode(data);
       if (mode) applyThemeMode(mode);
+      syncParentFontFamily();
     }
   });
 
@@ -363,15 +414,298 @@ export function buildEmbedPreloadScript(targetId) {
     } catch {}
   }
 
+  function findEmbedElement(selector) {
+    try {
+      if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+        return document.querySelector(selector);
+      }
+    } catch {}
+    return null;
+  }
+
+  function clickIfInactive(selector) {
+    try {
+      var el = findEmbedElement(selector);
+      if (!el) return false;
+      if (el.hidden) return false;
+      if (el.classList && typeof el.classList.contains === 'function') {
+        if (el.classList.contains('active')) return false;
+        if (el.classList.contains('hidden')) return false;
+      }
+      if (typeof el.click === 'function') {
+        el.click();
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  function scrollEmbedToTop() {
+    try {
+      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+        window.scrollTo(0, 0);
+      }
+    } catch {}
+    try {
+      if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+        var scrollers = document.querySelectorAll('.diag-table-scroll, .heatmap-scroll');
+        if (scrollers && typeof scrollers.length === 'number') {
+          for (var i = 0; i < scrollers.length; i += 1) {
+            var scroller = scrollers[i];
+            if (!scroller) continue;
+            scroller.scrollLeft = 0;
+            scroller.scrollTop = 0;
+          }
+        }
+      }
+    } catch {}
+  }
+
+  var softResetSeq = 0;
+  var softResetTimer = null;
+  var softResetInputHooked = false;
+
+  function cancelSoftResetTimer() {
+    if (softResetTimer !== null) {
+      try {
+        clearTimeout(softResetTimer);
+      } catch {}
+      softResetTimer = null;
+    }
+  }
+
+  function hookSoftResetUserInput() {
+    if (softResetInputHooked) return;
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    var onUserInput = function () {
+      softResetSeq += 1;
+      cancelSoftResetTimer();
+    };
+    var attached = false;
+    try {
+      document.addEventListener('pointerdown', onUserInput, { passive: true });
+      attached = true;
+    } catch {}
+    try {
+      document.addEventListener('keydown', onUserInput, { passive: true });
+      attached = true;
+    } catch {}
+    if (attached) softResetInputHooked = true;
+  }
+
+  function dispatchEmbedEvent(el, type, init) {
+    if (!el || typeof el.dispatchEvent !== 'function') return;
+    try {
+      var eventObj;
+      if (typeof Event === 'function') {
+        eventObj = new Event(type, init || { bubbles: true });
+      } else {
+        eventObj = { type: type, bubbles: Boolean(init && init.bubbles) };
+      }
+      el.dispatchEvent(eventObj);
+    } catch {}
+  }
+
+  function dispatchEmbedKeydown(el, key) {
+    if (!el || typeof el.dispatchEvent !== 'function') return;
+    try {
+      var eventObj;
+      if (typeof KeyboardEvent === 'function') {
+        eventObj = new KeyboardEvent('keydown', { key: key, bubbles: true });
+      } else {
+        eventObj = { type: 'keydown', key: key, bubbles: true };
+      }
+      el.dispatchEvent(eventObj);
+    } catch {}
+  }
+
+  function clearTokenActiveFilters() {
+    try {
+      var filtersBar = findEmbedElement('#active-filters-bar');
+      if (!filtersBar) return;
+      if (filtersBar.hidden) return;
+      if (
+        filtersBar.classList &&
+        typeof filtersBar.classList.contains === 'function' &&
+        filtersBar.classList.contains('hidden')
+      ) {
+        return;
+      }
+      var clearChip = findEmbedElement('#active-filters-bar .filter-chip-clear');
+      if (clearChip && typeof clearChip.click === 'function') {
+        clearChip.click();
+      }
+    } catch {}
+  }
+
+  function performEmbedRefresh() {
+    if (TARGET_ID === 'diag') {
+      try {
+        var diagRefresh = findEmbedElement('#ag-diag-refresh-all');
+        if (
+          diagRefresh &&
+          !diagRefresh.disabled &&
+          !(diagRefresh.classList && typeof diagRefresh.classList.contains === 'function' && diagRefresh.classList.contains('spinning')) &&
+          typeof diagRefresh.click === 'function'
+        ) {
+          diagRefresh.click();
+        }
+      } catch {}
+      return;
+    }
+    if (TARGET_ID === 'token') {
+      try {
+        var tokenRefresh = findEmbedElement('#refresh-btn');
+        if (
+          tokenRefresh &&
+          !tokenRefresh.disabled &&
+          !(tokenRefresh.classList && typeof tokenRefresh.classList.contains === 'function' && tokenRefresh.classList.contains('spinning')) &&
+          typeof tokenRefresh.click === 'function'
+        ) {
+          tokenRefresh.click();
+        }
+      } catch {}
+    }
+  }
+
+  function performEmbedSoftReset() {
+    cancelSoftResetTimer();
+    hookSoftResetUserInput();
+    if (TARGET_ID === 'diag') {
+      softResetSeq += 1;
+      try {
+        var searchInput = findEmbedElement('#ag-diag-search');
+        if (searchInput && String(searchInput.value || '') !== '') {
+          searchInput.value = '';
+          dispatchEmbedEvent(searchInput, 'input', { bubbles: true });
+        }
+      } catch {}
+      try {
+        var resetAll = findEmbedElement('#ag-diag-reset-all');
+        if (resetAll && !resetAll.hidden && typeof resetAll.click === 'function') {
+          resetAll.click();
+        }
+      } catch {}
+      clickIfInactive('#ag-diag-range-sw [data-drange="1h"]');
+      clickIfInactive('#ag-diag-status-sw [data-dst="all"]');
+      try {
+        var sortSel = findEmbedElement('#ag-diag-sort-sel');
+        if (sortSel && String(sortSel.value || '') !== 'time_desc') {
+          sortSel.value = 'time_desc';
+          dispatchEmbedEvent(sortSel, 'change', { bubbles: true });
+        }
+      } catch {}
+      try {
+        if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+          var expandedRows = document.querySelectorAll('.diag-row-clickable.is-expanded, tr.diag-row-expanded');
+          if (expandedRows && typeof expandedRows.length === 'number') {
+            for (var r = 0; r < expandedRows.length; r += 1) {
+              var row = expandedRows[r];
+              if (row && typeof row.click === 'function') {
+                try {
+                  row.click();
+                } catch {}
+              }
+            }
+          }
+        }
+      } catch {}
+      var pageNeedsReset = false;
+      try {
+        var pageInput = findEmbedElement('#ag-diag-page-input');
+        if (pageInput && String(pageInput.value || '').trim() !== '1') {
+          pageNeedsReset = true;
+          pageInput.value = '1';
+          dispatchEmbedKeydown(pageInput, 'Enter');
+        }
+      } catch {}
+      if (pageNeedsReset) {
+        try {
+          var pageOneBtn = findEmbedElement('[data-diag-page="1"]');
+          if (pageOneBtn && !pageOneBtn.disabled && !pageOneBtn.hidden && typeof pageOneBtn.click === 'function') {
+            pageOneBtn.click();
+          }
+        } catch {}
+      }
+      try {
+        var fxPill = findEmbedElement('#ag-diag-fx-pill');
+        if (
+          fxPill &&
+          fxPill.classList &&
+          typeof fxPill.classList.contains === 'function' &&
+          fxPill.classList.contains('active') &&
+          typeof fxPill.click === 'function'
+        ) {
+          fxPill.click();
+        }
+      } catch {}
+      scrollEmbedToTop();
+      requestEmbedHeightReport();
+      return;
+    }
+    if (TARGET_ID === 'token') {
+      var mySeq = ++softResetSeq;
+      clearTokenActiveFilters();
+      clickIfInactive('#range-group [data-range="30d"]');
+      clickIfInactive('#metric-group [data-metric="weighted"]');
+      try {
+        var scopeGroup = findEmbedElement('#scope-group');
+        if (
+          scopeGroup &&
+          !scopeGroup.hidden &&
+          !(scopeGroup.classList && typeof scopeGroup.classList.contains === 'function' && scopeGroup.classList.contains('hidden'))
+        ) {
+          clickIfInactive('#scope-group [data-scope="all"]');
+        }
+      } catch {}
+      clickIfInactive('#daily-mode-group [data-dmode="heatmap"]');
+      clickIfInactive('.tabs [data-tab="models"]');
+      clickIfInactive('[data-mgroup="model"]');
+      try {
+        var quotaToggle = findEmbedElement('#quota-toggle-btn');
+        if (
+          quotaToggle &&
+          typeof quotaToggle.getAttribute === 'function' &&
+          quotaToggle.getAttribute('aria-expanded') === 'true' &&
+          typeof quotaToggle.click === 'function'
+        ) {
+          quotaToggle.click();
+        }
+      } catch {}
+      scrollEmbedToTop();
+      requestEmbedHeightReport();
+      softResetTimer = setTimeout(function () {
+        softResetTimer = null;
+        if (mySeq !== softResetSeq) return;
+        clearTokenActiveFilters();
+        clickIfInactive('[data-mgroup="model"]');
+        scrollEmbedToTop();
+      }, 220);
+    }
+  }
+
+  hookSoftResetUserInput();
+
   window.addEventListener('message', function (event) {
     var data = event && event.data;
     if (!data || typeof data !== 'object') return;
-    if (data.type !== 'qh-embed-height-request' && data.type !== 'qh-embed-scroll-mode') return;
+    if (
+      data.type !== 'qh-embed-height-request' &&
+      data.type !== 'qh-embed-scroll-mode' &&
+      data.type !== 'qh-embed-soft-reset' &&
+      data.type !== 'qh-embed-refresh'
+    ) {
+      return;
+    }
     var parentWin = getParentSafe();
     if (!parentWin || event.source !== parentWin) return;
     if (!(targetOrigin === '*' || !event.origin || event.origin === targetOrigin)) return;
     if (data.type === 'qh-embed-height-request') {
       requestEmbedHeightReport();
+    } else if (data.type === 'qh-embed-soft-reset') {
+      performEmbedSoftReset();
+    } else if (data.type === 'qh-embed-refresh') {
+      performEmbedRefresh();
     } else if (document && document.documentElement && document.documentElement.classList && typeof document.documentElement.classList.toggle === 'function') {
       document.documentElement.classList.toggle('qh-embed-allow-scroll', Boolean(data.scroll));
     }
@@ -607,6 +941,29 @@ export function buildEmbedPreloadScript(targetId) {
     } catch {}
   }
 
+  function ensureSeamStyleHeadObserver(styleParent) {
+    if (!styleParent || typeof MutationObserver !== 'function' || window.__qhEmbedStyleHeadObserver) return;
+    try {
+      var headObserver = new MutationObserver(function () {
+        try {
+          var el = typeof document.getElementById === 'function' ? document.getElementById('qh-embed-seam-style') : null;
+          if (!el || typeof styleParent.appendChild !== 'function') return;
+          var last = null;
+          if (styleParent.lastChild !== undefined) {
+            last = styleParent.lastChild;
+          } else if (styleParent.children && typeof styleParent.children.length === 'number' && styleParent.children.length > 0) {
+            last = styleParent.children[styleParent.children.length - 1];
+          }
+          if (last !== el) {
+            styleParent.appendChild(el);
+          }
+        } catch {}
+      });
+      headObserver.observe(styleParent, { childList: true });
+      window.__qhEmbedStyleHeadObserver = headObserver;
+    } catch {}
+  }
+
   function mountSeamlessEmbedStyle() {
     if (isShellMode() || typeof document === 'undefined') return;
     try {
@@ -618,25 +975,30 @@ export function buildEmbedPreloadScript(targetId) {
         // Re-append at the end of head so the seam stylesheet wins the cascade after
         // late <link rel="stylesheet"> tags (styles.css / app.css).
         styleParent.appendChild(existingStyle);
+        ensureSeamStyleHeadObserver(styleParent);
         return;
       }
       if (typeof document.createElement !== 'function') return;
       var rules = [
         'html:root, html:root body { height: auto !important; min-height: 0 !important; overflow-y: hidden !important; background: transparent !important; background-color: transparent !important; }',
+        'html:root, html:root body { font-family: var(--qh-parent-font-sans, var(--diag-font-sans, var(--font-sans, sans-serif))) !important; }',
         'html.qh-embed-allow-scroll, html.qh-embed-allow-scroll body { overflow-y: auto !important; }',
+        'button, input, select, textarea, .quota-pill-btn, .search-input, .sort-select { font-family: inherit !important; }',
       ];
       if (TARGET_ID === 'diag') {
         rules = rules.concat([
           '.diag-shell { max-width: none !important; min-height: 0 !important; width: 100% !important; margin: 0 !important; }',
           '.diag-topbar { position: static !important; padding: 0 !important; min-height: 40px !important; align-items: center !important; border-bottom: 0 !important; background: transparent !important; backdrop-filter: none !important; margin-bottom: 12px !important; }',
-          '.diag-logo { width: 22px !important; height: 22px !important; }',
+          '.diag-logo { width: 22px !important; height: 22px !important; display: block !important; }',
+          '.diag-brand-line { min-height: 20px !important; }',
           '.diag-brand-copy { gap: 2px !important; }',
-          '.diag-brand-title { font-size: 14px !important; font-weight: 650 !important; line-height: 1.3 !important; }',
-          '.diag-brand-sub { font-size: 11.5px !important; line-height: 1.4 !important; }',
+          '.diag-brand-title { font-size: 14px !important; font-weight: 600 !important; line-height: 20px !important; letter-spacing: -0.01em !important; }',
+          '.diag-brand-sub { font-size: 11.5px !important; line-height: 16px !important; }',
           '.diag-top-left { flex: 1 1 220px !important; min-width: 0 !important; }',
           '.diag-top-right { flex: 0 1 auto !important; max-width: 100% !important; gap: 6px !important; }',
           '.diag-brand-sub { display: block !important; white-space: normal !important; overflow: visible !important; text-overflow: clip !important; }',
-          '.diag-root { padding: 0 !important; }',
+          '.diag-root { padding: 0 !important; gap: 12px !important; }',
+          '#ag-diag-drawer-zone:empty, #ag-diag-banner-zone:empty { display: none !important; }',
         ]);
       } else if (TARGET_ID === 'token') {
         rules = rules.concat([
@@ -647,19 +1009,27 @@ export function buildEmbedPreloadScript(targetId) {
           '.brand { align-items: center !important; gap: 9px !important; }',
           '.brand { flex: 1 1 220px !important; min-width: 0 !important; }',
           '.topbar-actions { flex: 0 1 auto !important; flex-wrap: wrap !important; max-width: 100% !important; justify-content: flex-end !important; gap: 6px !important; }',
-          '.controls-row { gap: 8px !important; }',
-          '.seg-btn { padding: 4px 8px !important; }',
-          '.brand-logo { width: 22px !important; height: 22px !important; margin-top: 0 !important; }',
+          '.controls-row { display: grid !important; grid-template-columns: 1fr auto 1fr !important; align-items: center !important; gap: 8px !important; }',
+          '.controls-row > #range-group { justify-self: start !important; }',
+          '.controls-row > #metric-group { justify-self: center !important; }',
+          '.controls-row > #scope-group { justify-self: end !important; }',
+          '@media (max-width: 788px) { .controls-row { display: flex !important; flex-wrap: wrap !important; align-items: center !important; justify-content: space-between !important; gap: 8px !important; } .controls-row > #range-group, .controls-row > #metric-group, .controls-row > #scope-group { justify-self: auto !important; } }',
+          '.segmented:not(.compact) .seg-btn { font-family: inherit !important; padding: 4px 8px !important; }',
+          '.segmented.compact .seg-btn { font-family: inherit !important; padding: 2px 7px !important; font-size: 11px !important; }',
+          '.seg-btn.active { font-weight: 600 !important; }',
+          '.brand-logo { width: 22px !important; height: 22px !important; margin-top: 0 !important; display: block !important; }',
+          '.brand-line { min-height: 20px !important; gap: 6px !important; }',
           '.brand-copy { gap: 2px !important; }',
-          '.brand-title { font-size: 14px !important; font-weight: 650 !important; line-height: 1.3 !important; }',
-          '.brand-sub { font-size: 11.5px !important; line-height: 1.4 !important; }',
-          '.content { padding: 0 !important; }',
+          '.brand-title { font-size: 14px !important; font-weight: 600 !important; line-height: 20px !important; letter-spacing: -0.01em !important; }',
+          '.brand-sub { font-size: 11.5px !important; line-height: 16px !important; }',
+          '.content { padding: 0 !important; gap: 12px !important; }',
         ]);
       }
       var styleEl = document.createElement('style');
       styleEl.id = 'qh-embed-seam-style';
       styleEl.textContent = rules.join('\\n');
       styleParent.appendChild(styleEl);
+      ensureSeamStyleHeadObserver(styleParent);
     } catch {}
   }
 
