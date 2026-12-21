@@ -742,6 +742,49 @@ export function normalizeReasoningEffort(raw) {
   return key.charAt(0).toUpperCase() + key.slice(1);
 }
 
+function isReasoningEffortToken(token, explicitEffort) {
+  const key = String(token ?? '').trim().toLowerCase();
+  if (!key) return false;
+  if (Object.prototype.hasOwnProperty.call(REASONING_EFFORT_ALIASES, key)) return true;
+  if (REASONING_EFFORT_EMPTY_VALUES.has(key)) return true;
+  if (explicitEffort && normalizeReasoningEffort(key) === explicitEffort) return true;
+  return false;
+}
+
+/**
+ * Strip ONLY recognized reasoning-effort tokens from trailing parenthetical
+ * groups, preserving non-effort qualifiers (`Free`, `Neon`, `Carbon`,
+ * `Preview`, version numbers, etc.). Combined groups split on `·` keep the
+ * non-effort remainder: `DeepSeek V4.1 Flash (Free · High)` -> `DeepSeek V4.1
+ * Flash (Free)`; `Orchestrator (Neon · High)` -> `Orchestrator (Neon)`.
+ *
+ * @param {unknown} rawModel
+ * @param {unknown} [explicitEffort]
+ * @returns {string}
+ */
+export function stripModelEffortLabel(rawModel, explicitEffort = '') {
+  let text = String(rawModel ?? '').trim();
+  if (!text) return '';
+  const explicit = normalizeReasoningEffort(explicitEffort);
+  for (;;) {
+    const match = text.match(/\s*\(([^()]*)\)\s*$/);
+    if (!match) break;
+    const inner = match[1].trim();
+    if (!inner) break;
+    const parts = inner
+      .split(/\s*·\s*/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (parts.length === 0) break;
+    const kept = parts.filter((part) => !isReasoningEffortToken(part, explicit));
+    if (kept.length === parts.length) break;
+    const base = text.slice(0, text.length - match[0].length).trimEnd();
+    text = kept.length === 0 ? base : `${base} (${kept.join(' · ')})`.trim();
+    if (!text) break;
+  }
+  return text;
+}
+
 function parseModelTierParenInner(inner) {
   const raw = String(inner ?? '').trim();
   if (!raw) return { free: false, effort: '' };

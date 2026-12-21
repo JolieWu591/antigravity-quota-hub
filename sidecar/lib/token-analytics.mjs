@@ -11,6 +11,7 @@ import {
   getDefaultPricingRegistry,
   normalizeReasoningEffort,
   resolveModelPricing,
+  stripModelEffortLabel,
 } from './pricing.mjs';
 
 function toDisplayModel(rawModel, pricingRegistry) {
@@ -2205,10 +2206,19 @@ function resolveAgyRawModelNames(rawSet, requestedModel, activeRegistry) {
   if (!rawSet || !requestedModel) return [];
   const req = String(requestedModel);
   const reqDisplay = toDisplayModel(req, activeRegistry) || req;
+  const reqBase = stripModelEffortLabel(reqDisplay);
+  // Only widen an effort-less base-model query (e.g. "Gemini 4 Neon" or
+  // "Orchestrator (Neon)") to every raw effort variant. Explicit effort
+  // queries such as "Gemini Neon (High)" stay exact.
+  const widenToEffortVariants = reqDisplay === reqBase;
   const matched = new Set();
   for (const rawName of rawSet) {
     const displayName = toDisplayModel(rawName, activeRegistry) || rawName;
     if (rawName === req || displayName === req || displayName === reqDisplay) {
+      matched.add(rawName);
+      continue;
+    }
+    if (widenToEffortVariants && stripModelEffortLabel(displayName) === reqBase) {
       matched.add(rawName);
     }
   }
@@ -2963,10 +2973,12 @@ function dayHasAgy(keys) {
 function buildModelRanking(records, extraModels = [], options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
   const activeRegistry = opts.pricingRegistry || opts.registry || getDefaultPricingRegistry();
-  const normalizeModel = (rawModel) => {
+  const normalizeModel = (rawModel, explicitEffort = '') => {
     const raw = String(rawModel || 'unknown');
     if (!opts.normalizeModelNames) return raw;
-    return toDisplayModel(raw, activeRegistry) || raw;
+    const display = toDisplayModel(raw, activeRegistry) || raw;
+    if (!opts.mergeEffort) return display;
+    return stripModelEffortLabel(display, explicitEffort);
   };
   const map = new Map();
   const ensure = (platform, tier, model, rateModel) => {
@@ -2990,7 +3002,7 @@ function buildModelRanking(records, extraModels = [], options = {}) {
     const acc = ensure(
       record.platform,
       record.tier,
-      normalizeModel(record.model),
+      normalizeModel(record.model, record.effort),
       record.model,
     );
     addRecordToAccum(acc, record);
@@ -3000,7 +3012,7 @@ function buildModelRanking(records, extraModels = [], options = {}) {
     const acc = ensure(
       String(entry.platform || 'agy'),
       String(entry.tier || entry.platform || 'agy'),
-      normalizeModel(entry.model),
+      normalizeModel(entry.model, entry.effort || entry.reasoning_effort || ''),
       entry.rawModel || entry.model,
     );
     addKpiToAccum(acc, normalizeAgyKpi(entry));
@@ -3413,8 +3425,13 @@ function buildTokenView({
 
   const matchesTier = (r) => !filterTier || filterTier === 'all' || r.tier === filterTier;
   const matchesPool = (r) => !filterPool || recordPoolLabel(r) === filterPool;
-  const matchesModel = (r) =>
-    !filterModel || r.model === filterModel || toDisplayModel(r.model, activeRegistry) === filterModel;
+  const matchesModel = (r) => {
+    if (!filterModel) return true;
+    if (r.model === filterModel) return true;
+    const displayModel = toDisplayModel(r.model, activeRegistry) || r.model;
+    if (displayModel === filterModel) return true;
+    return scope === 'all' && stripModelEffortLabel(displayModel, r.effort) === filterModel;
+  };
   const matchesProject = (r) =>
     !filterProject || r.projectKey === filterProject || r.projectName === filterProject;
 
@@ -3529,7 +3546,12 @@ function buildTokenView({
   const models = buildModelRanking(
     modelScopeRecords,
     includeAgy ? agy?.models || [] : [],
-    { pricingRegistry: activeRegistry, nowMs: ctx.now, normalizeModelNames: true },
+    {
+      pricingRegistry: activeRegistry,
+      nowMs: ctx.now,
+      normalizeModelNames: true,
+      mergeEffort: scope === 'all',
+    },
   );
   const scenarios = buildViewScenarios(matchedRangeRecords, includeAgy ? agy?.scenarios || [] : []);
   const projects = buildViewProjects(projectScopeRecords, includeAgy ? agy?.projects || [] : []);

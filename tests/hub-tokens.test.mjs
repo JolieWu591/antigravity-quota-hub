@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import vm from 'node:vm';
 
 import { createQuotaServer, startQuotaSidecar } from '../sidecar/server.mjs';
 
@@ -518,6 +519,103 @@ test('GET /api/hub/tokens invalidates range cache across GMT+8 midnight rollover
   const afterMidnight = await fetch(`http://127.0.0.1:${port}/api/hub/tokens?range=today`).then((r) => r.json());
   assert.equal(afterMidnight.ext.kpi.totalTokens, 0);
   assert.equal(afterMidnight.summary.heatmap.days[181].date, '2026-12-16');
+});
+
+test('Token 统计 model rows omit platform icons on single-platform scopes but keep them in 三端总览', () => {
+  const js = fs.readFileSync(path.resolve('sidecar/ui/hub.js'), 'utf8');
+  const start = js.indexOf("    if (taState.tab === 'models') {");
+  const end = js.indexOf("    if (taState.tab === 'scenarios') {");
+  assert.ok(start >= 0 && end > start, 'models breakdown block must exist in hub.js');
+  const block = js.slice(start, end);
+  const render = new Function(
+    'document',
+    'taState',
+    'taActiveScope',
+    'taMetricVal',
+    'taFmtMetric',
+    'escapeHtml',
+    'formalizePlatformPoolTitle',
+    'fmtMoney',
+    'fmtTok',
+    'fmtPct',
+    'taRowOutput',
+    'taCacheRate',
+    'taRenderStackedBar',
+    'platformBaseKey',
+    'platformBaseDisplayName',
+    'platformSubPoolTag',
+    'platformIconHtml',
+    'view',
+    `const tb = document.getElementById('qh-ta-tab-toolbar');
+     const panel = document.getElementById('qh-ta-tab-panel');
+     if (!tb || !panel) return;
+     ${block}`,
+  );
+  const renderForScope = (scope, models) => {
+    const panel = { innerHTML: '' };
+    const toolbar = { hidden: false, innerHTML: '' };
+    render(
+      {
+        getElementById: (id) =>
+          id === 'qh-ta-tab-panel' ? panel : id === 'qh-ta-tab-toolbar' ? toolbar : null,
+      },
+      { tab: 'models', modelGroup: 'models', pool: '', model: '', metric: 'weighted' },
+      () => scope,
+      (row) => Number(row.weighted) || 0,
+      (v) => String(v),
+      (v) => String(v ?? ''),
+      (v) => String(v ?? ''),
+      (v) => `$${Number(v || 0).toFixed(2)}`,
+      (v) => String(v),
+      (v) => `${v}`,
+      (row) => Number(row.output) || 0,
+      () => 0.5,
+      () => '<div class="ta-bar-track"></div>',
+      (id) => {
+        const key = String(id || '').trim().toLowerCase();
+        if (key === 'opc' || key === 'opc-go' || key === 'opc-zen') return 'opc';
+        if (key === 'agy') return 'agy';
+        if (key === 'gpt') return 'gpt';
+        return '';
+      },
+      (id) => {
+        const key = String(id || '').trim().toLowerCase();
+        if (key === 'agy') return 'Antigravity';
+        if (key === 'gpt') return 'Codex';
+        if (key === 'opc') return 'OpenCode';
+        return String(id || '');
+      },
+      (id) => {
+        const key = String(id || '').trim().toLowerCase();
+        if (key === 'opc-go') return 'Go';
+        if (key === 'opc-zen') return 'Zen';
+        return '';
+      },
+      (id) => `<span class="qh-inline-brand-icon qh-logo-${id}">ICON</span>`,
+      { pools: [], models, scenarios: [], projects: [] },
+    );
+    return panel.innerHTML;
+  };
+  const models = [
+    { model: 'GPT-6.3 Astra', platform: 'gpt', tier: 'gpt', label: 'Codex', weighted: 3000, calls: 3, costUsd: 0.1, input: 10, cacheRead: 0, output: 5 },
+    { model: 'DeepSeek V4.1 Flash', platform: 'opc', tier: 'opc-go', label: 'OpenCode · Go', weighted: 2000, calls: 2, costUsd: 0.05, input: 10, cacheRead: 0, output: 5 },
+    { model: 'DeepSeek V4.1 Flash (Free)', platform: 'opc', tier: 'opc-zen', label: 'OpenCode · Zen', weighted: 1000, calls: 1, costUsd: 0.01, input: 10, cacheRead: 0, output: 5 },
+    { model: 'Gemini Neon', platform: 'agy', tier: 'agy', label: 'Antigravity', weighted: 500, calls: 1, costUsd: 0.02, input: 10, cacheRead: 0, output: 5 },
+  ];
+  const stripRows = (html) => html.slice(html.indexOf('<div class="ta-bar-list">'));
+
+  const allHtml = renderForScope('all', models);
+  assert.ok(stripRows(allHtml).includes('<span class="ta-pool-tag"><span class="qh-inline-brand-icon'), '三端总览 keeps platform icons in model-row pills');
+  assert.ok(allHtml.includes('<span class="ta-tier-tag">Go</span>') && allHtml.includes('<span class="ta-tier-tag">Zen</span>'));
+
+  for (const scope of ['gpt', 'opc']) {
+    const scopeHtml = stripRows(renderForScope(scope, models));
+    assert.ok(scopeHtml.includes('<span class="ta-pool-tag"><span>'), `${scope} renders pure text platform pill`);
+    assert.equal(scopeHtml.includes('qh-inline-brand-icon'), false, `${scope} single-platform model rows must omit platform icon`);
+  }
+  const opcHtml = stripRows(renderForScope('opc', models));
+  assert.ok(opcHtml.includes('<span class="ta-tier-tag">Go</span>'), 'OpenCode keeps Go tier pill');
+  assert.ok(opcHtml.includes('<span class="ta-tier-tag">Zen</span>'), 'OpenCode keeps Zen tier pill');
 });
 
 test('startQuotaSidecar registers /api/hub/tokens on SidecarApp and UI assets expose dual token views', async (t) => {

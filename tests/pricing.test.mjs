@@ -36,6 +36,7 @@ import {
   readCodexLiveModelsDetailed,
   resolveModelPricing,
   sanitizeBrandSvg,
+  stripModelEffortLabel,
 } from '../sidecar/lib/pricing.mjs';
 
 function makeTempDir(t) {
@@ -2916,6 +2917,33 @@ test('appendEffortToModel appends canonical effort once and is idempotent', () =
   assert.equal(appendEffortToModel('deepseek-v4.1-flash-free (High)', 'xhigh'), 'deepseek-v4.1-flash-free (High)');
   assert.equal(appendEffortToModel('DeepSeek V4.1 Flash (Free)', 'high'), 'DeepSeek V4.1 Flash (Free · High)');
   assert.equal(appendEffortToModel('DeepSeek V4.1 Flash (Free)', 'default'), 'DeepSeek V4.1 Flash (Free)');
+});
+
+test('stripModelEffortLabel strips only recognized reasoning effort tokens from trailing parens', () => {
+  assert.equal(stripModelEffortLabel('DeepSeek V4.1 Flash (Free · High)'), 'DeepSeek V4.1 Flash (Free)');
+  assert.equal(stripModelEffortLabel('Orchestrator (Neon · High)'), 'Orchestrator (Neon)');
+  assert.equal(stripModelEffortLabel('GPT-6.3-Astra (High)'), 'GPT-6.3-Astra');
+  assert.equal(stripModelEffortLabel('GPT-6.3-Astra (Medium)'), 'GPT-6.3-Astra');
+  assert.equal(stripModelEffortLabel('GPT-6.3-Astra (Low)'), 'GPT-6.3-Astra');
+  assert.equal(stripModelEffortLabel('GPT-6.3-Astra (XHigh)'), 'GPT-6.3-Astra');
+  assert.equal(stripModelEffortLabel('GPT-6.3-Astra (Thinking)'), 'GPT-6.3-Astra');
+  assert.equal(stripModelEffortLabel('GPT-6.3-Astra (Minimal)'), 'GPT-6.3-Astra');
+  assert.equal(stripModelEffortLabel('GPT-6.3-Astra (Max)'), 'GPT-6.3-Astra');
+  assert.equal(stripModelEffortLabel('GPT-6.3-Astra (Default)'), 'GPT-6.3-Astra');
+  assert.equal(stripModelEffortLabel('DeepSeek V4.1 Flash (Free)'), 'DeepSeek V4.1 Flash (Free)');
+  assert.equal(stripModelEffortLabel('Orchestrator (Neon)'), 'Orchestrator (Neon)');
+  // Multiple trailing parens: only effort groups are removed.
+  assert.equal(stripModelEffortLabel('Model (Free) (High)'), 'Model (Free)');
+  assert.equal(stripModelEffortLabel('Model (High) (Free)'), 'Model (High) (Free)');
+  // Non-effort qualifiers, preview tags, version numbers and unknown tiers stay intact.
+  assert.equal(stripModelEffortLabel('Model (Neon · High)'), 'Model (Neon)');
+  assert.equal(stripModelEffortLabel('Gemini 4 Carbon (Preview)'), 'Gemini 4 Carbon (Preview)');
+  assert.equal(stripModelEffortLabel('Gemini 4.1 (Free)'), 'Gemini 4.1 (Free)');
+  assert.equal(stripModelEffortLabel('Model (Ultra)'), 'Model (Ultra)');
+  // Explicit effort enables stripping custom tiers (e.g. record.effort = 'Ultra').
+  assert.equal(stripModelEffortLabel('Model (Ultra)', 'ultra'), 'Model');
+  assert.equal(stripModelEffortLabel('Model (Free · ultra_fast)', 'ULTRA_FAST'), 'Model (Free)');
+  assert.equal(stripModelEffortLabel('  ', ''), '');
 });
 
 test('formatModelDisplayName merges free and effort suffixes and formats reasoning models cleanly', () => {

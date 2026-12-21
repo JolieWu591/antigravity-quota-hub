@@ -2745,7 +2745,7 @@
                     : '');
             }
             const poolBadge = rawPoolTag
-              ? `<span class="ta-pool-tag">${platformIconHtml(inferredBaseKey, 'qh-inline-brand-icon qh-inline-brand-icon--sm')}<span>${escapeHtml(rawPoolTag)}</span></span>`
+              ? `<span class="ta-pool-tag">${taActiveScope() === 'all' ? platformIconHtml(inferredBaseKey, 'qh-inline-brand-icon qh-inline-brand-icon--sm') : ''}<span>${escapeHtml(rawPoolTag)}</span></span>`
               : '';
             const tierBadge = subPoolTag ? `<span class="ta-tier-tag">${escapeHtml(subPoolTag)}</span>` : '';
             const attr = isPool

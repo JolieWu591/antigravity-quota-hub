@@ -66,7 +66,18 @@ function createMockDom({
         this._className = String(v || '');
       },
       classList: null,
-      style: {},
+      style: {
+        setProperty(k, v) {
+          this[k] = String(v);
+        },
+        getPropertyValue(k) {
+          return Object.prototype.hasOwnProperty.call(this, k) ? String(this[k]) : '';
+        },
+        removeProperty(k) {
+          if (Object.prototype.hasOwnProperty.call(this, k)) delete this[k];
+          return '';
+        },
+      },
       textContent: '',
       value: '',
       type: '',
@@ -2032,5 +2043,278 @@ test('sidecar popover header parity: OpenCode renders 模型配额 + Go/Zen with
     assert.equal(gptTt.querySelector('.ag-ext-tier-badge').textContent, 'Plus');
   } finally {
     goTimeoutEnv.teardown();
+  }
+});
+
+test('regression: compact sidebar CSS mirrors QUOTA_BAR_PRO 6px gap, upstream typography, local defaults and card-fade colors', () => {
+  const css = fs.readFileSync(BAR_CSS_PATH, 'utf8');
+  const compactBtnRule = (
+    css.match(/\.ag-ext-wrap:not\(\[data-compact="1"\]\) \.ag-ext-btn\[data-style="compact"\]\s*\{[^}]*\}/) || ['']
+  )[0];
+  assert.ok(compactBtnRule.length > 0, 'compact button base rule must exist');
+  assert.match(compactBtnRule, /gap:\s*6px/);
+  assert.equal(/gap:\s*5px/.test(compactBtnRule), false, 'compact button gap must mirror QUOTA_BAR_PRO 6px');
+
+  // Anti-clipping compact text rule stays intact.
+  const compactTextRule = (css.match(/\.ag-ext-wrap \.ag-ext-compact-text\s*\{[^}]*\}/) || [''])[0];
+  assert.ok(compactTextRule.length > 0, 'compact text block must exist');
+  assert.match(compactTextRule, /gap:\s*5px/);
+  assert.match(compactTextRule, /min-width:\s*max-content/);
+  assert.match(compactTextRule, /overflow:\s*visible/);
+  assert.match(compactTextRule, /white-space:\s*nowrap/);
+
+  const fontStack = '"SF Compact Display", "Google Sans Flex", "仓耳云黑", "TsangerYunHei", "AgSarasaUI", "Sarasa UI SC", sans-serif';
+
+  const upstreamBtnRule = (
+    css.match(
+      /\.ag-ext-wrap\[data-ui-skin="upstream"\] \.ag-ext-btn,\s*\n#ag-ext-drag-ghost\[data-ui-skin="upstream"\] \.ag-ext-btn\s*\{[^}]*\}/,
+    ) || ['']
+  )[0];
+  assert.ok(upstreamBtnRule.length > 0, 'upstream skin button font-family rule must exist');
+  assert.ok(
+    upstreamBtnRule.includes(`font-family: var(--ag-ext-btn-font-family, ${fontStack});`),
+    'upstream button font stack must match QUOTA_BAR_PRO',
+  );
+
+  const upstreamValRule = (
+    css.match(
+      /\.ag-ext-wrap\[data-ui-skin="upstream"\] \.ag-ext-btn \.ag-ext-compact-val,\s*\n#ag-ext-drag-ghost\[data-ui-skin="upstream"\] \.ag-ext-compact-val\s*\{[^}]*\}/,
+    ) || ['']
+  )[0];
+  assert.ok(upstreamValRule.length > 0, 'upstream compact-val typography rule must exist');
+  assert.ok(upstreamValRule.includes(`font-family: var(--ag-ext-val-font-family, ${fontStack});`));
+  assert.match(upstreamValRule, /font-size:\s*var\(--ag-ext-val-font-size,\s*12\.5px\)/);
+  assert.match(upstreamValRule, /font-weight:\s*var\(--ag-ext-val-font-weight,\s*400\)/);
+  assert.match(upstreamValRule, /font-variation-settings:\s*var\(--ag-ext-val-font-variation,\s*"wdth" 80\)/);
+  assert.match(upstreamValRule, /letter-spacing:\s*var\(--ag-ext-val-letter-spacing,\s*0\.01em\)/);
+  assert.match(upstreamValRule, /min-width:\s*var\(--ag-ext-val-min-width,\s*28px\)/);
+
+  const localValRule = (
+    css.match(
+      /\.ag-ext-wrap:not\(\[data-ui-skin="upstream"\]\) \.ag-ext-btn \.ag-ext-compact-val,\s*\n#ag-ext-drag-ghost:not\(\[data-ui-skin="upstream"\]\) \.ag-ext-compact-val\s*\{[^}]*\}/,
+    ) || ['']
+  )[0];
+  assert.ok(localValRule.length > 0, 'local-skin compact-val typography rule must exist');
+  assert.match(localValRule, /font-family:\s*var\(--ag-ext-val-font-family,\s*inherit\)/);
+  assert.match(localValRule, /font-size:\s*var\(--ag-ext-val-font-size,\s*1em\)/);
+  assert.match(localValRule, /font-weight:\s*var\(--ag-ext-val-font-weight,\s*inherit\)/);
+  assert.match(localValRule, /font-variation-settings:\s*var\(--ag-ext-val-font-variation,\s*normal\)/);
+  assert.match(localValRule, /letter-spacing:\s*var\(--ag-ext-val-letter-spacing,\s*normal\)/);
+  assert.match(localValRule, /min-width:\s*var\(--ag-ext-val-min-width,\s*0\)/);
+
+  const fadeRestRule = (
+    css.match(
+      /\.ag-ext-wrap\[data-ui-skin="upstream"\] \.ag-ext-btn\[data-card-fade="1"\] \.ag-ext-compact-val,\s*\n#ag-ext-drag-ghost\[data-ui-skin="upstream"\]\[data-card-fade="1"\] \.ag-ext-compact-val\s*\{[^}]*\}/,
+    ) || ['']
+  )[0];
+  assert.ok(fadeRestRule.length > 0, 'upstream card-fade rest color rule must exist');
+  assert.match(fadeRestRule, /color:\s*var\(--ag-qb-rest-pct,\s*inherit\)/);
+  assert.match(
+    css,
+    /\.ag-ext-wrap\[data-ui-skin="upstream"\] \.ag-ext-btn\[data-card-fade="1"\] \.ag-ext-compact-val\[data-level="warn"\][^}]*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--ag-qb-rest-pct,\s*currentColor\) 76%,\s*var\(--ag-qb-warn,\s*#C9822B\) 24%\)/,
+  );
+  assert.match(
+    css,
+    /\.ag-ext-wrap\[data-ui-skin="upstream"\] \.ag-ext-btn\[data-card-fade="1"\] \.ag-ext-compact-val\[data-level="crit"\][^}]*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--ag-qb-rest-pct,\s*currentColor\) 62%,\s*var\(--ag-qb-crit,\s*#C84B3E\) 38%\)/,
+  );
+  assert.match(
+    css,
+    /\.ag-ext-wrap\[data-ui-skin="upstream"\] \.ag-ext-btn\[data-card-fade="1"\]:hover \.ag-ext-compact-val[^}]*\{[^}]*color:\s*var\(--ag-qb-text,\s*#2C2A29\)/,
+  );
+  assert.match(
+    css,
+    /\.ag-ext-wrap\[data-ui-skin="upstream"\] \.ag-ext-btn\[data-card-fade="1"\]:hover \.ag-ext-compact-val\[data-level="warn"\][^}]*\{[^}]*color:\s*var\(--ag-qb-warn,\s*#C9822B\)/,
+  );
+  assert.match(
+    css,
+    /\.ag-ext-wrap\[data-ui-skin="upstream"\] \.ag-ext-btn\[data-card-fade="1"\]:hover \.ag-ext-compact-val\[data-level="crit"\][^}]*\{[^}]*color:\s*var\(--ag-qb-crit,\s*#C84B3E\)/,
+  );
+
+  const warnRule = (
+    css.match(
+      /\.ag-ext-wrap \.ag-ext-compact-val\[data-level="warn"\],[\s\S]*?\.ag-ext-compact-val\[data-level="warn"\]\s*\{[^}]*\}/,
+    ) || ['']
+  )[0];
+  assert.ok(warnRule.length > 0, 'warn compact-val rule must exist');
+  assert.ok(warnRule.includes('.ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn .ag-ext-compact-val[data-level="warn"]'));
+  assert.match(warnRule, /color:\s*var\(--ag-qb-compact-warn,\s*#B8843B\)/);
+  assert.match(warnRule, /opacity:\s*1/);
+  assert.match(warnRule, /font-weight:\s*500/);
+
+  const critRule = (
+    css.match(
+      /\.ag-ext-wrap \.ag-ext-compact-val\[data-level="crit"\],[\s\S]*?\.ag-ext-compact-val\[data-level="crit"\]\s*\{[^}]*\}/,
+    ) || ['']
+  )[0];
+  assert.ok(critRule.length > 0, 'crit compact-val rule must exist');
+  assert.ok(critRule.includes('.ag-ext-wrap[data-ui-skin="upstream"] .ag-ext-btn .ag-ext-compact-val[data-level="crit"]'));
+  assert.match(critRule, /color:\s*var\(--ag-qb-compact-crit,\s*#B84A3E\)/);
+  assert.match(critRule, /opacity:\s*1/);
+  assert.match(critRule, /font-weight:\s*500/);
+});
+
+test('regression: compact rows sync live upstream skin, fontFamily and --ag-ext-val-* typography then clear on reset', () => {
+  const NOW = Date.parse('2026-12-19T15:50:00.000Z');
+  const agyBtnFontFamily =
+    '"SF Compact Display", "Google Sans Flex", "仓耳云黑", "TsangerYunHei", "AgSarasaUI", "Sarasa UI SC", sans-serif';
+  const valFontFamily = '"SF Compact Display", sans-serif';
+  const env = bootBar({
+    nowMs: NOW,
+    withAgyWrap: true,
+    withAgyCompactBtn: true,
+    agyCompactStyle: {
+      height: 32,
+      paddingLeft: '11px',
+      paddingRight: '11px',
+      paddingTop: '6px',
+      paddingBottom: '6px',
+      gap: '6px',
+      fontSize: '13px',
+      fontWeight: '400',
+      lineHeight: '20px',
+      letterSpacing: '0.01em',
+      fontFamily: agyBtnFontFamily,
+      borderRadius: '9px',
+    },
+    agyWrapStyle: { marginLeft: '4px', marginRight: '4px', paddingLeft: '2px', paddingRight: '2px' },
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: { ok: true, rem5h: 40, rem7d: 30 },
+      resetCards: [],
+    },
+  });
+  try {
+    const agyWrap = env.documentObj.getElementById('ag-sidebar-quota-wrap');
+    agyWrap.setAttribute('data-ui-skin', 'upstream');
+    const agyBtn = env.documentObj.getElementById('ag-sidebar-quota-btn');
+    const valEl = env.documentObj.createElement('span');
+    valEl.className = 'ag-qb-compact-val';
+    valEl._computedStyle = {
+      fontFamily: valFontFamily,
+      fontSize: '12.5px',
+      fontWeight: '400',
+      fontVariationSettings: '"wdth" 80',
+      letterSpacing: '0.01em',
+      minWidth: '28px',
+    };
+    agyBtn.appendChild(valEl);
+
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact', cardFade: true }));
+    env.runSyncTick();
+
+    const gptWrap = env.documentObj.getElementById('ag-ext-quota-gpt');
+    const opcWrap = env.documentObj.getElementById('ag-ext-quota-opc');
+    const gptBtn = gptWrap.querySelector('.ag-ext-btn');
+    const opcBtn = opcWrap.querySelector('.ag-ext-btn');
+    for (const wrap of [gptWrap, opcWrap]) {
+      assert.equal(wrap.getAttribute('data-ui-skin'), 'upstream');
+      assert.equal(wrap.getAttribute('data-card-fade'), '1');
+      const btn = wrap.querySelector('.ag-ext-btn');
+      assert.equal(btn.getAttribute('data-card-fade'), '1');
+      assert.equal(btn.style.fontFamily, agyBtnFontFamily);
+      assert.equal(btn.style.paddingTop, '6px');
+      assert.equal(btn.style.paddingBottom, '6px');
+      assert.equal(btn.style.lineHeight, '20px');
+      assert.equal(btn.style.letterSpacing, '0.01em');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-family'), valFontFamily);
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-size'), '12.5px');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-weight'), '400');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-variation'), '"wdth" 80');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-letter-spacing'), '0.01em');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-min-width'), '28px');
+    }
+    assert.deepEqual(
+      [
+        gptBtn.style.fontFamily,
+        gptBtn.style.getPropertyValue('--ag-ext-val-font-family'),
+        gptBtn.style.getPropertyValue('--ag-ext-val-min-width'),
+      ],
+      [
+        opcBtn.style.fontFamily,
+        opcBtn.style.getPropertyValue('--ag-ext-val-font-family'),
+        opcBtn.style.getPropertyValue('--ag-ext-val-min-width'),
+      ],
+      'Codex and OpenCode rows must mirror live upstream typography identically',
+    );
+
+    // Switching to bar style resets inline mirrored typography + custom properties.
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'bar', cardFade: true }));
+    env.runSyncTick();
+    for (const wrap of [gptWrap, opcWrap]) {
+      const btn = wrap.querySelector('.ag-ext-btn');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-family'), '');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-size'), '');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-weight'), '');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-variation'), '');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-letter-spacing'), '');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-min-width'), '');
+      assert.equal(btn.style.fontFamily || '', '');
+      assert.equal(btn.style.paddingTop || '', '');
+      assert.equal(btn.style.paddingBottom || '', '');
+      assert.equal(btn.style.lineHeight || '', '');
+      assert.equal(btn.style.letterSpacing || '', '');
+    }
+
+    // Live source without .ag-qb-compact-val must clear previously mirrored custom properties.
+    valEl.remove();
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact', cardFade: true }));
+    env.runSyncTick();
+    for (const wrap of [gptWrap, opcWrap]) {
+      const btn = wrap.querySelector('.ag-ext-btn');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-family'), '');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-font-size'), '');
+      assert.equal(btn.style.getPropertyValue('--ag-ext-val-min-width'), '');
+    }
+  } finally {
+    env.teardown();
+  }
+});
+
+test('regression: live #ag-sidebar-quota-wrap skin dominates stale prefs and resyncs on attribute change', () => {
+  const NOW = Date.parse('2026-12-19T15:50:00.000Z');
+  const env = bootBar({
+    nowMs: NOW,
+    withAgyWrap: true,
+    withAgyCompactBtn: true,
+    agyCompactStyle: {
+      height: 32,
+      paddingLeft: '11px',
+      paddingRight: '11px',
+      gap: '6px',
+      fontSize: '13px',
+      fontWeight: '400',
+      borderRadius: '9px',
+    },
+    cachedQuota: {
+      ok: true,
+      gpt: { ok: true, rem5h: 80, rem7d: 60 },
+      opc: { ok: true, rem5h: 40, rem7d: 30 },
+      resetCards: [],
+    },
+  });
+  try {
+    const agyWrap = env.documentObj.getElementById('ag-sidebar-quota-wrap');
+    agyWrap.setAttribute('data-ui-skin', 'local');
+    env.storage.set('ag-local-ui-quota-prefs-v1', JSON.stringify({ style: 'compact', upstreamSkin: true, cardFade: true }));
+    env.runSyncTick();
+    for (const id of ['ag-ext-quota-gpt', 'ag-ext-quota-opc']) {
+      const wrap = env.documentObj.getElementById(id);
+      assert.equal(wrap.getAttribute('data-ui-skin'), 'local');
+      assert.equal(wrap.getAttribute('data-card-fade'), '0');
+      assert.equal(wrap.querySelector('.ag-ext-btn').getAttribute('data-card-fade'), '0');
+    }
+
+    // Live attribute change must trigger re-sync on the 450ms tick.
+    agyWrap.setAttribute('data-ui-skin', 'upstream');
+    env.runSyncTick();
+    for (const id of ['ag-ext-quota-gpt', 'ag-ext-quota-opc']) {
+      const wrap = env.documentObj.getElementById(id);
+      assert.equal(wrap.getAttribute('data-ui-skin'), 'upstream');
+      assert.equal(wrap.getAttribute('data-card-fade'), '1');
+      assert.equal(wrap.querySelector('.ag-ext-btn').getAttribute('data-card-fade'), '1');
+    }
+  } finally {
+    env.teardown();
   }
 });

@@ -2246,7 +2246,8 @@ test('AGY model ranking merges historical and renamed aliases into one official 
 
   const neonRows = result.view.models.filter((m) => m.model.includes('Neon'));
   assert.equal(neonRows.length, 1);
-  assert.equal(neonRows[0].model, 'Gemini Neon (High)');
+  assert.equal(neonRows[0].model, 'Gemini Neon');
+  assert.equal(result.view.models.some((m) => m.model === 'Gemini Neon (High)'), false);
   assert.equal(result.view.models.some((m) => m.model === 'Gemini 4 Neon (High)'), false);
   assert.equal(neonRows[0].totalTokens, 3000);
   assert.equal(neonRows[0].netTokens, 1200);
@@ -2337,7 +2338,7 @@ test('clicking a normalized AGY model fans out concurrent raw upstream queries a
   assert.equal(result.view.kpi.calls, 6);
   assert.equal(result.view.kpi.costUsd, 0.07);
   assert.equal(result.view.models.length, 1);
-  assert.equal(result.view.models[0].model, 'Gemini Neon (High)');
+  assert.equal(result.view.models[0].model, 'Gemini Neon');
   assert.equal(result.view.models[0].totalTokens, 3000);
   assert.equal(result.view.models[0].weighted, 6000);
   assert.equal(result.view.models[0].calls, 6);
@@ -2425,7 +2426,7 @@ test('injected liveDisplayNames immediately rename historical AGY models in Quot
     execImpl: () => '{"models":[]}',
   });
   assert.equal(result.view.models.length, 1);
-  assert.equal(result.view.models[0].model, 'Gemini 5 Neon (High)');
+  assert.equal(result.view.models[0].model, 'Gemini 5 Neon');
   assert.equal(result.view.topConversations[0].topModel, 'Gemini 5 Neon (High)');
 });
 
@@ -2503,7 +2504,7 @@ test('Codex review regressions: unfiltered AGY models/pools never double on mult
   });
   assert.equal(expanded.view.kpi.calls, 5);
   assert.equal(expanded.view.kpi.conversations, 1, 'shared conversation across aliases must not double-count');
-  assert.equal(expanded.view.models.find((m) => m.model === 'Gemini Neon (High)')?.calls, 5, 'unfiltered upstream models must not double');
+  assert.equal(expanded.view.models.find((m) => m.model === 'Gemini Neon')?.calls, 5, 'unfiltered upstream models must not double');
   assert.equal(expanded.view.pools.find((p) => p.pool === 'AGY · Gemini')?.calls, 5, 'unfiltered upstream pools must not double');
   assert.equal(expanded.view.heatmap.days.find((d) => d.date === TODAY_KEY)?.topProject, 'proj-new');
 
@@ -3047,4 +3048,244 @@ test('token analytics OpenCode session_message parent variant fallback and expli
   assert.equal(hub.view.kpi.calls, 3);
   assert.ok(hub.view.models.some((m) => m.model === 'DeepSeek V4.1 Flash (High)'));
   assert.ok(hub.view.models.some((m) => m.model === 'DeepSeek V4.1 Flash'));
+});
+
+test('scope=all merges reasoning effort variants per platform/tier and filters across all variants while single-platform scopes keep effort split', async (t) => {
+  const root = makeTempDir(t);
+  const codexDir = path.join(root, 'codex');
+  const dataDir = path.join(root, 'data');
+  const dbPath = path.join(root, 'opencode.db');
+
+  // Codex: same model with High / Medium / Low effort -> ONE merged row in scope=all.
+  writeCodexFile(codexDir, path.join('2026', '12', 'merged.jsonl'), [
+    sessionMeta('merged-gpt', 'C:\\repo\\merged', '2026-12-15T01:00:00.000Z'),
+    { timestamp: '2026-12-15T01:00:00.000Z', type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: 'high' } },
+    tokenUsageRecord(
+      '2026-12-15T01:00:00.000Z',
+      { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100, total_tokens: 1100 },
+      { model: 'gpt-6.3-astra' },
+    ),
+    { timestamp: '2026-12-15T01:05:00.000Z', type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: 'medium' } },
+    tokenUsageRecord(
+      '2026-12-15T01:05:00.000Z',
+      { input_tokens: 200, cached_input_tokens: 0, output_tokens: 20, total_tokens: 220 },
+      { model: 'gpt-6.3-astra' },
+    ),
+    { timestamp: '2026-12-15T01:10:00.000Z', type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: 'low' } },
+    tokenUsageRecord(
+      '2026-12-15T01:10:00.000Z',
+      { input_tokens: 300, cached_input_tokens: 0, output_tokens: 30, total_tokens: 330 },
+      { model: 'gpt-6.3-astra' },
+    ),
+  ]);
+
+  // OpenCode: Go has High + default; Zen has High + default -> separate Go/Zen merged rows.
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, title TEXT);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.prepare('INSERT INTO session_v2 VALUES (?, ?, ?)').run('merged-opc', 'D:\\repo\\merged', 'Merged OPC');
+    const ins = db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)');
+    const addMsg = (id, minutes, data) =>
+      ins.run(id, 'merged-opc', 'assistant', Date.parse('2026-12-15T02:00:00.000Z') + minutes * 60_000, JSON.stringify(data));
+    addMsg('opc-go-high', 0, {
+      model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash', variant: 'high' },
+      tokens: { input: 1000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } },
+    });
+    addMsg('opc-go-default', 1, {
+      model: { providerID: 'opencode-go', id: 'deepseek-v4.1-flash', variant: 'default' },
+      tokens: { input: 400, output: 40, reasoning: 0, cache: { read: 0, write: 0 } },
+    });
+    addMsg('opc-zen-high', 2, {
+      model: { providerID: 'opencode', id: 'deepseek-v4.1-flash-free', variant: 'high' },
+      tokens: { input: 600, output: 60, reasoning: 0, cache: { read: 0, write: 0 } },
+    });
+    addMsg('opc-zen-default', 3, {
+      model: { providerID: 'opencode', id: 'deepseek-v4.1-flash-free', variant: 'default' },
+      tokens: { input: 200, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+    });
+  } finally {
+    db.close();
+  }
+
+  // AGY: effort variants for the same base models across Gemini / Orchestrator / Claude.
+  const agyVariants = {
+    'Gemini 4 Neon (High)': { pool: 'Gemini', total: 400, weighted: 1000, calls: 2, costUsd: 0.04 },
+    'Gemini 4 Neon (Low)': { pool: 'Gemini', total: 200, weighted: 500, calls: 1, costUsd: 0.02 },
+    'Orchestrator (Neon · High)': { pool: 'Gemini', total: 100, weighted: 300, calls: 1, costUsd: 0.01 },
+    'Claude Sonnet 5.5 (High)': { pool: 'Claude', total: 50, weighted: 200, calls: 1, costUsd: 0.01 },
+  };
+  const requestedModels = [];
+  const buildAgyPayload = (modelFilter) => {
+    const entries = modelFilter
+      ? Object.hasOwn(agyVariants, modelFilter)
+        ? [[modelFilter, agyVariants[modelFilter]]]
+        : []
+      : Object.entries(agyVariants);
+    if (entries.length === 0) return null;
+    const sums = entries.reduce(
+      (acc, [, v]) => ({
+        total: acc.total + v.total,
+        weighted: acc.weighted + v.weighted,
+        calls: acc.calls + v.calls,
+        costUsd: acc.costUsd + v.costUsd,
+      }),
+      { total: 0, weighted: 0, calls: 0, costUsd: 0 },
+    );
+    return {
+      kpi: {
+        totalTokens: sums.total,
+        inputTokens: sums.total,
+        cacheReadTokens: 0,
+        outputTokens: 0,
+        thinkingTokens: 0,
+        billableTokens: sums.total,
+        weighted: sums.weighted,
+        calls: sums.calls,
+        costUsd: sums.costUsd,
+        conversations: entries.length,
+        activeDays: 1,
+      },
+      heatmap: [{ date: TODAY_KEY, weighted: sums.weighted, total: sums.total, billable: sums.total, calls: sums.calls, costUsd: sums.costUsd }],
+      pools: entries.map(([m, v]) => ({ pool: v.pool, weighted: v.weighted, total: v.total, billable: v.total, calls: v.calls, costUsd: v.costUsd, _m: m })).map(({ _m, ...p }) => p),
+      models: entries.map(([m, v]) => ({
+        model: m,
+        pool: v.pool,
+        weighted: v.weighted,
+        totalTokens: v.total,
+        billable: v.total,
+        input: v.total,
+        cacheRead: 0,
+        output: 0,
+        calls: v.calls,
+        costUsd: v.costUsd,
+      })),
+      topConversations: entries.map(([m, v]) => ({
+        id: `agy-conv-${m}`,
+        title: `Conv ${m}`,
+        project: 'agy-app',
+        topModel: m,
+        weighted: v.weighted,
+        totalTokens: v.total,
+        billable: v.total,
+        calls: v.calls,
+        costUsd: v.costUsd,
+      })),
+    };
+  };
+  const embedManager = {
+    getStatus: () => ({ token: { installed: true } }),
+    proxyApi: async (_target, apiPath) => {
+      const params = new URL(`http://x${apiPath}`).searchParams;
+      const model = params.get('model') || '';
+      if (model) requestedModels.push(model);
+      const payload = buildAgyPayload(model);
+      if (!payload) return { status: 404, body: '{}' };
+      return { status: 200, body: JSON.stringify(payload) };
+    },
+  };
+  const baseOpts = {
+    codexDir,
+    dataDir,
+    openCodeDbPath: dbPath,
+    embedManager,
+    range: '30d',
+    nowMs: NOW,
+    execImpl: () => '{"models":[]}',
+  };
+
+  // 1. 三端总览 (scope=all): merge effort variants per (platform, tier, base model).
+  const all = await collectHubTokenAnalytics({ ...baseOpts, scope: 'all' });
+  const findRow = (payload, platform, tier, model) =>
+    payload.view.models.find((m) => m.platform === platform && m.tier === tier && m.model === model);
+
+  const gptRow = findRow(all, 'gpt', 'gpt', 'GPT-6.3 Astra');
+  assert.ok(gptRow, 'GPT-6.3 Astra variants must merge into one row');
+  assert.equal(gptRow.totalTokens, 1100 + 220 + 330);
+  assert.equal(gptRow.calls, 3);
+  assert.equal(all.view.models.filter((m) => m.platform === 'gpt').length, 1, 'no effort-split GPT rows in scope=all');
+  assert.ok(gptRow.rateSummary && gptRow.rateSummary.in === 8 && gptRow.rateSummary.out === 40, 'merged GPT row resolves pricing');
+
+  const goRow = findRow(all, 'opc', 'opc-go', 'DeepSeek V4.1 Flash');
+  assert.ok(goRow, 'OpenCode Go variants must merge into DeepSeek V4.1 Flash');
+  assert.equal(goRow.totalTokens, 1120 + 440);
+  assert.equal(goRow.calls, 2);
+  const zenRow = findRow(all, 'opc', 'opc-zen', 'DeepSeek V4.1 Flash (Free)');
+  assert.ok(zenRow, 'OpenCode Zen variants must merge into DeepSeek V4.1 Flash (Free)');
+  assert.equal(zenRow.totalTokens, 660 + 220);
+  assert.equal(zenRow.calls, 2);
+  assert.equal(
+    all.view.models.filter((m) => m.platform === 'opc' && m.model.startsWith('DeepSeek V4.1 Flash')).length,
+    2,
+    'OpenCode Go and Zen rows must stay separate',
+  );
+  assert.ok(goRow.rateSummary && goRow.rateSummary.in > 0 && goRow.rateSummary.source !== 'fallback', 'merged Go row resolves pricing');
+  assert.ok(zenRow.rateSummary && zenRow.rateSummary.supportsOffPeak === true, 'merged Zen row resolves official off-peak pricing');
+
+  const neonRow = findRow(all, 'agy', 'agy', 'Gemini Neon');
+  assert.ok(neonRow, 'Gemini Neon High/Low must merge into Gemini Neon');
+  assert.equal(neonRow.totalTokens, 600);
+  assert.equal(neonRow.calls, 3);
+  const orchRow = findRow(all, 'agy', 'agy', 'Orchestrator (Neon)');
+  assert.ok(orchRow, 'Orchestrator (Neon · High) must merge into Orchestrator (Neon)');
+  assert.equal(orchRow.totalTokens, 100);
+  const claudeRow = findRow(all, 'agy', 'agy', 'Claude Sonnet 5.5');
+  assert.ok(claudeRow, 'Claude Sonnet 5.5 (High) must merge into Claude Sonnet 5.5');
+  assert.equal(claudeRow.totalTokens, 50);
+  for (const row of all.view.models) {
+    if (row.platform !== 'agy') continue;
+    assert.equal(/\((?:High|Low|Medium|XHigh|Minimal|Max|Thinking)\)/.test(row.model), false, `effort suffix leaked in ${row.model}`);
+  }
+
+  // 2. Linked filtering in scope=all matches ALL effort variants locally.
+  const gptFiltered = await collectHubTokenAnalytics({ ...baseOpts, scope: 'all', model: 'GPT-6.3 Astra' });
+  assert.equal(gptFiltered.view.kpi.calls, 3);
+  assert.equal(gptFiltered.view.kpi.totalTokens, 1650);
+  assert.equal(gptFiltered.view.topConversations.length, 1);
+  assert.equal(gptFiltered.view.topConversations[0].calls, 3, 'conversations must include all effort variants');
+  assert.equal(gptFiltered.view.heatmap.days.find((d) => d.date === TODAY_KEY)?.calls, 3, 'heatmap must include all effort variants');
+
+  const goFiltered = await collectHubTokenAnalytics({ ...baseOpts, scope: 'all', model: 'DeepSeek V4.1 Flash' });
+  assert.equal(goFiltered.view.kpi.calls, 2);
+  assert.equal(goFiltered.view.kpi.totalTokens, 1560);
+
+  const zenFiltered = await collectHubTokenAnalytics({ ...baseOpts, scope: 'all', model: 'DeepSeek V4.1 Flash (Free)' });
+  assert.equal(zenFiltered.view.kpi.calls, 2);
+  assert.equal(zenFiltered.view.kpi.totalTokens, 880);
+
+  // 3. Linked filtering in scope=all resolves ALL raw AGY effort variants upstream and merges via mergeAgyProbeResults.
+  requestedModels.length = 0;
+  const neonFiltered = await collectHubTokenAnalytics({ ...baseOpts, scope: 'all', model: 'Gemini Neon' });
+  assert.deepEqual([...new Set(requestedModels)].sort(), ['Gemini 4 Neon (High)', 'Gemini 4 Neon (Low)']);
+  assert.equal(neonFiltered.view.kpi.calls, 3);
+  assert.equal(neonFiltered.view.kpi.totalTokens, 600);
+  assert.equal(findRow(neonFiltered, 'agy', 'agy', 'Gemini Neon')?.totalTokens, 600);
+
+  requestedModels.length = 0;
+  const orchFiltered = await collectHubTokenAnalytics({ ...baseOpts, scope: 'all', model: 'Orchestrator (Neon)' });
+  assert.deepEqual([...new Set(requestedModels)], ['Orchestrator (Neon · High)']);
+  assert.equal(orchFiltered.view.kpi.calls, 1);
+  assert.equal(orchFiltered.view.kpi.totalTokens, 100);
+  assert.equal(findRow(orchFiltered, 'agy', 'agy', 'Orchestrator (Neon)')?.totalTokens, 100);
+
+  // 4. Single-platform scopes keep effort split (peer symmetry with third-party Antigravity).
+  const gptSingle = await collectHubTokenAnalytics({ ...baseOpts, codexDir, scope: 'gpt' });
+  const gptNames = gptSingle.view.models.map((m) => m.model).sort();
+  assert.deepEqual(gptNames, ['GPT-6.3 Astra (High)', 'GPT-6.3 Astra (Low)', 'GPT-6.3 Astra (Medium)']);
+
+  const opcSingle = await collectHubTokenAnalytics({ ...baseOpts, codexDir, scope: 'opc' });
+  const opcNames = opcSingle.view.models.map((m) => m.model);
+  assert.equal(opcNames.length, 4);
+  for (const expected of [
+    'DeepSeek V4.1 Flash',
+    'DeepSeek V4.1 Flash (High)',
+    'DeepSeek V4.1 Flash (Free)',
+    'DeepSeek V4.1 Flash (Free · High)',
+  ]) {
+    assert.ok(opcNames.includes(expected), `scope=opc must keep effort-split row ${expected}: ${JSON.stringify(opcNames)}`);
+  }
+  assert.equal(findRow(opcSingle, 'opc', 'opc-go', 'DeepSeek V4.1 Flash (High)')?.totalTokens, 1120);
+  assert.equal(findRow(opcSingle, 'opc', 'opc-zen', 'DeepSeek V4.1 Flash (Free · High)')?.totalTokens, 660);
 });

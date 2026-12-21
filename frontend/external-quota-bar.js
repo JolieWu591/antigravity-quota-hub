@@ -1637,6 +1637,30 @@
     return 0;
   }
 
+  function setMirroredCssVar(btn, name, value) {
+    if (!btn?.style) return;
+    const clean = value === null || value === undefined ? '' : String(value).trim();
+    if (typeof btn.style.setProperty === 'function') {
+      if (!clean) btn.style.removeProperty(name);
+      else btn.style.setProperty(name, clean);
+    } else if (!clean) {
+      delete btn.style[name];
+    } else {
+      btn.style[name] = clean;
+    }
+  }
+
+  function clearMirroredValVars(btn) {
+    [
+      '--ag-ext-val-font-family',
+      '--ag-ext-val-font-size',
+      '--ag-ext-val-font-weight',
+      '--ag-ext-val-font-variation',
+      '--ag-ext-val-letter-spacing',
+      '--ag-ext-val-min-width'
+    ].forEach((name) => setMirroredCssVar(btn, name, ''));
+  }
+
   function applyMirroredButtonGeometry(btn, sourceBtn) {
     let iconSize = 0;
     const cs = window.getComputedStyle(sourceBtn);
@@ -1645,15 +1669,46 @@
     btn.style.minHeight = h;
     btn.style.paddingLeft = normalizeCssLength(cs.paddingLeft);
     btn.style.paddingRight = normalizeCssLength(cs.paddingRight);
+    btn.style.paddingTop = normalizeCssLength(cs.paddingTop);
+    btn.style.paddingBottom = normalizeCssLength(cs.paddingBottom);
     btn.style.borderRadius = normalizeCssLength(cs.borderRadius);
     btn.style.fontSize = normalizeCssLength(cs.fontSize);
     const fw = cs.fontWeight;
     btn.style.fontWeight = fw === null || fw === undefined || fw === '' ? '' : String(fw);
+    const lhRaw = cs.lineHeight === null || cs.lineHeight === undefined ? '' : String(cs.lineHeight).trim();
+    btn.style.lineHeight = lhRaw && lhRaw !== 'normal' && lhRaw !== 'auto' ? lhRaw : '';
+    const ffRaw = cs.fontFamily === null || cs.fontFamily === undefined ? '' : String(cs.fontFamily).trim();
+    btn.style.fontFamily = ffRaw && ffRaw !== 'normal' ? ffRaw : '';
+    const lsRaw = cs.letterSpacing === null || cs.letterSpacing === undefined ? '' : String(cs.letterSpacing).trim();
+    btn.style.letterSpacing = lsRaw && lsRaw !== 'normal' ? lsRaw : '';
     const gapCss = cs.columnGap && cs.columnGap !== 'normal' ? cs.columnGap : cs.gap;
     let gap = normalizeCssLength(gapCss);
     if (!gap) gap = measureCompactGap(sourceBtn);
     btn.style.gap = gap;
     btn.style.color = '';
+    const compactValEl = sourceBtn.querySelector?.('.ag-qb-compact-val');
+    if (compactValEl && typeof window.getComputedStyle === 'function') {
+      try {
+        const vcs = window.getComputedStyle(compactValEl);
+        const vff = vcs.fontFamily === null || vcs.fontFamily === undefined ? '' : String(vcs.fontFamily).trim();
+        setMirroredCssVar(btn, '--ag-ext-val-font-family', vff && vff !== 'normal' ? vff : '');
+        setMirroredCssVar(btn, '--ag-ext-val-font-size', normalizeCssLength(vcs.fontSize));
+        const vfw = vcs.fontWeight;
+        setMirroredCssVar(btn, '--ag-ext-val-font-weight', vfw === null || vfw === undefined ? '' : String(vfw));
+        const vfv =
+          vcs.fontVariationSettings === null || vcs.fontVariationSettings === undefined
+            ? ''
+            : String(vcs.fontVariationSettings).trim();
+        setMirroredCssVar(btn, '--ag-ext-val-font-variation', vfv);
+        const vls = vcs.letterSpacing === null || vcs.letterSpacing === undefined ? '' : String(vcs.letterSpacing).trim();
+        setMirroredCssVar(btn, '--ag-ext-val-letter-spacing', vls);
+        setMirroredCssVar(btn, '--ag-ext-val-min-width', normalizeCssLength(vcs.minWidth));
+      } catch (e) {
+        clearMirroredValVars(btn);
+      }
+    } else {
+      clearMirroredValVars(btn);
+    }
     const ringEl = sourceBtn.querySelector?.('.ag-qb-compact-ring-btn') || sourceBtn.querySelector?.('svg');
     iconSize = measureSquareElementSize(ringEl);
     return iconSize;
@@ -1698,6 +1753,11 @@
     const targetWrap = wrap || btn?.parentElement || null;
     const effStylePref = stylePref || btn?.getAttribute('data-style') || '';
     syncWrapHorizontalGeometry(targetWrap, effStylePref);
+    const liveAgyWrap = document.getElementById(AGY_WRAP_ID);
+    const liveAgySkin = liveAgyWrap?.getAttribute('data-ui-skin');
+    if (targetWrap && (liveAgySkin === 'upstream' || liveAgySkin === 'local')) {
+      targetWrap.setAttribute('data-ui-skin', liveAgySkin);
+    }
     if (!btn) return iconSize;
     if (typeof window.getComputedStyle !== 'function') return iconSize;
 
@@ -1753,11 +1813,17 @@
     btn.style.minHeight = '';
     btn.style.paddingLeft = '';
     btn.style.paddingRight = '';
+    btn.style.paddingTop = '';
+    btn.style.paddingBottom = '';
     btn.style.gap = '';
     btn.style.borderRadius = '';
     btn.style.fontSize = '';
     btn.style.fontWeight = '';
+    btn.style.lineHeight = '';
+    btn.style.fontFamily = '';
+    btn.style.letterSpacing = '';
     btn.style.color = '';
+    clearMirroredValVars(btn);
   }
 
   function getOrderedWrapperElements() {
@@ -1787,6 +1853,11 @@
     ghost.setAttribute('data-ag-ext-ghost-key', key);
     ghost.removeAttribute('data-ag-ext-slot');
     ghost.removeAttribute('data-ag-ext-dragging-placeholder');
+    const liveGhostWrap = document.getElementById(AGY_WRAP_ID);
+    const ghostSkin = el.getAttribute('data-ui-skin') || liveGhostWrap?.getAttribute('data-ui-skin');
+    if (ghostSkin === 'upstream' || ghostSkin === 'local') ghost.setAttribute('data-ui-skin', ghostSkin);
+    const ghostFade = el.getAttribute('data-card-fade') ?? liveGhostWrap?.getAttribute('data-card-fade');
+    if (ghostFade === '1' || ghostFade === '0') ghost.setAttribute('data-card-fade', ghostFade);
     ghost.querySelectorAll('[id]').forEach((node) => node.removeAttribute('id'));
 
     // Preserve computed visual shell for AGY clone (whose ID was stripped)
@@ -2119,13 +2190,17 @@
   function renderOneSidebarRow(refs, data, prefs, isZh, nowMs) {
     const { wrap, btn } = refs;
     const stylePref = prefs.style;
-    const upstreamSkin = prefs.upstreamSkin;
+    const liveAgyWrap = document.getElementById(AGY_WRAP_ID);
+    const liveAgySkin = liveAgyWrap?.getAttribute('data-ui-skin');
+    const upstreamSkin =
+      liveAgySkin === 'upstream' || liveAgySkin === 'local' ? liveAgySkin === 'upstream' : prefs.upstreamSkin;
     const effectiveFade = upstreamSkin && prefs.cardFade;
 
     wrap.setAttribute('data-style-mode', stylePref);
     wrap.setAttribute('data-ui-skin', upstreamSkin ? 'upstream' : 'local');
     wrap.setAttribute('data-card-fade', effectiveFade ? '1' : '0');
     btn.setAttribute('data-style', stylePref);
+    btn.setAttribute('data-card-fade', effectiveFade ? '1' : '0');
     syncWrapHorizontalGeometry(wrap, stylePref);
     if (isFetching) btn.setAttribute('data-loading', '1');
     else btn.removeAttribute('data-loading');
@@ -3031,7 +3106,9 @@
     const gptUp = getLiveUpcomingReset('gpt', nowMs);
     const agyUp = getLiveUpcomingReset('agy', nowMs);
     const upSig = `${gptUp ? `${gptUp.id}:${tempResetShortLabel(gptUp, isZh, nowMs)}` : ''}|${agyUp ? `${agyUp.id}:${tempResetShortLabel(agyUp, isZh, nowMs)}` : ''}`;
-    const sig = `${up.style}|${up.click}|${up.reset5h}|${up.upstreamSkin}|${up.cardFade}|${lang}|${upSig}`;
+    const agyBtn = document.getElementById('ag-sidebar-quota-btn');
+    const liveSkinSig = `${agyWrap?.getAttribute('data-ui-skin') || ''}:${agyWrap?.getAttribute('data-card-fade') || ''}:${agyBtn?.getAttribute('data-style') || ''}`;
+    const sig = `${up.style}|${up.click}|${up.reset5h}|${up.upstreamSkin}|${up.cardFade}|${liveSkinSig}|${lang}|${upSig}`;
     if (
       sig !== lastStateSig ||
       !gWrap ||
