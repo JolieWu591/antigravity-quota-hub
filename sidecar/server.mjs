@@ -12,7 +12,12 @@ import { probeOpenCode } from './lib/opencode.mjs';
 import { createPricingRegistry, sanitizeBrandSvg } from './lib/pricing.mjs';
 import { createResetCardStore, decorateCards } from './lib/reset-cards.mjs';
 import { createResetMonitor, normalizeResetPlatform } from './lib/reset-monitor.mjs';
-import { checkUpstreamDrift, sanitizeDriftString } from './lib/upstream-drift.mjs';
+import {
+  acceptUpstreamBaseline,
+  assertSafeBaselineWritePath,
+  checkUpstreamDrift,
+  sanitizeDriftString,
+} from './lib/upstream-drift.mjs';
 import {
   DEFAULT_OPENCODE_DB_PATH,
   collectCodexTokenAnalytics,
@@ -394,7 +399,29 @@ function createQuotaRuntime(options = {}) {
       : 5 * 60 * 1000;
   const runUpstreamDriftCheck =
     typeof options.checkUpstreamDriftImpl === 'function' ? options.checkUpstreamDriftImpl : checkUpstreamDrift;
+  const runUpstreamDriftAccept =
+    typeof options.acceptUpstreamBaselineImpl === 'function'
+      ? options.acceptUpstreamBaselineImpl
+      : acceptUpstreamBaseline;
+  const explicitSourceBaselinePath =
+    options.sourceBaselinePath || process.env.EXT_QUOTA_SOURCE_BASELINE_PATH || '';
   let upstreamDriftCache = null;
+
+  function resolveSourceBaselinePath() {
+    if (explicitSourceBaselinePath) {
+      return path.resolve(String(explicitSourceBaselinePath));
+    }
+    try {
+      const originPath = path.join(dataDir, 'install-origin.json');
+      const parsed = JSON.parse(fs.readFileSync(originPath, 'utf8'));
+      if (parsed && typeof parsed.sourceBaselinePath === 'string' && parsed.sourceBaselinePath.trim()) {
+        return path.resolve(parsed.sourceBaselinePath);
+      }
+    } catch {
+      // Missing or invalid install-origin.json: no source sync target.
+    }
+    return null;
+  }
 
   const MAX_DISK_SNAPSHOT_AGE_MS = 24 * 60 * 60 * 1000;
   const MAX_TOKENS_CACHE_ENTRIES = 64;
@@ -1321,6 +1348,78 @@ function createQuotaRuntime(options = {}) {
   }
 
   /**
+   * Accept the current upstream fingerprint snapshot as the new baseline.
+   * Only writes upstream-baseline.json (plus the existing repo baseline when
+   * install-origin.json points at a safe path), never third-party plugins.
+   *
+   * @param {Record<string, unknown>} [body]
+   */
+  async function acceptHubUpstreamBaseline(body = {}) {
+    if (!body || body.confirm !== true) {
+      throw httpError(400, 'confirmation_required');
+    }
+    const raw = await Promise.resolve(
+      runUpstreamDriftAccept({
+        baselinePath: upstreamBaselinePath,
+        homeDir: upstreamHomeDir,
+        geminiDir: upstreamGeminiDir,
+        pluginsRoot: upstreamPluginsRoot,
+        themePatchDir: upstreamThemePatchDir,
+        themeUserDir: upstreamThemeUserDir,
+        nowFn,
+      }),
+    );
+    if (!raw || raw.ok !== true) {
+      throw httpError(400, sanitizeDriftString(raw?.error || raw?.reason || 'accept_baseline_failed'));
+    }
+
+    let sourceBaselineSynced = false;
+    try {
+      const sourcePath = resolveSourceBaselinePath();
+      if (
+        sourcePath &&
+        path.basename(sourcePath) === 'upstream-baseline.json' &&
+        path.resolve(sourcePath) !== path.resolve(upstreamBaselinePath) &&
+        fs.existsSync(upstreamBaselinePath) &&
+        fs.existsSync(sourcePath) &&
+        assertSafeBaselineWritePath(sourcePath, {
+          pluginsRoot: upstreamPluginsRoot,
+          themePatchDir: upstreamThemePatchDir,
+        }).ok === true
+      ) {
+        const nextText = fs.readFileSync(upstreamBaselinePath, 'utf8');
+        const existingText = fs.readFileSync(sourcePath, 'utf8');
+        if (nextText !== existingText) {
+          const tmpPath = `${sourcePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+          try {
+            fs.writeFileSync(tmpPath, nextText, 'utf8');
+            fs.renameSync(tmpPath, sourcePath);
+            sourceBaselineSynced = true;
+          } catch {
+            try {
+              fs.rmSync(tmpPath, { force: true });
+            } catch {
+              // ignore temp cleanup errors
+            }
+          }
+        }
+      }
+    } catch {
+      // Best-effort source repo sync; never fail the primary baseline write.
+    }
+
+    upstreamDriftCache = null;
+    const drift = await getHubUpstreamDrift({ force: true });
+    return scrubUpstreamDriftPaths({
+      ok: true,
+      changed: Boolean(raw.changed),
+      updatedAt: raw.updatedAt ?? drift?.baselineUpdatedAt ?? null,
+      sourceBaselineSynced,
+      drift,
+    });
+  }
+
+  /**
    * @param {{ force?: boolean }} [params]
    */
   async function getHubOverview({ force = false } = {}) {
@@ -1676,6 +1775,7 @@ function createQuotaRuntime(options = {}) {
     getHubTokens,
     getHubPricing,
     getHubUpstreamDrift,
+    acceptHubUpstreamBaseline,
     pricingRegistry,
     listResetCards,
     addResetCard,
@@ -1855,6 +1955,12 @@ export function createQuotaServer(options = {}) {
         200,
         await runtime.getHubUpstreamDrift({ force: forceParam === '1' || forceParam === 'true' }),
       );
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/hub/upstream-drift/accept-baseline') {
+      const body = await readJsonBody(req);
+      sendOkJson(200, await runtime.acceptHubUpstreamBaseline(body));
       return;
     }
 
@@ -2251,6 +2357,12 @@ export async function startQuotaSidecar(options = {}) {
         );
       }
     };
+
+    sidecarApp.api(
+      '/api/hub/upstream-drift/accept-baseline',
+      withSdkErrorResponse((data) => runtime.acceptHubUpstreamBaseline(data || {})),
+      'POST',
+    );
 
     sidecarApp.api('/api/reset-cards', () => runtime.listResetCards(), 'GET');
     sidecarApp.api('/api/reset-cards', withSdkErrorResponse((data) => runtime.addResetCard(data)), 'POST');

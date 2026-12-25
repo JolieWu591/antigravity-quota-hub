@@ -1471,6 +1471,57 @@ test('verify() treats HTTP 200 degraded /api/hub/upstream-drift payload as healt
   assert.equal(res.upstreamDriftCheck.readOnly, true);
 });
 
+test('install writes data/install-origin.json pointing to upstreamBaselinePath without touching QUOTA_BAR_PRO or source baseline', async (t) => {
+  const env = createIsolatedEnv(t);
+  const installer = createInstaller({
+    repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
+    homeDir: env.homeDir,
+    geminiDir: env.geminiDir,
+    pluginsRoot: env.pluginsRoot,
+    pluginDir: env.pluginDir,
+    themeUserDir: env.themeUserDir,
+    themePatchDir: env.themePatchDir,
+    upstreamBaselinePath: env.upstreamBaselinePath,
+    themeBackupRoot: env.themeBackupRoot,
+    configJsonPath: env.configJsonPath,
+    port: 1,
+    waitForSidecarMs: 0,
+    fetchImpl: async () => {
+      throw new Error('offline');
+    },
+  });
+
+  const installed = await installer.install();
+  assert.equal(installed.ok, true);
+  assert.equal(fs.existsSync(env.upstreamBaselinePath), false, 'install must not create the source baseline');
+
+  const originPath = path.join(env.pluginDir, 'data', 'install-origin.json');
+  assert.ok(fs.existsSync(originPath), 'expected data/install-origin.json');
+  const originRaw = fs.readFileSync(originPath, 'utf8');
+  assert.deepEqual(JSON.parse(originRaw), {
+    schemaVersion: 1,
+    sourceBaselinePath: env.upstreamBaselinePath,
+  });
+  assert.equal(originRaw, `${JSON.stringify({ schemaVersion: 1, sourceBaselinePath: env.upstreamBaselinePath }, null, 2)}\n`);
+
+  // QUOTA_BAR_PRO remains byte-identical and sibling plugins untouched.
+  assert.equal(
+    extractMarkedBlock(fs.readFileSync(path.join(env.themeUserDir, 'custom.js'), 'utf8'), QUOTA_BAR_PRO_START, QUOTA_BAR_PRO_END),
+    extractMarkedBlock(env.qbpJs, QUOTA_BAR_PRO_START, QUOTA_BAR_PRO_END),
+  );
+  assert.equal(
+    extractMarkedBlock(fs.readFileSync(path.join(env.themeUserDir, 'custom.css'), 'utf8'), QUOTA_BAR_PRO_START, QUOTA_BAR_PRO_END),
+    extractMarkedBlock(env.qbpCss, QUOTA_BAR_PRO_START, QUOTA_BAR_PRO_END),
+  );
+  assert.equal(fs.readFileSync(env.configJsonPath, 'utf8'), env.configRaw);
+
+  // Reinstall rewrites idempotently.
+  const reinstalled = await installer.install();
+  assert.equal(reinstalled.ok, true);
+  assert.equal(fs.readFileSync(originPath, 'utf8'), originRaw);
+});
+
 test('install.mjs drift --exit-code returns exit code 2 on drift (matching scripts/check-upstream-drift.mjs)', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qh-install-cli-drift-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
