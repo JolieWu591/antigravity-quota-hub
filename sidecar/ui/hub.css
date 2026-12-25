@@ -5346,11 +5346,38 @@ html.is-pane .qh-rm-handbar .qh-embed-btn {
   cursor: not-allowed;
 }
 
+.qh-drift-accept-btn {
+  font-weight: 600;
+  border-color: var(--qh-border);
+  background: var(--qh-card);
+}
+
+.qh-drift-accept-btn.is-armed {
+  border-color: color-mix(in srgb, var(--qh-warn) 55%, var(--qh-border));
+  background: color-mix(in srgb, var(--qh-warn) 14%, var(--qh-card));
+  color: var(--qh-fg);
+}
+
+.qh-drift-accept-btn:disabled,
+.qh-drift-accept-cancel:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.qh-drift-accept-btn[hidden],
+.qh-drift-accept-cancel[hidden] {
+  display: none;
+}
+
 .qh-drift-copy-status {
   font-size: 11px;
   font-weight: 600;
   color: var(--qh-ok);
   min-height: 14px;
+}
+
+.qh-drift-copy-status.is-error {
+  color: var(--qh-err);
 }
 
 .qh-drift-foot-hint {

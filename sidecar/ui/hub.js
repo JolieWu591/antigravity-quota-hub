@@ -5304,6 +5304,8 @@
     fetchSeq: 0,
     copyFeedbackTimer: null,
     lastTrigger: null,
+    acceptArmed: false,
+    accepting: false,
   };
 
   const DRIFT_RECHECK_ERROR_TEXT = '重新检测失败（网络或接口暂不可用），下方仍为上次检测快照，请稍后重试。';
@@ -5442,6 +5444,14 @@
     });
   }
 
+  function buildDriftAcceptTipHtml() {
+    return qhTipShell({
+      title: driftState.acceptArmed ? '确认更新基准快照' : '接受当前基准',
+      formula: '两步确认 · 仅写 upstream-baseline.json',
+      desc: '将当前本机第三方上游指纹保存为已对齐基准并隐藏提示徽标，绝不修改任何业务代码或第三方插件。',
+    });
+  }
+
   function updateDriftBadge(data) {
     const badge = document.getElementById('qh-drift-badge');
     if (!badge) return;
@@ -5555,16 +5565,35 @@
     const body = document.getElementById('qh-drift-body');
     const copyBtn = document.getElementById('qh-drift-copy');
     const recheckBtn = document.getElementById('qh-drift-recheck');
+    const acceptBtn = document.getElementById('qh-drift-accept');
+    const cancelBtn = document.getElementById('qh-drift-accept-cancel');
     const data = driftState.data;
 
     if (recheckBtn) {
-      recheckBtn.disabled = Boolean(driftState.loading);
+      recheckBtn.disabled = Boolean(driftState.loading || driftState.accepting);
       recheckBtn.textContent = driftState.loading ? '检测中…' : '重新检测';
     }
     if (copyBtn) {
       const canCopy = Boolean(data?.copyPrompt) && !driftState.recheckError;
-      copyBtn.disabled = !canCopy;
+      copyBtn.disabled = !canCopy || Boolean(driftState.accepting);
       copyBtn.setAttribute('aria-disabled', canCopy ? 'false' : 'true');
+    }
+    const canAccept = Boolean(
+      data?.ok && (data.status === 'drifted' || data.status === 'no_baseline') && !driftState.recheckError,
+    );
+    if (acceptBtn) {
+      acceptBtn.hidden = !canAccept;
+      acceptBtn.disabled = !canAccept || Boolean(driftState.loading || driftState.accepting);
+      acceptBtn.classList.toggle('is-armed', Boolean(driftState.acceptArmed && canAccept && !driftState.accepting));
+      acceptBtn.textContent = driftState.accepting
+        ? '更新基准中…'
+        : driftState.acceptArmed
+          ? '确认更新基准'
+          : '接受当前基准';
+    }
+    if (cancelBtn) {
+      cancelBtn.hidden = !(canAccept && driftState.acceptArmed && !driftState.accepting);
+      cancelBtn.disabled = Boolean(driftState.accepting);
     }
 
     if (banner) {
@@ -5598,7 +5627,7 @@
       banner.innerHTML =
         `<div class="qh-drift-banner-main"><strong>${escapeHtml(headline)}</strong>${meta ? `<span class="qh-drift-banner-meta">${escapeHtml(meta)}</span>` : ''}</div>` +
         recheckWarnHtml +
-        `<div class="qh-drift-banner-note">严格只读提示：本面板仅展示第三方上游与本机基准的差异及对齐建议，绝不自动修改任何文件或更新基准指纹。</div>`;
+        `<div class="qh-drift-banner-note">安全提示：本面板绝不自动修改任何业务代码或第三方插件；点击「接受当前基准」仅刷新本机基准快照文件。</div>`;
     }
 
     if (!body) return;
@@ -5651,9 +5680,86 @@
     body.innerHTML = parts.join('');
   }
 
+  function setDriftFootStatus(text, { isError = false, autoClearMs = 0 } = {}) {
+    if (driftState.copyFeedbackTimer) {
+      clearTimeout(driftState.copyFeedbackTimer);
+      driftState.copyFeedbackTimer = null;
+    }
+    const statusEl = document.getElementById('qh-drift-copy-status');
+    if (!statusEl) return;
+    statusEl.textContent = text || '';
+    statusEl.classList.toggle('is-error', Boolean(isError));
+    if (autoClearMs > 0) {
+      const timer = setTimeout(() => {
+        driftState.copyFeedbackTimer = null;
+        const el = document.getElementById('qh-drift-copy-status');
+        if (el) {
+          el.textContent = '';
+          el.classList.remove('is-error');
+        }
+      }, autoClearMs);
+      try {
+        timer?.unref?.();
+      } catch {}
+      driftState.copyFeedbackTimer = timer;
+    }
+  }
+
+  function disarmDriftAccept({ clearStatus = false } = {}) {
+    driftState.acceptArmed = false;
+    if (clearStatus) setDriftFootStatus('');
+    if (driftState.open) renderDriftDrawer();
+  }
+
+  async function acceptCurrentDriftBaseline() {
+    if (driftState.loading || driftState.accepting || driftState.recheckError) return;
+    const data = driftState.data;
+    if (!(data?.ok && (data.status === 'drifted' || data.status === 'no_baseline'))) return;
+    if (!driftState.acceptArmed) {
+      driftState.acceptArmed = true;
+      renderDriftDrawer();
+      setDriftFootStatus('仅刷新基准快照，绝不改代码；再次点击确认');
+      return;
+    }
+    driftState.accepting = true;
+    renderDriftDrawer();
+    setDriftFootStatus('正在更新基准快照…');
+    let ok = false;
+    let json = null;
+    try {
+      const res = await apiFetch('/api/hub/upstream-drift/accept-baseline', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: true }),
+      });
+      const out = await readApiResponse(res);
+      json = out.json;
+      ok = Boolean(out.ok && json && json.ok !== false && json.drift);
+    } catch {
+      ok = false;
+    }
+    if (ok) {
+      driftState.accepting = false;
+      driftState.acceptArmed = false;
+      driftState.error = '';
+      driftState.recheckError = false;
+      driftState.data = json.drift;
+      updateDriftBadge(json.drift);
+      hideDriftCopyFallback();
+      renderDriftDrawer();
+      setDriftFootStatus('基准已更新 ✓', { autoClearMs: 2500 });
+    } else {
+      driftState.accepting = false;
+      driftState.acceptArmed = false;
+      renderDriftDrawer();
+      setDriftFootStatus('更新基准失败，请稍后重试（原有快照未变）', { isError: true });
+    }
+  }
+
   async function loadUpstreamDrift({ force = false } = {}) {
     const seq = ++driftState.fetchSeq;
     driftState.loading = true;
+    driftState.acceptArmed = false;
     if (driftState.open) renderDriftDrawer();
     let nextData = null;
     let failed = false;
@@ -5685,7 +5791,7 @@
       updateDriftBadge(nextData);
       hideDriftCopyFallback();
     }
-    if (driftState.open) renderDriftDrawer();
+    renderDriftDrawer();
   }
 
   function openDriftDrawer(triggerEl = null) {
@@ -5710,6 +5816,7 @@
     hideCursorTip();
     const wasOpen = driftState.open;
     driftState.open = false;
+    driftState.acceptArmed = false;
     const backdrop = document.getElementById('qh-drift-backdrop');
     const drawer = document.getElementById('qh-drift-drawer');
     if (backdrop) backdrop.hidden = true;
@@ -5720,7 +5827,10 @@
       driftState.copyFeedbackTimer = null;
     }
     const statusEl = document.getElementById('qh-drift-copy-status');
-    if (statusEl) statusEl.textContent = '';
+    if (statusEl) {
+      statusEl.textContent = '';
+      statusEl.classList.remove('is-error');
+    }
     hideDriftCopyFallback();
     const target = restoreFocus && wasOpen ? driftState.lastTrigger || document.getElementById('qh-drift-badge') : null;
     driftState.lastTrigger = null;
@@ -5735,12 +5845,11 @@
     const prompt = driftState.data?.copyPrompt || '';
     if (!prompt || driftState.recheckError) return;
     const ok = await copyTextSafe(prompt);
-    const statusEl = document.getElementById('qh-drift-copy-status');
     const wrap = document.getElementById('qh-drift-copy-fallback-wrap');
     const ta = document.getElementById('qh-drift-copy-fallback');
     if (ok) {
       hideDriftCopyFallback();
-      if (statusEl) statusEl.textContent = '已复制 ✓';
+      setDriftFootStatus('已复制 ✓', { autoClearMs: 2500 });
     } else {
       if (ta) ta.value = prompt;
       if (wrap) wrap.hidden = false;
@@ -5752,18 +5861,8 @@
           ta.select?.();
         } catch {}
       }
-      if (statusEl) statusEl.textContent = '自动复制受限，已展开下方指令框，请按 Ctrl+C 复制';
+      setDriftFootStatus('自动复制受限，已展开下方指令框，请按 Ctrl+C 复制', { autoClearMs: 2500 });
     }
-    if (driftState.copyFeedbackTimer) clearTimeout(driftState.copyFeedbackTimer);
-    const timer = setTimeout(() => {
-      driftState.copyFeedbackTimer = null;
-      const el = document.getElementById('qh-drift-copy-status');
-      if (el) el.textContent = '';
-    }, 2500);
-    try {
-      timer?.unref?.();
-    } catch {}
-    driftState.copyFeedbackTimer = timer;
   }
 
   document.getElementById('qh-drift-badge')?.addEventListener('click', (event) => {
@@ -5776,6 +5875,12 @@
   });
   document.getElementById('qh-drift-copy')?.addEventListener('click', () => {
     void copyDriftPrompt();
+  });
+  document.getElementById('qh-drift-accept')?.addEventListener('click', () => {
+    void acceptCurrentDriftBaseline();
+  });
+  document.getElementById('qh-drift-accept-cancel')?.addEventListener('click', () => {
+    disarmDriftAccept({ clearStatus: true });
   });
 
   /* ------------------------------------------------------------------ */
@@ -6842,6 +6947,7 @@
     if (!el) return '';
     const ds = el.dataset || {};
     if (el.id === 'qh-drift-badge' && driftState.data) return buildDriftBadgeTipHtml();
+    if (el.id === 'qh-drift-accept') return buildDriftAcceptTipHtml();
     const kind = ds.tipKind || '';
     if (kind === 'metric') return buildMetricTipHtml(ds.metric || taState.metric);
     if (kind === 'cache-hit') return buildCacheHitTipHtml();
