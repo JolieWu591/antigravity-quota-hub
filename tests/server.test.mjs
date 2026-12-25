@@ -1651,6 +1651,13 @@ function createUpstreamDriftFixture(t) {
 }
 
 async function startDriftServer(t, fixture, options = {}) {
+  const prevSourceEnv = process.env.EXT_QUOTA_SOURCE_BASELINE_PATH;
+  if (prevSourceEnv !== undefined) {
+    delete process.env.EXT_QUOTA_SOURCE_BASELINE_PATH;
+    t.after(() => {
+      process.env.EXT_QUOTA_SOURCE_BASELINE_PATH = prevSourceEnv;
+    });
+  }
   const runtimeRoot = fs.mkdtempSync(path.join(fixture.root, 'runtime-'));
   const codexDir = path.join(runtimeRoot, 'codex');
   fs.mkdirSync(path.join(codexDir, 'sessions'), { recursive: true });
@@ -1683,7 +1690,8 @@ async function startDriftServer(t, fixture, options = {}) {
     upstreamBaselinePath: fixture.baselinePath,
     upstreamDriftTtlMs: options.upstreamDriftTtlMs ?? 5 * 60 * 1000,
     ...(options.checkUpstreamDriftImpl ? { checkUpstreamDriftImpl: options.checkUpstreamDriftImpl } : {}),
-    ...(options.sourceBaselinePath ? { sourceBaselinePath: options.sourceBaselinePath } : {}),
+    ...(options.acceptUpstreamBaselineImpl ? { acceptUpstreamBaselineImpl: options.acceptUpstreamBaselineImpl } : {}),
+    ...(options.sourceBaselinePath !== undefined ? { sourceBaselinePath: options.sourceBaselinePath } : {}),
   });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -2068,6 +2076,108 @@ test('POST /api/hub/upstream-drift/accept-baseline accepts, syncs existing sourc
   assert.equal(nonBaselineBody.ok, true);
   assert.equal(nonBaselineBody.sourceBaselineSynced, false);
   assert.equal(fs.readFileSync(otherJsonPath, 'utf8'), otherJsonSentinel);
+
+  // TOCTOU snapshotToken guard: stale expectedSnapshotToken returns 409 without overwriting baseline.
+  const beforeConflictBaseline = fs.readFileSync(fixture.baselinePath, 'utf8');
+  fs.appendFileSync(
+    fixture.diagServer,
+    "\nconst thirdRoute = '/api/third-accepted-drift';\nexport function thirdMarker() { return thirdRoute; }\n",
+    'utf8',
+  );
+  const conflictRes = await fetch(`${base}/api/hub/upstream-drift/accept-baseline`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true, expectedSnapshotToken: 'stale-token-0000' }),
+  });
+  assert.equal(conflictRes.status, 409);
+  const conflictBody = await conflictRes.json();
+  assert.equal(conflictBody.ok, false);
+  assert.equal(conflictBody.error, 'snapshot_changed');
+  assert.equal(conflictBody.drift?.status, 'drifted');
+  assert.equal(fs.readFileSync(fixture.baselinePath, 'utf8'), beforeConflictBaseline);
+});
+
+test('POST /api/hub/upstream-drift/accept-baseline sanitizes FS write exceptions and rejects failed post-write rechecks', async (t) => {
+  const fixture = createUpstreamDriftFixture(t);
+  const { base: failBase } = await startDriftServer(t, fixture, {
+    acceptUpstreamBaselineImpl: () => {
+      const err = new Error(`EPERM: operation not permitted, rename '${fixture.baselinePath}.tmp' -> '${fixture.baselinePath}'`);
+      err.code = 'EPERM';
+      throw err;
+    },
+  });
+  const failRes = await fetch(`${failBase}/api/hub/upstream-drift/accept-baseline`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true }),
+  });
+  assert.equal(failRes.status, 500);
+  const failText = await failRes.text();
+  assert.equal(failText.includes(fixture.root), false, 'write error must not leak host path');
+  assert.equal(failText.includes(fixture.baselinePath), false, 'write error must not leak baseline path');
+  assert.equal(JSON.parse(failText).error, 'accept_baseline_write_failed:EPERM');
+
+  let checkCount = 0;
+  const { base: recheckFailBase } = await startDriftServer(t, fixture, {
+    acceptUpstreamBaselineImpl: () => ({ ok: true, changed: true, updatedAt: '2026-12-25T00:00:00.000Z' }),
+    checkUpstreamDriftImpl: () => {
+      checkCount += 1;
+      throw new Error('disk unreadable after write');
+    },
+  });
+  const recheckFailRes = await fetch(`${recheckFailBase}/api/hub/upstream-drift/accept-baseline`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true }),
+  });
+  assert.equal(recheckFailRes.status, 500);
+  assert.ok(checkCount >= 1);
+  assert.equal((await recheckFailRes.json()).error, 'baseline_recheck_not_clean');
+});
+
+test('POST /api/hub/upstream-drift/accept-baseline blocks directory junction/symlink escape into themePatchDir', async (t) => {
+  const fixture = createUpstreamDriftFixture(t);
+  const initial = acceptUpstreamBaseline({
+    baselinePath: fixture.baselinePath,
+    homeDir: fixture.homeDir,
+    geminiDir: fixture.geminiDir,
+    pluginsRoot: fixture.pluginsRoot,
+    themePatchDir: fixture.themePatchDir,
+    themeUserDir: fixture.themeUserDir,
+    nowFn: () => NOW,
+  });
+  assert.equal(initial.ok, true);
+  const realThemeBaseline = path.join(fixture.themePatchDir, 'upstream-baseline.json');
+  const sentinel = '{"sentinel":"junction-protected"}\n';
+  writeFixtureFile(realThemeBaseline, sentinel);
+
+  const linkDir = path.join(fixture.root, 'junction-to-theme');
+  try {
+    fs.symlinkSync(fixture.themePatchDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch {
+    t.skip('symlink/junction creation not permitted in environment');
+    return;
+  }
+
+  const { base, dataDir } = await startDriftServer(t, fixture, { sourceBaselinePath: '' });
+  writeFixtureFile(
+    path.join(dataDir, 'install-origin.json'),
+    JSON.stringify({ schemaVersion: 1, sourceBaselinePath: path.join(linkDir, 'upstream-baseline.json') }, null, 2) + '\n',
+  );
+  fs.appendFileSync(
+    fixture.diagServer,
+    "\nconst junctionRoute = '/api/junction-test';\nexport function junctionMarker() { return junctionRoute; }\n",
+    'utf8',
+  );
+  const res = await fetch(`${base}/api/hub/upstream-drift/accept-baseline`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true }),
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.sourceBaselineSynced, false);
+  assert.equal(fs.readFileSync(realThemeBaseline, 'utf8'), sentinel);
 });
 
 const TEST_SIDECAR_UI_DIR = path.join(

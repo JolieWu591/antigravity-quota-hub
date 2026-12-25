@@ -743,6 +743,7 @@ export function createInstaller(options = {}) {
           Array.isArray(pricingJson?.providers) &&
           hasBrandLogos &&
           upstreamDriftJson?.readOnly === true &&
+          upstreamDriftJson?.canAcceptBaseline === true &&
           typeof upstreamDriftJson?.status === 'string' &&
           Array.isArray(upstreamDriftJson?.plugins),
       );

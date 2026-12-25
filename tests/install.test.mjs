@@ -1431,7 +1431,7 @@ test('verify() treats HTTP 200 degraded /api/hub/upstream-drift payload as healt
   const dataDir = path.join(env.pluginDir, 'data');
   fs.mkdirSync(dataDir, { recursive: true });
   const port = await startVerifyServer(t, env);
-  const degradedPayload = { ok: false, readOnly: true, status: 'error', plugins: [] };
+  const degradedPayload = { ok: false, readOnly: true, canAcceptBaseline: true, status: 'error', plugins: [] };
   const installer = createInstaller({
     repoDir: REPO_ROOT,
     skipBuiltinSync: true,
@@ -1469,6 +1469,42 @@ test('verify() treats HTTP 200 degraded /api/hub/upstream-drift payload as healt
   assert.equal(res.upstreamDriftCheck.degraded, true);
   assert.equal(res.upstreamDriftCheck.status, 'error');
   assert.equal(res.upstreamDriftCheck.readOnly, true);
+});
+
+test('install detects an old running sidecar missing canAcceptBaseline capability as restartRequired', async (t) => {
+  const env = createIsolatedEnv(t);
+  const dataDir = path.join(env.pluginDir, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const port = await startVerifyServer(t, env);
+  const legacyDriftPayload = { ok: true, readOnly: true, status: 'clean', plugins: [] };
+  const installer = createInstaller({
+    repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
+    homeDir: env.homeDir,
+    geminiDir: env.geminiDir,
+    pluginsRoot: env.pluginsRoot,
+    pluginDir: env.pluginDir,
+    themeUserDir: env.themeUserDir,
+    themePatchDir: env.themePatchDir,
+    upstreamBaselinePath: env.upstreamBaselinePath,
+    themeBackupRoot: env.themeBackupRoot,
+    configJsonPath: env.configJsonPath,
+    port,
+    waitForSidecarMs: 2000,
+    fetchImpl: async (url, init) => {
+      if (String(url).endsWith('/api/hub/upstream-drift')) {
+        return new Response(JSON.stringify(legacyDriftPayload), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return fetch(url, init);
+    },
+  });
+
+  const installed = await installer.install();
+  assert.equal(installed.ok, true);
+  assert.equal(installed.restartRequired, true);
 });
 
 test('install writes data/install-origin.json pointing to upstreamBaselinePath without touching QUOTA_BAR_PRO or source baseline', async (t) => {

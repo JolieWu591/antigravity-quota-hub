@@ -5425,6 +5425,13 @@
 
   function buildDriftBadgeTipHtml() {
     const data = driftState.data;
+    if (data?.status === 'no_baseline') {
+      return qhTipShell({
+        title: '待建上游基准',
+        formula: '点击查看 · 可一键保存当前基准',
+        desc: '尚未保存第三方上游基准指纹；打开抽屉即可一键保存当前快照，绝不修改业务代码。',
+      });
+    }
     const drifted = driftDriftedPlugins(data);
     const rows = drifted.map((plugin) => {
       const name = String(plugin.displayName || plugin.id || '第三方插件');
@@ -5438,8 +5445,8 @@
     const count = Number(data?.summary?.driftedCount || drifted.length || 0);
     return qhTipShell({
       title: `上游有更新 (${count})`,
-      formula: '严格只读 · 点击查看差异与对齐建议',
-      desc: '仅展示第三方上游插件变化与自有插件对齐目标，绝不自动修改任何文件。',
+      formula: '不改代码 · 点击查看差异与对齐建议',
+      desc: '仅展示第三方上游插件变化与自有插件对齐目标，可在验收后手动一键刷新基准快照。',
       rows,
     });
   }
@@ -5456,9 +5463,16 @@
     const badge = document.getElementById('qh-drift-badge');
     if (!badge) return;
     const drifted = data?.ok && data.status === 'drifted' && Number(data.summary?.driftedCount || 0) > 0;
-    if (!drifted) {
+    const noBaseline = data?.ok && data.status === 'no_baseline';
+    if (!drifted && !noBaseline) {
       badge.hidden = true;
       badge.textContent = '';
+      return;
+    }
+    if (noBaseline) {
+      badge.textContent = '待建上游基准';
+      badge.setAttribute('data-qh-tip', '尚未建立第三方上游基准指纹，点击打开抽屉保存基准');
+      badge.hidden = false;
       return;
     }
     const count = Number(data.summary.driftedCount);
@@ -5652,7 +5666,7 @@
     if (drifted.length === 0) {
       let emptyText = '当前没有检测到第三方上游变化。';
       if (data.status === 'no_baseline') {
-        emptyText = '尚未保存上游基准指纹；请先完成上游对齐，再手动运行 node install.mjs drift --accept-baseline 保存基准。';
+        emptyText = '尚未保存上游基准指纹；确认已完成上游对齐后，可点击左下角「接受当前基准」一键保存快照（或手动运行 node install.mjs drift --accept-baseline）。';
       } else if (data.status === 'clean') {
         emptyText = '本机第三方插件与基准指纹完全一致，无需对齐。';
       }
@@ -5721,45 +5735,74 @@
       setDriftFootStatus('仅刷新基准快照，绝不改代码；再次点击确认');
       return;
     }
+    const seq = ++driftState.fetchSeq;
     driftState.accepting = true;
     renderDriftDrawer();
     setDriftFootStatus('正在更新基准快照…');
     let ok = false;
+    let conflict = false;
     let json = null;
     try {
+      const payload = { confirm: true };
+      if (typeof data.snapshotToken === 'string' && data.snapshotToken) {
+        payload.expectedSnapshotToken = data.snapshotToken;
+      }
       const res = await apiFetch('/api/hub/upstream-drift/accept-baseline', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirm: true }),
+        body: JSON.stringify(payload),
       });
       const out = await readApiResponse(res);
       json = out.json;
-      ok = Boolean(out.ok && json && json.ok !== false && json.drift);
+      conflict = Boolean(out.status === 409 && json && json.error === 'snapshot_changed' && json.drift?.ok);
+      ok = Boolean(
+        out.ok &&
+          json &&
+          json.ok === true &&
+          json.drift &&
+          json.drift.ok === true &&
+          json.drift.status === 'clean',
+      );
     } catch {
       ok = false;
     }
-    if (ok) {
-      driftState.accepting = false;
-      driftState.acceptArmed = false;
+    driftState.accepting = false;
+    driftState.acceptArmed = false;
+    if (seq !== driftState.fetchSeq) return;
+    if (conflict) {
       driftState.error = '';
       driftState.recheckError = false;
       driftState.data = json.drift;
       updateDriftBadge(json.drift);
       hideDriftCopyFallback();
       renderDriftDrawer();
-      setDriftFootStatus('基准已更新 ✓', { autoClearMs: 2500 });
+      setDriftFootStatus('检测到上游刚有新变化，已刷新列表，请核对后再确认', { isError: true });
+      return;
+    }
+    if (ok) {
+      driftState.error = '';
+      driftState.recheckError = false;
+      driftState.data = json.drift;
+      updateDriftBadge(json.drift);
+      hideDriftCopyFallback();
+      renderDriftDrawer();
+      if (json.sourceBaselineSyncStatus === 'failed') {
+        setDriftFootStatus('运行基准已更新，但源码仓同步失败，请稍后手动同步', { isError: true });
+      } else {
+        setDriftFootStatus('基准已更新 ✓', { autoClearMs: 2500 });
+      }
     } else {
-      driftState.accepting = false;
-      driftState.acceptArmed = false;
       renderDriftDrawer();
       setDriftFootStatus('更新基准失败，请稍后重试（原有快照未变）', { isError: true });
     }
   }
 
   async function loadUpstreamDrift({ force = false } = {}) {
+    if (driftState.accepting) return;
     const seq = ++driftState.fetchSeq;
     driftState.loading = true;
     driftState.acceptArmed = false;
+    setDriftFootStatus('');
     if (driftState.open) renderDriftDrawer();
     let nextData = null;
     let failed = false;

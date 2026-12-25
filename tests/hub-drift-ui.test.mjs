@@ -557,7 +557,7 @@ test('Seam 3: drifted response reveals badge with data-qh-tip tooltip copy and z
   assert.ok(tip.innerHTML.includes('上游有更新 (1)'), 'cursor tip must show drifted summary title');
   assert.ok(tip.innerHTML.includes('chuanban-token-analytics'), 'cursor tip must list the drifted plugin');
   assert.ok(tip.innerHTML.includes('v6.3.19') && tip.innerHTML.includes('v6.4.0'), 'cursor tip must list the version delta');
-  assert.ok(tip.innerHTML.includes('严格只读'), 'cursor tip must state strictly read-only');
+  assert.ok(tip.innerHTML.includes('不改代码'), 'cursor tip must state no-code-edit boundary');
   env.dispatchDocument('mouseout', { target: badge });
   assert.equal(tip.hidden, true, 'mouseout hides the cursor tip');
 
@@ -1055,29 +1055,100 @@ test('Seam 3: failed accept-baseline POST disarms, preserves snapshot and badge,
   assert.equal(statusEl.classList.contains('is-error'), true, 'failure status uses error class');
 });
 
-test('Seam 3: clean payload keeps #qh-drift-accept hidden + disabled and hover renders qhTipShell cursor tip', async () => {
-  const env = makeDriftEnv({ driftPayload: cleanDriftPayload() });
+test('Seam 3: clean payload keeps #qh-drift-accept hidden + disabled; visible drifted button renders qhTipShell in unarmed & armed states', async () => {
+  const cleanEnv = makeDriftEnv({ driftPayload: cleanDriftPayload() });
   await wait(40);
+  const cleanAccept = cleanEnv.elementsById.get('qh-drift-accept');
+  assert.equal(cleanAccept.hidden, true, 'accept hidden on clean payload');
+  assert.equal(cleanAccept.disabled, true, 'accept disabled on clean payload');
 
-  const acceptBtn = env.elementsById.get('qh-drift-accept');
-  assert.equal(acceptBtn.hidden, true, 'accept hidden on clean payload');
-  assert.equal(acceptBtn.disabled, true, 'accept disabled on clean payload');
-
-  // Open drawer to ensure render keeps it hidden/disabled.
+  const env = makeDriftEnv({ driftPayload: driftedDriftPayload() });
+  await wait(40);
   env.elementsById.get('qh-drift-badge').dispatch('click');
   await wait(10);
-  assert.equal(acceptBtn.hidden, true);
-  assert.equal(acceptBtn.disabled, true);
+
+  const acceptBtn = env.elementsById.get('qh-drift-accept');
+  assert.equal(acceptBtn.hidden, false);
+  assert.equal(acceptBtn.disabled, false);
 
   env.dispatchDocument('mouseover', { target: acceptBtn, clientX: 100, clientY: 100 });
   const tip = env.elementsById.get('qh-cursor-tip');
-  assert.equal(tip.hidden, false, 'hovering accept button shows unified cursor tip');
+  assert.equal(tip.hidden, false, 'hovering visible accept button shows unified cursor tip');
   assert.ok(tip.innerHTML.includes('qh-tt-title'), 'tip uses qhTipShell title markup');
   assert.ok(tip.innerHTML.includes('qh-tt-formula'), 'tip uses qhTipShell formula markup');
   assert.ok(tip.innerHTML.includes('qh-tt-desc'), 'tip uses qhTipShell desc markup');
   assert.ok(tip.innerHTML.includes('接受当前基准'));
   assert.ok(tip.innerHTML.includes('两步确认'));
   assert.ok(tip.innerHTML.includes('upstream-baseline.json'));
+
+  acceptBtn.dispatch('click');
+  await wait(10);
+  env.dispatchDocument('mouseover', { target: acceptBtn, clientX: 100, clientY: 100 });
+  assert.ok(tip.innerHTML.includes('确认更新基准快照'), 'armed hover tip updates title');
   env.dispatchDocument('mouseout', { target: acceptBtn });
   assert.equal(tip.hidden, true, 'mouseout hides cursor tip');
+
+  // Recheck disarms and clears stale arm status.
+  env.elementsById.get('qh-drift-recheck').dispatch('click');
+  await wait(40);
+  assert.equal(acceptBtn.classList.contains('is-armed'), false);
+  assert.equal(env.elementsById.get('qh-drift-copy-status').textContent, '');
+});
+
+test('Seam 3: no_baseline shows reachable badge and handles 409 snapshot_changed + source sync failure warning cleanly', async () => {
+  const noBaselinePayload = {
+    ...cleanDriftPayload(),
+    status: 'no_baseline',
+    snapshotToken: 'tok-init-1',
+    summary: { totalPlugins: 3, installedCount: 3, cleanCount: 0, driftedCount: 0, notInstalledCount: 0 },
+  };
+  const env = makeDriftEnv({ driftPayload: noBaselinePayload });
+  await wait(40);
+
+  const badge = env.elementsById.get('qh-drift-badge');
+  assert.equal(badge.hidden, false, 'no_baseline exposes reachable badge');
+  assert.ok(badge.textContent.includes('待建上游基准'));
+
+  badge.dispatch('click');
+  await wait(10);
+  const acceptBtn = env.elementsById.get('qh-drift-accept');
+  const statusEl = env.elementsById.get('qh-drift-copy-status');
+  assert.equal(acceptBtn.hidden, false);
+
+  // 409 conflict refreshes snapshot and prompts re-confirmation.
+  const freshDrift = { ...driftedDriftPayload(), snapshotToken: 'tok-fresh-2' };
+  env.setAcceptHandler(async () => ({
+    ok: false,
+    status: 409,
+    text: async () => JSON.stringify({ ok: false, error: 'snapshot_changed', drift: freshDrift }),
+  }));
+  acceptBtn.dispatch('click');
+  await wait(10);
+  acceptBtn.dispatch('click');
+  await wait(40);
+  assert.equal(env.acceptCalls[0].body.expectedSnapshotToken, 'tok-init-1');
+  assert.ok(statusEl.textContent.includes('已刷新列表'));
+  assert.equal(statusEl.classList.contains('is-error'), true);
+  assert.equal(badge.hidden, false);
+
+  // Source sync failure warns instead of silently claiming complete sync.
+  env.setAcceptHandler(async () => ({
+    ok: true,
+    status: 200,
+    text: async () =>
+      JSON.stringify({
+        ok: true,
+        changed: true,
+        sourceBaselineSynced: false,
+        sourceBaselineSyncStatus: 'failed',
+        drift: cleanDriftPayload(),
+      }),
+  }));
+  acceptBtn.dispatch('click');
+  await wait(10);
+  acceptBtn.dispatch('click');
+  await wait(40);
+  assert.equal(badge.hidden, true);
+  assert.ok(statusEl.textContent.includes('源码仓同步失败'));
+  assert.equal(statusEl.classList.contains('is-error'), true);
 });

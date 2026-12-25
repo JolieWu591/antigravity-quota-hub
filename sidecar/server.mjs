@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -1269,6 +1270,26 @@ function createQuotaRuntime(options = {}) {
     return visit(value);
   }
 
+  function computeDriftSnapshotToken(pluginList) {
+    const canonical = (Array.isArray(pluginList) ? pluginList : [])
+      .map((p) => ({
+        id: String(p?.id || ''),
+        installed: Boolean(p?.installed),
+        status: String(p?.status || ''),
+        versionBefore: p?.versionBefore ?? null,
+        versionAfter: p?.versionAfter ?? null,
+        changedSurfaces: Array.isArray(p?.changedSurfaces)
+          ? p.changedSurfaces.map((s) => ({
+              id: String(s?.id || ''),
+              hashAfter: s?.hashAfter ?? null,
+              presentAfter: s?.presentAfter ?? null,
+            }))
+          : [],
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    return crypto.createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex').slice(0, 16);
+  }
+
   /**
    * Strictly read-only upstream fingerprint drift summary with a 5-minute
    * in-memory cache. Never mutates baseline or third-party plugin files.
@@ -1305,11 +1326,14 @@ function createQuotaRuntime(options = {}) {
           ? raw.plugins
           : Object.values(raw.plugins)
         : [];
+      const snapshotToken = computeDriftSnapshotToken(pluginList);
       payload = scrubUpstreamDriftPaths({
         ok: true,
         readOnly: true,
+        canAcceptBaseline: true,
         schemaVersion: raw?.schemaVersion ?? 1,
         status: raw?.status || 'error',
+        snapshotToken,
         baselineUpdatedAt: raw?.baselineUpdatedAt ?? null,
         checkedAt: raw?.checkedAt ?? null,
         summary: raw?.summary ?? {
@@ -1327,6 +1351,7 @@ function createQuotaRuntime(options = {}) {
       return {
         ok: false,
         readOnly: true,
+        canAcceptBaseline: true,
         status: 'error',
         error: 'drift_check_failed',
         summary: {
@@ -1358,22 +1383,50 @@ function createQuotaRuntime(options = {}) {
     if (!body || body.confirm !== true) {
       throw httpError(400, 'confirmation_required');
     }
-    const raw = await Promise.resolve(
-      runUpstreamDriftAccept({
-        baselinePath: upstreamBaselinePath,
-        homeDir: upstreamHomeDir,
-        geminiDir: upstreamGeminiDir,
-        pluginsRoot: upstreamPluginsRoot,
-        themePatchDir: upstreamThemePatchDir,
-        themeUserDir: upstreamThemeUserDir,
-        nowFn,
-      }),
-    );
+
+    const expectedToken =
+      typeof body.expectedSnapshotToken === 'string' && body.expectedSnapshotToken.trim()
+        ? body.expectedSnapshotToken.trim()
+        : '';
+    if (expectedToken) {
+      const liveCheck = await getHubUpstreamDrift({ force: true });
+      if (!liveCheck || liveCheck.ok !== true) {
+        throw httpError(500, 'drift_check_failed');
+      }
+      if (liveCheck.snapshotToken !== expectedToken) {
+        const conflictErr = httpError(409, 'snapshot_changed');
+        conflictErr.payload = scrubUpstreamDriftPaths({
+          ok: false,
+          error: 'snapshot_changed',
+          drift: liveCheck,
+        });
+        throw conflictErr;
+      }
+    }
+
+    let raw;
+    try {
+      raw = await Promise.resolve(
+        runUpstreamDriftAccept({
+          baselinePath: upstreamBaselinePath,
+          homeDir: upstreamHomeDir,
+          geminiDir: upstreamGeminiDir,
+          pluginsRoot: upstreamPluginsRoot,
+          themePatchDir: upstreamThemePatchDir,
+          themeUserDir: upstreamThemeUserDir,
+          nowFn,
+        }),
+      );
+    } catch (err) {
+      const code = err && typeof err.code === 'string' ? err.code : '';
+      throw httpError(500, code ? `accept_baseline_write_failed:${code}` : 'accept_baseline_write_failed');
+    }
     if (!raw || raw.ok !== true) {
       throw httpError(400, sanitizeDriftString(raw?.error || raw?.reason || 'accept_baseline_failed'));
     }
 
     let sourceBaselineSynced = false;
+    let sourceBaselineSyncStatus = 'skipped';
     try {
       const sourcePath = resolveSourceBaselinePath();
       if (
@@ -1389,13 +1442,17 @@ function createQuotaRuntime(options = {}) {
       ) {
         const nextText = fs.readFileSync(upstreamBaselinePath, 'utf8');
         const existingText = fs.readFileSync(sourcePath, 'utf8');
-        if (nextText !== existingText) {
+        if (nextText === existingText) {
+          sourceBaselineSyncStatus = 'unchanged';
+        } else {
           const tmpPath = `${sourcePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
           try {
             fs.writeFileSync(tmpPath, nextText, 'utf8');
             fs.renameSync(tmpPath, sourcePath);
             sourceBaselineSynced = true;
+            sourceBaselineSyncStatus = 'synced';
           } catch {
+            sourceBaselineSyncStatus = 'failed';
             try {
               fs.rmSync(tmpPath, { force: true });
             } catch {
@@ -1405,16 +1462,20 @@ function createQuotaRuntime(options = {}) {
         }
       }
     } catch {
-      // Best-effort source repo sync; never fail the primary baseline write.
+      sourceBaselineSyncStatus = 'failed';
     }
 
     upstreamDriftCache = null;
     const drift = await getHubUpstreamDrift({ force: true });
+    if (!drift || drift.ok !== true || drift.status !== 'clean') {
+      throw httpError(500, 'baseline_recheck_not_clean');
+    }
     return scrubUpstreamDriftPaths({
       ok: true,
       changed: Boolean(raw.changed),
       updatedAt: raw.updatedAt ?? drift?.baselineUpdatedAt ?? null,
       sourceBaselineSynced,
+      sourceBaselineSyncStatus,
       drift,
     });
   }
@@ -2131,10 +2192,12 @@ export function createQuotaServer(options = {}) {
       sendJson(
         res,
         statusCode,
-        {
-          ok: false,
-          error: error?.message || 'internal_error',
-        },
+        error?.payload && typeof error.payload === 'object'
+          ? error.payload
+          : {
+              ok: false,
+              error: error?.message || 'internal_error',
+            },
         extraHeaders,
         corsHeadersFor(req, pathname),
       );
@@ -2352,7 +2415,11 @@ export async function startQuotaSidecar(options = {}) {
             ? error.statusCode
             : 500;
         return new Response(
-          JSON.stringify({ ok: false, error: error?.message || 'internal_error' }),
+          JSON.stringify(
+            error?.payload && typeof error.payload === 'object'
+              ? error.payload
+              : { ok: false, error: error?.message || 'internal_error' },
+          ),
           { status, contentType: 'application/json; charset=utf-8' },
         );
       }
