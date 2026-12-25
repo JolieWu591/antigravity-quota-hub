@@ -1281,6 +1281,24 @@ function normalizePathForContainment(targetPath) {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
+function resolveCanonicalRealPath(targetPath) {
+  const resolved = path.resolve(String(targetPath));
+  const realpathFn = fs.realpathSync?.native || fs.realpathSync;
+  const suffix = [];
+  let cursor = resolved;
+  while (true) {
+    try {
+      const real = realpathFn(cursor);
+      return suffix.length > 0 ? path.join(real, ...suffix.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) return resolved;
+      suffix.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
 function isPathWithinDir(parentDir, targetPath) {
   if (typeof parentDir !== 'string' || !parentDir) return false;
   const parent = normalizePathForContainment(parentDir);
@@ -1292,35 +1310,68 @@ function isPathWithinDir(parentDir, targetPath) {
 
 /**
  * Guard the baseline write target: only a JSON file outside the theme-patch
- * tree, never inside a third-party plugin, and never overwriting an existing
- * unrelated JSON/config file.
+ * tree, never inside a third-party plugin, never a symlink/junction escape,
+ * and never overwriting an existing unrelated JSON/config file.
  */
 export function assertSafeBaselineWritePath(resolvedPath, { pluginsRoot, themePatchDir } = {}) {
   const target = path.resolve(String(resolvedPath));
   if (!/\.json$/i.test(target)) {
     return { ok: false, reason: 'baseline_path_must_end_with_json' };
   }
-  if (themePatchDir && isPathWithinDir(themePatchDir, target)) {
-    return { ok: false, reason: 'baseline_path_inside_theme_patch' };
-  }
-  if (pluginsRoot && isPathWithinDir(pluginsRoot, target)) {
-    const allowedDeployed = path.resolve(
-      pluginsRoot,
-      'external-quota-bar',
-      'sidecars',
-      'quota_bridge',
-      'lib',
-      'upstream-baseline.json',
-    );
-    if (normalizePathForContainment(target) !== normalizePathForContainment(allowedDeployed)) {
-      return { ok: false, reason: 'baseline_path_inside_plugins_root' };
-    }
-  }
   let exists = false;
   try {
-    exists = fs.existsSync(target);
+    const lstat = fs.lstatSync(target);
+    if (lstat.isSymbolicLink()) {
+      return { ok: false, reason: 'baseline_path_is_symlink' };
+    }
+    exists = true;
   } catch {
     exists = false;
+  }
+  const canonicalTarget = resolveCanonicalRealPath(target);
+  const canonicalThemePatchDir = themePatchDir ? resolveCanonicalRealPath(themePatchDir) : null;
+  const canonicalPluginsRoot = pluginsRoot ? resolveCanonicalRealPath(pluginsRoot) : null;
+  const candidateTargets = [target, canonicalTarget];
+
+  for (const cand of candidateTargets) {
+    if (
+      (themePatchDir && isPathWithinDir(themePatchDir, cand)) ||
+      (canonicalThemePatchDir && isPathWithinDir(canonicalThemePatchDir, cand))
+    ) {
+      return { ok: false, reason: 'baseline_path_inside_theme_patch' };
+    }
+    if (
+      (pluginsRoot && isPathWithinDir(pluginsRoot, cand)) ||
+      (canonicalPluginsRoot && isPathWithinDir(canonicalPluginsRoot, cand))
+    ) {
+      const allowedLexical = pluginsRoot
+        ? path.resolve(
+            pluginsRoot,
+            'external-quota-bar',
+            'sidecars',
+            'quota_bridge',
+            'lib',
+            'upstream-baseline.json',
+          )
+        : null;
+      const allowedCanonical = canonicalPluginsRoot
+        ? path.resolve(
+            canonicalPluginsRoot,
+            'external-quota-bar',
+            'sidecars',
+            'quota_bridge',
+            'lib',
+            'upstream-baseline.json',
+          )
+        : null;
+      const candNorm = normalizePathForContainment(cand);
+      const matchesAllowed =
+        (allowedLexical && candNorm === normalizePathForContainment(allowedLexical)) ||
+        (allowedCanonical && candNorm === normalizePathForContainment(allowedCanonical));
+      if (!matchesAllowed) {
+        return { ok: false, reason: 'baseline_path_inside_plugins_root' };
+      }
+    }
   }
   if (exists && path.basename(target) !== 'upstream-baseline.json') {
     let parsed = null;

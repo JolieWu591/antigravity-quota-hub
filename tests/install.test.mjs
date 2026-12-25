@@ -1431,7 +1431,7 @@ test('verify() treats HTTP 200 degraded /api/hub/upstream-drift payload as healt
   const dataDir = path.join(env.pluginDir, 'data');
   fs.mkdirSync(dataDir, { recursive: true });
   const port = await startVerifyServer(t, env);
-  const degradedPayload = { ok: false, readOnly: true, status: 'error', plugins: [] };
+  const degradedPayload = { ok: false, readOnly: true, canAcceptBaseline: true, status: 'error', plugins: [] };
   const installer = createInstaller({
     repoDir: REPO_ROOT,
     skipBuiltinSync: true,
@@ -1469,6 +1469,93 @@ test('verify() treats HTTP 200 degraded /api/hub/upstream-drift payload as healt
   assert.equal(res.upstreamDriftCheck.degraded, true);
   assert.equal(res.upstreamDriftCheck.status, 'error');
   assert.equal(res.upstreamDriftCheck.readOnly, true);
+});
+
+test('install detects an old running sidecar missing canAcceptBaseline capability as restartRequired', async (t) => {
+  const env = createIsolatedEnv(t);
+  const dataDir = path.join(env.pluginDir, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const port = await startVerifyServer(t, env);
+  const legacyDriftPayload = { ok: true, readOnly: true, status: 'clean', plugins: [] };
+  const installer = createInstaller({
+    repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
+    homeDir: env.homeDir,
+    geminiDir: env.geminiDir,
+    pluginsRoot: env.pluginsRoot,
+    pluginDir: env.pluginDir,
+    themeUserDir: env.themeUserDir,
+    themePatchDir: env.themePatchDir,
+    upstreamBaselinePath: env.upstreamBaselinePath,
+    themeBackupRoot: env.themeBackupRoot,
+    configJsonPath: env.configJsonPath,
+    port,
+    waitForSidecarMs: 2000,
+    fetchImpl: async (url, init) => {
+      if (String(url).endsWith('/api/hub/upstream-drift')) {
+        return new Response(JSON.stringify(legacyDriftPayload), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return fetch(url, init);
+    },
+  });
+
+  const installed = await installer.install();
+  assert.equal(installed.ok, true);
+  assert.equal(installed.restartRequired, true);
+});
+
+test('install writes data/install-origin.json pointing to upstreamBaselinePath without touching QUOTA_BAR_PRO or source baseline', async (t) => {
+  const env = createIsolatedEnv(t);
+  const installer = createInstaller({
+    repoDir: REPO_ROOT,
+    skipBuiltinSync: true,
+    homeDir: env.homeDir,
+    geminiDir: env.geminiDir,
+    pluginsRoot: env.pluginsRoot,
+    pluginDir: env.pluginDir,
+    themeUserDir: env.themeUserDir,
+    themePatchDir: env.themePatchDir,
+    upstreamBaselinePath: env.upstreamBaselinePath,
+    themeBackupRoot: env.themeBackupRoot,
+    configJsonPath: env.configJsonPath,
+    port: 1,
+    waitForSidecarMs: 0,
+    fetchImpl: async () => {
+      throw new Error('offline');
+    },
+  });
+
+  const installed = await installer.install();
+  assert.equal(installed.ok, true);
+  assert.equal(fs.existsSync(env.upstreamBaselinePath), false, 'install must not create the source baseline');
+
+  const originPath = path.join(env.pluginDir, 'data', 'install-origin.json');
+  assert.ok(fs.existsSync(originPath), 'expected data/install-origin.json');
+  const originRaw = fs.readFileSync(originPath, 'utf8');
+  assert.deepEqual(JSON.parse(originRaw), {
+    schemaVersion: 1,
+    sourceBaselinePath: env.upstreamBaselinePath,
+  });
+  assert.equal(originRaw, `${JSON.stringify({ schemaVersion: 1, sourceBaselinePath: env.upstreamBaselinePath }, null, 2)}\n`);
+
+  // QUOTA_BAR_PRO remains byte-identical and sibling plugins untouched.
+  assert.equal(
+    extractMarkedBlock(fs.readFileSync(path.join(env.themeUserDir, 'custom.js'), 'utf8'), QUOTA_BAR_PRO_START, QUOTA_BAR_PRO_END),
+    extractMarkedBlock(env.qbpJs, QUOTA_BAR_PRO_START, QUOTA_BAR_PRO_END),
+  );
+  assert.equal(
+    extractMarkedBlock(fs.readFileSync(path.join(env.themeUserDir, 'custom.css'), 'utf8'), QUOTA_BAR_PRO_START, QUOTA_BAR_PRO_END),
+    extractMarkedBlock(env.qbpCss, QUOTA_BAR_PRO_START, QUOTA_BAR_PRO_END),
+  );
+  assert.equal(fs.readFileSync(env.configJsonPath, 'utf8'), env.configRaw);
+
+  // Reinstall rewrites idempotently.
+  const reinstalled = await installer.install();
+  assert.equal(reinstalled.ok, true);
+  assert.equal(fs.readFileSync(originPath, 'utf8'), originRaw);
 });
 
 test('install.mjs drift --exit-code returns exit code 2 on drift (matching scripts/check-upstream-drift.mjs)', (t) => {

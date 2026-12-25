@@ -1170,7 +1170,7 @@
           }
         }
       },
-      "version": "6.3.19"
+      "version": "6.4.0"
     },
     "quota_bar_pro": {
       "displayName": "QUOTA_BAR_PRO / 主题配额皮肤",
@@ -1411,8 +1411,8 @@
           }
         },
         "qbp_custom_js": {
-          "bytes": 127128,
-          "hash": "d64ec58a8f907530f4df510a048fcee3a9d51bb8b08750b7f24f7917f8d4638d",
+          "bytes": 129332,
+          "hash": "da80408c4172112e55c5724f502de9b8a0b206555813a46ad37d5c4cab134a1b",
           "id": "qbp_custom_js",
           "kind": "js",
           "present": true,
@@ -1775,10 +1775,10 @@
           }
         }
       },
-      "themesPluginVersion": "6.3.19",
-      "version": "6.3.19"
+      "themesPluginVersion": null,
+      "version": "6.4.0"
     }
   },
   "schemaVersion": 1,
-  "updatedAt": "2026-12-21T06:21:35.268Z"
+  "updatedAt": "2026-12-25T07:42:51.897Z"
 }

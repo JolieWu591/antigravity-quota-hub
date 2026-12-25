@@ -743,6 +743,7 @@ export function createInstaller(options = {}) {
           Array.isArray(pricingJson?.providers) &&
           hasBrandLogos &&
           upstreamDriftJson?.readOnly === true &&
+          upstreamDriftJson?.canAcceptBaseline === true &&
           typeof upstreamDriftJson?.status === 'string' &&
           Array.isArray(upstreamDriftJson?.plugins),
       );
@@ -795,6 +796,10 @@ export function createInstaller(options = {}) {
     );
     copyDirFiles(path.join(repoDir, 'sidecar', 'lib'), path.join(sidecarDir, 'lib'));
     copyDirFiles(path.join(repoDir, 'sidecar', 'ui'), path.join(sidecarDir, 'ui'));
+    writeFileAtomic(
+      path.join(dataDir, 'install-origin.json'),
+      JSON.stringify({ schemaVersion: 1, sourceBaselinePath: upstreamBaselinePath }, null, 2) + '\n',
+    );
 
     const seedRes = seedResetCardsIfMissing();
     let jsRes;

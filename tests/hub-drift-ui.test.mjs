@@ -168,9 +168,11 @@ function makeDriftEnv({ driftPayload }) {
   const windowListeners = new Map();
   const localStorageMap = new Map();
   const fetchCalls = [];
+  const acceptCalls = [];
   const copiedTexts = [];
   let currentDriftPayload = driftPayload;
   let driftFetchHandler = null;
+  let acceptHandler = null;
   let clipboardReject = false;
   let execCommandResult = false;
 
@@ -440,9 +442,24 @@ function makeDriftEnv({ driftPayload }) {
     clearTimeout,
     setInterval: () => 1,
     clearInterval: () => {},
-    fetch: async (url) => {
+    fetch: async (url, options = {}) => {
       const s = String(url);
       fetchCalls.push(s);
+      if (s.includes('/api/hub/upstream-drift/accept-baseline')) {
+        const method = String(options?.method || 'GET').toUpperCase();
+        let body = null;
+        try {
+          body = options?.body ? JSON.parse(String(options.body)) : null;
+        } catch {}
+        acceptCalls.push({ url: s, method, body, headers: options?.headers || {} });
+        if (acceptHandler) return acceptHandler({ url: s, method, body, options });
+        return jsonResponse({
+          ok: true,
+          changed: true,
+          sourceBaselineSynced: true,
+          drift: cleanDriftPayload(),
+        });
+      }
       if (s.includes('/api/hub/upstream-drift')) {
         if (driftFetchHandler) return driftFetchHandler(s);
         return jsonResponse(currentDriftPayload);
@@ -464,6 +481,7 @@ function makeDriftEnv({ driftPayload }) {
     docListeners,
     windowListeners,
     fetchCalls,
+    acceptCalls,
     copiedTexts,
     primaryTabsEl,
     tabButtons,
@@ -474,13 +492,17 @@ function makeDriftEnv({ driftPayload }) {
     setDriftFetchHandler: (fn) => {
       driftFetchHandler = fn;
     },
+    setAcceptHandler: (fn) => {
+      acceptHandler = fn;
+    },
     setClipboardReject: (v) => {
       clipboardReject = Boolean(v);
     },
     setExecCommandResult: (v) => {
       execCommandResult = Boolean(v);
     },
-    driftFetches: () => fetchCalls.filter((u) => u.includes('/api/hub/upstream-drift')),
+    driftFetches: () =>
+      fetchCalls.filter((u) => u.includes('/api/hub/upstream-drift') && !u.includes('/accept-baseline')),
     dispatchDocument: (type, ev = {}) => {
       for (const fn of [...(docListeners.get(type) || [])]) fn(ev);
     },
@@ -535,7 +557,7 @@ test('Seam 3: drifted response reveals badge with data-qh-tip tooltip copy and z
   assert.ok(tip.innerHTML.includes('上游有更新 (1)'), 'cursor tip must show drifted summary title');
   assert.ok(tip.innerHTML.includes('chuanban-token-analytics'), 'cursor tip must list the drifted plugin');
   assert.ok(tip.innerHTML.includes('v6.3.19') && tip.innerHTML.includes('v6.4.0'), 'cursor tip must list the version delta');
-  assert.ok(tip.innerHTML.includes('严格只读'), 'cursor tip must state strictly read-only');
+  assert.ok(tip.innerHTML.includes('不改代码'), 'cursor tip must state no-code-edit boundary');
   env.dispatchDocument('mouseout', { target: badge });
   assert.equal(tip.hidden, true, 'mouseout hides the cursor tip');
 
@@ -568,8 +590,9 @@ test('Seam 3: clicking #qh-drift-badge opens strictly read-only drawer with vers
   assert.equal(drawer.getAttribute('title'), null);
   assert.equal(/\stitle\s*=/.test(`${banner.innerHTML}${body.innerHTML}`), false, 'rendered drawer must emit zero native title attributes');
 
-  // Banner states read-only + timestamps + summary.
-  assert.ok(banner.innerHTML.includes('严格只读'), 'banner must state strictly read-only');
+  // Banner states safety note + timestamps + summary.
+  assert.ok(banner.innerHTML.includes('安全提示'), 'banner must state safety note');
+  assert.ok(banner.innerHTML.includes('绝不自动修改任何业务代码或第三方插件'), 'banner must promise no code edits');
   assert.ok(banner.innerHTML.includes('检测于'), 'banner must include checkedAt');
   assert.ok(banner.innerHTML.includes('基准保存于'), 'banner must include baselineUpdatedAt');
   assert.ok(banner.innerHTML.includes('检测到 1 个第三方上游插件有变化'), 'banner must summarize drifted count');
@@ -591,19 +614,23 @@ test('Seam 3: clicking #qh-drift-badge opens strictly read-only drawer with vers
   assert.ok(html.includes('其余已对齐'), 'clean plugins must be summarized');
   assert.ok(html.includes('QUOTA_BAR_PRO / 主题配额皮肤'), 'clean plugin name listed in summary');
 
-  // Strictly read-only: no auto-edit / accept-baseline write buttons anywhere in the drawer.
+  // Rendered drift body stays read-only: zero buttons and zero auto-code-edit actions.
   assert.equal(html.includes('<button'), false, 'rendered drift body must not add any action buttons');
-  assert.equal(/accept-baseline|data-drift-accept|自动修复|应用修改|接受基准|更新基准/.test(html), false, 'drift body must not offer write/accept actions');
+  assert.equal(/自动修复|应用修改|自动修改/.test(html), false, 'drift body must not offer auto-code-edit actions');
   const { html: pageHtml } = readUi();
   const drawerChunk = pageHtml.slice(pageHtml.indexOf('id="qh-drift-drawer"'), pageHtml.indexOf('</aside>', pageHtml.indexOf('id="qh-drift-drawer"')) + 8);
   const buttons = [...drawerChunk.matchAll(/<button\b[\s\S]*?<\/button>/g)].map((m) => m[0]);
-  assert.equal(buttons.length, 3, 'drift drawer has only recheck / close / copy buttons');
-  assert.ok(buttons.some((b) => b.includes('id="qh-drift-recheck"')));
-  assert.ok(buttons.some((b) => b.includes('id="qh-drift-close"')));
-  assert.ok(buttons.some((b) => b.includes('id="qh-drift-copy"')));
-  for (const btn of buttons) {
-    assert.equal(/accept|baseline|自动修改|自动修复|应用/.test(btn.replace(/node install\.mjs drift --accept-baseline/g, '')), false, `unexpected write button: ${btn}`);
+  assert.equal(buttons.length, 5, 'drift drawer has exactly recheck / close / copy / accept / accept-cancel buttons');
+  for (const id of [
+    'qh-drift-recheck',
+    'qh-drift-close',
+    'qh-drift-copy',
+    'qh-drift-accept',
+    'qh-drift-accept-cancel',
+  ]) {
+    assert.ok(buttons.some((b) => b.includes(`id="${id}"`)), `drift drawer missing button #${id}`);
   }
+  assert.equal(/\stitle\s*=/.test(drawerChunk), false, 'drift drawer must contain zero native title attributes');
 });
 
 test('Seam 3: #qh-drift-copy copies copyPrompt via clipboard and shows 已复制 feedback', async () => {
@@ -912,4 +939,216 @@ test('Seam 3 (H2/#13): index.html fallback textarea is readonly and CSS styles f
   assert.ok(taBlock.includes('resize: vertical'), 'fallback textarea must be vertically resizable');
   assert.ok(/monospace/.test(taBlock), 'fallback textarea must use monospace font');
   assert.ok(taBlock.includes('var(--qh-'), 'fallback textarea must use design tokens');
+});
+
+test('Seam 3: first click on #qh-drift-accept arms inline confirmation with zero POST calls; cancel and close disarm', async () => {
+  const env = makeDriftEnv({ driftPayload: driftedDriftPayload() });
+  await wait(40);
+
+  env.elementsById.get('qh-drift-badge').dispatch('click');
+  await wait(10);
+
+  const acceptBtn = env.elementsById.get('qh-drift-accept');
+  const cancelBtn = env.elementsById.get('qh-drift-accept-cancel');
+  const statusEl = env.elementsById.get('qh-drift-copy-status');
+  assert.equal(acceptBtn.hidden, false, 'accept button visible when drifted');
+  assert.equal(acceptBtn.disabled, false, 'accept button enabled when drifted');
+  assert.equal(acceptBtn.textContent, '接受当前基准');
+  assert.equal(cancelBtn.hidden, true, 'cancel hidden before arming');
+
+  // First click arms only; no network write.
+  acceptBtn.dispatch('click');
+  await wait(10);
+  assert.equal(env.acceptCalls.length, 0, 'arming must not send POST');
+  assert.equal(acceptBtn.textContent, '确认更新基准');
+  assert.equal(acceptBtn.classList.contains('is-armed'), true);
+  assert.equal(cancelBtn.hidden, false, 'cancel revealed once armed');
+  assert.ok(statusEl.textContent.includes('再次点击确认'), 'arming shows safety hint');
+
+  // Cancel disarms cleanly and clears status.
+  cancelBtn.dispatch('click');
+  await wait(10);
+  assert.equal(acceptBtn.textContent, '接受当前基准');
+  assert.equal(acceptBtn.classList.contains('is-armed'), false);
+  assert.equal(cancelBtn.hidden, true);
+  assert.equal(statusEl.textContent, '');
+  assert.equal(env.acceptCalls.length, 0);
+
+  // Re-arm, then close drawer => disarms on reopen.
+  acceptBtn.dispatch('click');
+  await wait(10);
+  assert.equal(acceptBtn.textContent, '确认更新基准');
+  env.elementsById.get('qh-drift-close').dispatch('click');
+  assert.equal(env.elementsById.get('qh-drift-drawer').hidden, true);
+  env.elementsById.get('qh-drift-badge').dispatch('click');
+  await wait(10);
+  assert.equal(acceptBtn.textContent, '接受当前基准');
+  assert.equal(acceptBtn.classList.contains('is-armed'), false);
+  assert.equal(cancelBtn.hidden, true);
+});
+
+test('Seam 3: second click posts confirm:true to accept-baseline, updates drawer to clean, hides badge and accept button', async () => {
+  const env = makeDriftEnv({ driftPayload: driftedDriftPayload() });
+  await wait(40);
+
+  const badge = env.elementsById.get('qh-drift-badge');
+  badge.dispatch('click');
+  await wait(10);
+
+  const acceptBtn = env.elementsById.get('qh-drift-accept');
+  const cancelBtn = env.elementsById.get('qh-drift-accept-cancel');
+  const statusEl = env.elementsById.get('qh-drift-copy-status');
+  const banner = env.elementsById.get('qh-drift-banner');
+  const body = env.elementsById.get('qh-drift-body');
+
+  acceptBtn.dispatch('click');
+  await wait(10);
+  acceptBtn.dispatch('click');
+  await wait(40);
+
+  assert.equal(env.acceptCalls.length, 1, 'confirm click sends exactly one POST');
+  assert.equal(env.acceptCalls[0].method, 'POST');
+  assert.equal(env.acceptCalls[0].url, '/api/hub/upstream-drift/accept-baseline');
+  assert.deepEqual(env.acceptCalls[0].body, { confirm: true });
+
+  assert.equal(badge.hidden, true, 'badge hides after baseline accepted');
+  assert.equal(acceptBtn.hidden, true, 'accept button hides when clean');
+  assert.equal(cancelBtn.hidden, true, 'cancel button hides when clean');
+  assert.ok(banner.innerHTML.includes('与基准一致'), 'banner reflects clean status');
+  assert.ok(body.innerHTML.includes('无需对齐'), 'body reflects clean status');
+  assert.ok(statusEl.textContent.includes('基准已更新 ✓'), 'success status shown');
+  assert.equal(statusEl.classList.contains('is-error'), false, 'success status is not error');
+});
+
+test('Seam 3: failed accept-baseline POST disarms, preserves snapshot and badge, and shows error status', async () => {
+  const env = makeDriftEnv({ driftPayload: driftedDriftPayload() });
+  await wait(40);
+
+  const badge = env.elementsById.get('qh-drift-badge');
+  badge.dispatch('click');
+  await wait(10);
+
+  const acceptBtn = env.elementsById.get('qh-drift-accept');
+  const cancelBtn = env.elementsById.get('qh-drift-accept-cancel');
+  const statusEl = env.elementsById.get('qh-drift-copy-status');
+  const body = env.elementsById.get('qh-drift-body');
+
+  env.setAcceptHandler(async () => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({ ok: false, error: 'accept_baseline_failed' }),
+  }));
+
+  acceptBtn.dispatch('click');
+  await wait(10);
+  acceptBtn.dispatch('click');
+  await wait(40);
+
+  assert.equal(env.acceptCalls.length, 1);
+  assert.equal(badge.hidden, false, 'badge remains visible after failure');
+  assert.equal(acceptBtn.hidden, false, 'accept button remains available for retry');
+  assert.equal(acceptBtn.textContent, '接受当前基准');
+  assert.equal(acceptBtn.classList.contains('is-armed'), false, 'failure disarms');
+  assert.equal(cancelBtn.hidden, true);
+  assert.ok(body.innerHTML.includes('chuanban-token-analytics'), 'existing snapshot preserved');
+  assert.ok(statusEl.textContent.includes('更新基准失败'), 'failure status shown');
+  assert.equal(statusEl.classList.contains('is-error'), true, 'failure status uses error class');
+});
+
+test('Seam 3: clean payload keeps #qh-drift-accept hidden + disabled; visible drifted button renders qhTipShell in unarmed & armed states', async () => {
+  const cleanEnv = makeDriftEnv({ driftPayload: cleanDriftPayload() });
+  await wait(40);
+  const cleanAccept = cleanEnv.elementsById.get('qh-drift-accept');
+  assert.equal(cleanAccept.hidden, true, 'accept hidden on clean payload');
+  assert.equal(cleanAccept.disabled, true, 'accept disabled on clean payload');
+
+  const env = makeDriftEnv({ driftPayload: driftedDriftPayload() });
+  await wait(40);
+  env.elementsById.get('qh-drift-badge').dispatch('click');
+  await wait(10);
+
+  const acceptBtn = env.elementsById.get('qh-drift-accept');
+  assert.equal(acceptBtn.hidden, false);
+  assert.equal(acceptBtn.disabled, false);
+
+  env.dispatchDocument('mouseover', { target: acceptBtn, clientX: 100, clientY: 100 });
+  const tip = env.elementsById.get('qh-cursor-tip');
+  assert.equal(tip.hidden, false, 'hovering visible accept button shows unified cursor tip');
+  assert.ok(tip.innerHTML.includes('qh-tt-title'), 'tip uses qhTipShell title markup');
+  assert.ok(tip.innerHTML.includes('qh-tt-formula'), 'tip uses qhTipShell formula markup');
+  assert.ok(tip.innerHTML.includes('qh-tt-desc'), 'tip uses qhTipShell desc markup');
+  assert.ok(tip.innerHTML.includes('接受当前基准'));
+  assert.ok(tip.innerHTML.includes('两步确认'));
+  assert.ok(tip.innerHTML.includes('upstream-baseline.json'));
+
+  acceptBtn.dispatch('click');
+  await wait(10);
+  env.dispatchDocument('mouseover', { target: acceptBtn, clientX: 100, clientY: 100 });
+  assert.ok(tip.innerHTML.includes('确认更新基准快照'), 'armed hover tip updates title');
+  env.dispatchDocument('mouseout', { target: acceptBtn });
+  assert.equal(tip.hidden, true, 'mouseout hides cursor tip');
+
+  // Recheck disarms and clears stale arm status.
+  env.elementsById.get('qh-drift-recheck').dispatch('click');
+  await wait(40);
+  assert.equal(acceptBtn.classList.contains('is-armed'), false);
+  assert.equal(env.elementsById.get('qh-drift-copy-status').textContent, '');
+});
+
+test('Seam 3: no_baseline shows reachable badge and handles 409 snapshot_changed + source sync failure warning cleanly', async () => {
+  const noBaselinePayload = {
+    ...cleanDriftPayload(),
+    status: 'no_baseline',
+    snapshotToken: 'tok-init-1',
+    summary: { totalPlugins: 3, installedCount: 3, cleanCount: 0, driftedCount: 0, notInstalledCount: 0 },
+  };
+  const env = makeDriftEnv({ driftPayload: noBaselinePayload });
+  await wait(40);
+
+  const badge = env.elementsById.get('qh-drift-badge');
+  assert.equal(badge.hidden, false, 'no_baseline exposes reachable badge');
+  assert.ok(badge.textContent.includes('待建上游基准'));
+
+  badge.dispatch('click');
+  await wait(10);
+  const acceptBtn = env.elementsById.get('qh-drift-accept');
+  const statusEl = env.elementsById.get('qh-drift-copy-status');
+  assert.equal(acceptBtn.hidden, false);
+
+  // 409 conflict refreshes snapshot and prompts re-confirmation.
+  const freshDrift = { ...driftedDriftPayload(), snapshotToken: 'tok-fresh-2' };
+  env.setAcceptHandler(async () => ({
+    ok: false,
+    status: 409,
+    text: async () => JSON.stringify({ ok: false, error: 'snapshot_changed', drift: freshDrift }),
+  }));
+  acceptBtn.dispatch('click');
+  await wait(10);
+  acceptBtn.dispatch('click');
+  await wait(40);
+  assert.equal(env.acceptCalls[0].body.expectedSnapshotToken, 'tok-init-1');
+  assert.ok(statusEl.textContent.includes('已刷新列表'));
+  assert.equal(statusEl.classList.contains('is-error'), true);
+  assert.equal(badge.hidden, false);
+
+  // Source sync failure warns instead of silently claiming complete sync.
+  env.setAcceptHandler(async () => ({
+    ok: true,
+    status: 200,
+    text: async () =>
+      JSON.stringify({
+        ok: true,
+        changed: true,
+        sourceBaselineSynced: false,
+        sourceBaselineSyncStatus: 'failed',
+        drift: cleanDriftPayload(),
+      }),
+  }));
+  acceptBtn.dispatch('click');
+  await wait(10);
+  acceptBtn.dispatch('click');
+  await wait(40);
+  assert.equal(badge.hidden, true);
+  assert.ok(statusEl.textContent.includes('源码仓同步失败'));
+  assert.equal(statusEl.classList.contains('is-error'), true);
 });

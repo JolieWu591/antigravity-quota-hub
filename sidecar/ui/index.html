@@ -532,9 +532,9 @@
         <div class="qh-drift-head-title">
           <div class="qh-drift-title-row">
             <h2 id="qh-drift-title" class="qh-drift-title">第三方上游漂移检测</h2>
-            <span class="qh-drift-ro-pill">严格只读</span>
+            <span class="qh-drift-ro-pill">不改代码</span>
           </div>
-          <p id="qh-drift-sub" class="qh-drift-sub">对比本机第三方插件与已对齐基准指纹 · 仅提供差异与对齐建议，绝不自动改代码</p>
+          <p id="qh-drift-sub" class="qh-drift-sub">对比本机第三方插件与已对齐基准指纹 · 绝不修改业务代码，验收后可一键刷新基准快照</p>
         </div>
         <div class="qh-drift-head-actions">
           <button type="button" id="qh-drift-recheck" class="diag-btn" aria-label="强制重新扫描第三方插件指纹" data-qh-tip="强制重新扫描本机第三方插件指纹（纯只读，不改动任何文件）">重新检测</button>
@@ -546,9 +546,11 @@
       <div class="qh-drift-foot">
         <div class="qh-drift-foot-actions">
           <button type="button" id="qh-drift-copy" class="diag-btn qh-drift-copy-btn" aria-label="复制给 AI 的对齐排查指令">复制给 AI 的对齐排查指令</button>
+          <button type="button" id="qh-drift-accept" class="diag-btn qh-drift-accept-btn" aria-label="将当前上游指纹保存为新基准" data-qh-tip="仅更新 upstream-baseline.json 基准快照，绝不修改任何业务代码或第三方插件" hidden>接受当前基准</button>
+          <button type="button" id="qh-drift-accept-cancel" class="diag-btn qh-drift-accept-cancel" aria-label="取消更新基准" hidden>取消</button>
           <span id="qh-drift-copy-status" class="qh-drift-copy-status" role="status" aria-live="polite"></span>
         </div>
-        <div class="qh-drift-foot-hint">对齐验收后请手动更新基准：<code>node install.mjs drift --accept-baseline</code></div>
+        <div class="qh-drift-foot-hint">也可命令行手动更新基准：<code>node install.mjs drift --accept-baseline</code></div>
         <div id="qh-drift-copy-fallback-wrap" class="qh-drift-copy-fallback" hidden>
           <textarea id="qh-drift-copy-fallback" class="qh-drift-copy-textarea" readonly rows="4" aria-label="可手动复制的 AI 对齐排查指令"></textarea>
         </div>
